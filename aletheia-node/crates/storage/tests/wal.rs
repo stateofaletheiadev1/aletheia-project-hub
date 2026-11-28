@@ -233,3 +233,38 @@ fn pruning_keeps_the_newest_segments_and_the_log_stays_readable() {
     let (_, after) = Wal::open(&dir, small()).unwrap();
     assert_eq!(after.records.last().unwrap().sequence, checkpoint);
 }
+
+#[test]
+fn streaming_open_visits_the_same_records_in_order() {
+    let dir = scratch("stream");
+    write_records(&dir, small(), 40);
+    let (_, collected) = Wal::open(&dir, small()).unwrap();
+    let mut streamed = Vec::new();
+    let (wal, truncated) = Wal::open_with(&dir, small(), |record| {
+        streamed.push(record);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(truncated, 0);
+    assert_eq!(streamed, collected.records);
+    assert_eq!(wal.next_sequence(), 40);
+    assert!(wal.segment_seq() > 0, "40 records rotate a 256-byte WAL");
+}
+
+#[test]
+fn a_visitor_error_stops_the_open() {
+    let dir = scratch("stream-error");
+    write_records(&dir, small(), 10);
+    let error = Wal::open_with(&dir, small(), |record| {
+        if record.sequence == 4 {
+            Err(aletheia_core::AletheiaError::new(
+                ErrorCode::StoCorrupt,
+                "bad record".to_owned(),
+            ))
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::StoCorrupt);
+}

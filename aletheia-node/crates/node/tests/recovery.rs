@@ -238,3 +238,55 @@ mod crash_points {
         assert_eq!(again, Reconciled::Clean);
     }
 }
+
+/// ADR-077: a WAL that grew for months is read as a stream and cut to a few segments when the
+/// ledger opens; the safety data it held survives, and blocks keep finalizing on top.
+#[test]
+fn a_long_wal_is_compacted_on_open_and_keeps_the_safety_data() {
+    use aletheia_consensus::SafetyData;
+    use aletheia_core::{Epoch, Slot};
+    use aletheia_storage::wal::{RecordType, Wal, WalConfig};
+
+    let net = proposer_with_blocks(2);
+    let store = Arc::new(MemoryKvStore::new());
+    let root = scratch("compact");
+    let mut ledger = Ledger::init(&root, &net.genesis, store.clone()).unwrap();
+    ledger.apply(&net.blocks[0].0).unwrap();
+    let safety = SafetyData {
+        epoch: Epoch::new(0),
+        last_voted_round: Slot::new(41),
+        preferred_round: Slot::new(40),
+        highest_qc_round: Slot::new(40),
+        last_timeout_round: Slot::new(0),
+    };
+    ledger.persist_safety(&safety).unwrap();
+    ledger.shutdown().unwrap();
+
+    // Months of consensus records, in small segments so the test stays fast.
+    let wal_dir = root.join("wal");
+    let small = WalConfig {
+        segment_bytes: 512,
+        protocol_version: aletheia_core::ProtocolVersion::new(1),
+    };
+    let (mut wal, _) = Wal::open(&wal_dir, small).unwrap();
+    for i in 0..400u32 {
+        wal.append(RecordType::ProposalReceived, &i.to_le_bytes().repeat(16))
+            .unwrap();
+    }
+    wal.sync().unwrap();
+    drop(wal);
+    let count = || std::fs::read_dir(&wal_dir).unwrap().count();
+    let grown = count();
+    assert!(grown > 20, "{grown} segments");
+
+    let (mut reopened, reconciled) = Ledger::open(&root, &net.genesis, store.clone()).unwrap();
+    assert_eq!(reconciled, Reconciled::Clean);
+    assert_eq!(reopened.safety(), Some(safety));
+    assert!(count() <= 3, "{} segments left of {grown}", count());
+
+    reopened.apply(&net.blocks[1].0).unwrap();
+    reopened.shutdown().unwrap();
+    let (again, _) = Ledger::open(&root, &net.genesis, store).unwrap();
+    assert_eq!(again.safety(), Some(safety));
+    assert_eq!(again.tip().hash, net.head.block_hash(&net.network));
+}

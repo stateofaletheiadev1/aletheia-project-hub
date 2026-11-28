@@ -273,6 +273,8 @@ pub struct Ledger<S: KvStore> {
     speculative: std::collections::BTreeMap<Hash32, Speculative>,
     /// The last safety data made durable, restored from the WAL at start-up.
     safety: Option<SafetyData>,
+    /// The WAL segment that was current when the WAL was last compacted (ADR-077).
+    compacted_at_segment: u64,
     #[cfg(feature = "fault-injection")]
     crash_at: Option<CrashPoint>,
 }
@@ -345,6 +347,7 @@ impl<S: KvStore> Ledger<S> {
             tip,
             speculative: std::collections::BTreeMap::new(),
             safety: None,
+            compacted_at_segment: u64::MAX,
             #[cfg(feature = "fault-injection")]
             crash_at: None,
         })
@@ -434,6 +437,7 @@ impl<S: KvStore> Ledger<S> {
             tip,
             speculative: std::collections::BTreeMap::new(),
             safety: None,
+            compacted_at_segment: u64::MAX,
             #[cfg(feature = "fault-injection")]
             crash_at: None,
         };
@@ -520,7 +524,34 @@ impl<S: KvStore> Ledger<S> {
                 ));
             }
         }
-        let (wal, recovery) = Wal::open(&datadir.path("wal"), WalConfig::default())?;
+        // Step 7 (Section 24.3), folded as the WAL is read so recovery holds one segment at a
+        // time (ADR-077): the last safety data, and the last FINALIZE_BEGIN without a matching
+        // FINALIZE_COMMITTED.
+        let mut safety: Option<SafetyData> = None;
+        let mut open_finalize: Option<(Height, Hash32)> = None;
+        let (wal, _) = Wal::open_with(&datadir.path("wal"), WalConfig::default(), |record| {
+            match record.kind {
+                RecordType::SafetyData => {
+                    safety = Some(SafetyData::from_ace_bytes(&record.payload).map_err(|e| {
+                        fail_stop(
+                            ErrorCode::StoCorrupt,
+                            format!("WAL safety data: {}", e.detail()),
+                        )
+                    })?);
+                }
+                RecordType::FinalizeBegin => {
+                    open_finalize = Some(parse_finalize_payload(&record.payload)?)
+                }
+                RecordType::FinalizeCommitted => {
+                    let committed = parse_finalize_payload(&record.payload)?;
+                    if open_finalize == Some(committed) {
+                        open_finalize = None;
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
 
         let stored = store
             .get(ColumnFamily::Meta, META_LAST_FINALIZED)?
@@ -565,37 +596,13 @@ impl<S: KvStore> Ledger<S> {
             network,
             tip,
             speculative: std::collections::BTreeMap::new(),
-            safety: None,
+            safety,
+            compacted_at_segment: u64::MAX,
             #[cfg(feature = "fault-injection")]
             crash_at: None,
         };
         ledger.verify_tip()?;
 
-        // Step 7: the last FINALIZE_BEGIN without a matching FINALIZE_COMMITTED.
-        let mut open_finalize: Option<(Height, Hash32)> = None;
-        for record in &recovery.records {
-            match record.kind {
-                RecordType::SafetyData => {
-                    ledger.safety =
-                        Some(SafetyData::from_ace_bytes(&record.payload).map_err(|e| {
-                            fail_stop(
-                                ErrorCode::StoCorrupt,
-                                format!("WAL safety data: {}", e.detail()),
-                            )
-                        })?);
-                }
-                RecordType::FinalizeBegin => {
-                    open_finalize = Some(parse_finalize_payload(&record.payload)?)
-                }
-                RecordType::FinalizeCommitted => {
-                    let committed = parse_finalize_payload(&record.payload)?;
-                    if open_finalize == Some(committed) {
-                        open_finalize = None;
-                    }
-                }
-                _ => {}
-            }
-        }
         let reconciled = match open_finalize {
             None => Reconciled::Clean,
             Some((height, hash)) if height == ledger.tip.height && hash == ledger.tip.hash => {
@@ -646,6 +653,7 @@ impl<S: KvStore> Ledger<S> {
             }
         };
         ledger.wal.sync()?;
+        ledger.compact_wal()?;
         ledger.backfill_account_index()?;
         ledger.backfill_event_index()?;
         Ok((ledger, reconciled))
@@ -1238,6 +1246,29 @@ impl<S: KvStore> Ledger<S> {
             &finalize_payload(header.height, &hash),
         )?;
         self.tip = tip;
+        if self.wal.segment_seq() != self.compacted_at_segment {
+            self.compact_wal()?;
+        }
+        Ok(())
+    }
+
+    /// Keeps the WAL to the few segments recovery can need (ADR-077). The tip is durable in the
+    /// state database, so a checkpoint at it is valid; the current safety data is written again
+    /// after the checkpoint, so it is never among the records pruned. Segments whose records
+    /// all precede the checkpoint are deleted, keeping at least two. Runs at start-up and once
+    /// each time the WAL moves to a new segment.
+    fn compact_wal(&mut self) -> Result<(), AletheiaError> {
+        let checkpoint = self.wal.append(
+            RecordType::Checkpoint,
+            &finalize_payload(self.tip.height, &self.tip.hash),
+        )?;
+        if let Some(safety) = self.safety {
+            self.wal
+                .append(RecordType::SafetyData, &safety.to_ace_bytes())?;
+        }
+        self.wal.sync()?;
+        self.wal.prune_before(checkpoint)?;
+        self.compacted_at_segment = self.wal.segment_seq();
         Ok(())
     }
 

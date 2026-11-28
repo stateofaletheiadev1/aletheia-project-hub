@@ -323,8 +323,31 @@ fn list_segments(dir: &Path) -> Result<Vec<u64>, AletheiaError> {
 
 impl Wal {
     /// Opens (or creates) the WAL in `dir`, verifies it, truncates a torn tail and returns every
-    /// intact record for recovery.
+    /// intact record for recovery. Holds every record in memory: for small logs and tests;
+    /// the node streams with [`Wal::open_with`].
     pub fn open(dir: &Path, config: WalConfig) -> Result<(Wal, WalRecovery), AletheiaError> {
+        let mut records = Vec::new();
+        let (wal, truncated_tail_bytes) = Wal::open_with(dir, config, |record| {
+            records.push(record);
+            Ok(())
+        })?;
+        Ok((
+            wal,
+            WalRecovery {
+                records,
+                truncated_tail_bytes,
+            },
+        ))
+    }
+
+    /// As [`Wal::open`], but hands each intact record to `visit` in order instead of collecting
+    /// them, so recovery holds one segment at a time however long the log is (ADR-077). Returns
+    /// the WAL and the bytes cut from the tail as a torn write.
+    pub fn open_with(
+        dir: &Path,
+        config: WalConfig,
+        mut visit: impl FnMut(WalRecord) -> Result<(), AletheiaError>,
+    ) -> Result<(Wal, u64), AletheiaError> {
         fsutil::create_dir_all(dir)?;
         let segments = list_segments(dir)?;
         for pair in segments.windows(2) {
@@ -341,7 +364,6 @@ impl Wal {
             }
         }
 
-        let mut records = Vec::new();
         let mut next_sequence: Option<u64> = None;
         let mut truncated_tail_bytes = 0;
         for (index, &segment_seq) in segments.iter().enumerate() {
@@ -370,7 +392,10 @@ impl Wal {
                 truncated_tail_bytes =
                     u64::try_from(bytes.len().saturating_sub(scan.valid_len)).unwrap_or(u64::MAX);
             }
-            records.extend(scan.records);
+            drop(bytes);
+            for record in scan.records {
+                visit(record)?;
+            }
         }
 
         let next_sequence = next_sequence.unwrap_or(0);
@@ -411,13 +436,12 @@ impl Wal {
                 }
             }
         };
-        Ok((
-            wal,
-            WalRecovery {
-                records,
-                truncated_tail_bytes,
-            },
-        ))
+        Ok((wal, truncated_tail_bytes))
+    }
+
+    /// The number of the segment records are appended to; it changes when the WAL rotates.
+    pub fn segment_seq(&self) -> u64 {
+        self.segment_seq
     }
 
     fn create_segment(
