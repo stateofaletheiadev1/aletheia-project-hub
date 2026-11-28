@@ -74,6 +74,11 @@ pub enum Input {
     RoundTimer(Slot),
     /// The block the caller built for [`Output::BuildProposal`], unsigned.
     Built(Box<Proposal>),
+    /// The caller's slot clock is far past the current round (ADR-078): move to `round` and
+    /// time it out at once, so `TC(round)` lets the leader of `round + 1` propose at the
+    /// current slot. Ignored by observers, for rounds not ahead, and while an epoch change is
+    /// in flight (its closing block needs a suffix in the very next slot).
+    CatchUp(Slot),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,8 +309,24 @@ impl<S: ConsensusSigner> Engine<S> {
             } => self.on_executed(block_hash, valid, reason, &mut out)?,
             Input::RoundTimer(round) => self.on_timer(round, &mut out)?,
             Input::Built(proposal) => self.on_built(*proposal, &mut out)?,
+            Input::CatchUp(round) => self.catch_up(round, &mut out)?,
         }
         Ok(out)
+    }
+
+    fn catch_up(&mut self, round: Slot, out: &mut Vec<Output>) -> Result<(), AletheiaError> {
+        if self.me.is_none() || round <= self.pacemaker.round() {
+            return Ok(());
+        }
+        let epoch_change = self
+            .blocks
+            .values()
+            .any(|block| closes_epoch(&block.proposal.block.header));
+        if epoch_change {
+            return Ok(());
+        }
+        self.pacemaker.jump(round);
+        self.on_timer(round, out)
     }
 
     fn on_message(

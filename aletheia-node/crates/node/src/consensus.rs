@@ -6,13 +6,16 @@
 //! can serve to peers that fetch them.
 //!
 //! Pacing (Section 19.4): a slot is a round, and rounds advance as fast as certificates form.
-//! The node's pacing layer, outside consensus semantics, has the leader wait one
-//! `slot_duration_ms` after entering its round before building, so an idle network does not
-//! produce blocks as fast as messages travel. Safety never depends on this timing.
+//! The node's pacing layer, outside consensus semantics, has the leader wait before building,
+//! so an idle network does not produce blocks as fast as messages travel. On mainnet and
+//! private-validation networks the wait is until the slot's own start time on the slot clock,
+//! and a validator far behind the clock catches up (ADR-078), so protocol time follows UTC;
+//! devnet and regtest wait one `slot_duration_ms` after entering the round. Safety never depends
+//! on this timing.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aletheia_consensus::schedule::{LeaderSchedule, seed};
 use aletheia_consensus::{
@@ -22,7 +25,7 @@ use aletheia_consensus::{
 use aletheia_core::block::{Proposal, QuorumCertificate, TimeoutCertificate};
 use aletheia_core::{AletheiaError, Epoch, ErrorCode, Hash32, NetworkIdentity, Slot};
 use aletheia_crypto::bls::{BlsPublicKey, BlsSignature};
-use aletheia_execution::model::ValidatorRecord;
+use aletheia_execution::model::{ChainTiming, ValidatorRecord};
 use aletheia_signer::Backend;
 
 use crate::ledger::EngineEpoch;
@@ -171,10 +174,83 @@ pub(crate) struct ConsensusDriver {
     pub(crate) timer: Option<(Slot, Instant)>,
     pub(crate) pending_build: Option<PendingBuild>,
     pub(crate) slot_duration: Duration,
+    /// The slot clock on networks whose protocol time follows UTC (ADR-078).
+    pub(crate) clock: Option<SlotClock>,
     /// Misbehaviour seen (Section 19.8); on-chain submission arrives with slashing.
     pub(crate) evidence_seen: u64,
     /// Consensus messages already seen or sent, so each is relayed at most once (ADR-070).
     relayed: Relayed,
+}
+
+/// How far behind the slot clock a validator's round may fall before it catches up (ADR-078):
+/// one minute. Smaller lags close by themselves, since a leader whose slot has started builds
+/// at once; a catch-up jumps far fewer slots than a transaction's validity window (1,000).
+pub(crate) const CATCH_UP_LAG_SLOTS: u64 = 120;
+
+/// Catch-up targets are multiples of this (16 seconds), so validators whose clocks differ by
+/// a little choose the same round and their timeouts form one certificate.
+pub(crate) const CATCH_UP_ALIGN_SLOTS: u64 = 32;
+
+/// Milliseconds since the Unix epoch by the host clock (kept to UTC by chrony or NTP).
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+/// Slot `s` starts at `genesis_time_ms + s * slot_duration_ms` UTC (Section 19.4, ADR-078).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SlotClock {
+    genesis_time_ms: u64,
+    slot_ms: u64,
+}
+
+impl SlotClock {
+    /// The clock for networks whose protocol time follows UTC: mainnet and private validation.
+    /// Devnet and regtest keep relative pacing, so their test genesis times never trigger a
+    /// catch-up.
+    pub(crate) fn for_network(network: &NetworkIdentity, timing: ChainTiming) -> Option<SlotClock> {
+        let follows_utc = matches!(
+            network.network_kind(),
+            aletheia_core::NetworkKind::Mainnet | aletheia_core::NetworkKind::PrivateValidation
+        );
+        (follows_utc && timing.slot_duration_ms > 0).then_some(SlotClock {
+            genesis_time_ms: timing.genesis_time_ms,
+            slot_ms: timing.slot_duration_ms,
+        })
+    }
+
+    /// The slot under way at `now_ms` (0 before genesis).
+    pub(crate) fn slot_at(&self, now_ms: u64) -> u64 {
+        now_ms
+            .saturating_sub(self.genesis_time_ms)
+            .checked_div(self.slot_ms)
+            .unwrap_or(0)
+    }
+
+    /// How long until `round` starts: zero if it has, and at most one slot even if the clock
+    /// says it is further off (a host clock behind the network must not stall its leader).
+    pub(crate) fn until_start(&self, round: Slot, now_ms: u64) -> Duration {
+        let start = round
+            .get()
+            .saturating_mul(self.slot_ms)
+            .saturating_add(self.genesis_time_ms);
+        Duration::from_millis(start.saturating_sub(now_ms).min(self.slot_ms))
+    }
+
+    /// The round to catch up to when `round` has fallen more than [`CATCH_UP_LAG_SLOTS`]
+    /// behind the clock: the current slot rounded down to [`CATCH_UP_ALIGN_SLOTS`].
+    pub(crate) fn catch_up_target(&self, round: Slot, now_ms: u64) -> Option<Slot> {
+        let wall = self.slot_at(now_ms);
+        if wall <= round.get().saturating_add(CATCH_UP_LAG_SLOTS) {
+            return None;
+        }
+        let target = wall
+            .checked_rem(CATCH_UP_ALIGN_SLOTS)
+            .map_or(wall, |rem| wall.saturating_sub(rem));
+        (target > round.get()).then_some(Slot::new(target))
+    }
 }
 
 /// Most consensus message digests remembered for relay deduplication (ADR-070).
@@ -241,6 +317,7 @@ impl ConsensusDriver {
         safety: SafetyData,
         finalized: FinalizedTip,
         slot_duration: Duration,
+        clock: Option<SlotClock>,
     ) -> ConsensusDriver {
         let signer = choose_signer(&set, &signers, &node_key);
         let me = member_index(&set, &signer, &node_key);
@@ -258,6 +335,7 @@ impl ConsensusDriver {
             timer: None,
             pending_build: None,
             slot_duration,
+            clock,
             evidence_seen: 0,
             relayed: Relayed::default(),
         }
@@ -489,6 +567,91 @@ mod tests {
         assert!(
             relayed.first_sight(2, b"vote"),
             "forgotten after the memory turned over"
+        );
+    }
+}
+
+#[cfg(test)]
+mod slot_clock_tests {
+    use super::*;
+    use aletheia_core::{ChainId, NetworkKind};
+
+    fn identity(kind: NetworkKind) -> NetworkIdentity {
+        NetworkIdentity::new(ChainId::new(7770), kind, Hash32::ZERO)
+    }
+
+    const TIMING: ChainTiming = ChainTiming {
+        genesis_time_ms: 1_000_000,
+        slot_duration_ms: 500,
+    };
+
+    fn clock() -> SlotClock {
+        SlotClock::for_network(&identity(NetworkKind::Mainnet), TIMING)
+            .unwrap_or_else(|| panic!("mainnet follows UTC"))
+    }
+
+    #[test]
+    fn only_mainnet_and_private_validation_follow_the_clock() {
+        assert!(
+            SlotClock::for_network(&identity(NetworkKind::PrivateValidation), TIMING).is_some()
+        );
+        assert!(SlotClock::for_network(&identity(NetworkKind::Devnet), TIMING).is_none());
+        assert!(SlotClock::for_network(&identity(NetworkKind::Regtest), TIMING).is_none());
+    }
+
+    #[test]
+    fn slots_start_at_genesis_plus_slot_times_duration() {
+        let c = clock();
+        assert_eq!(c.slot_at(0), 0, "before genesis");
+        assert_eq!(c.slot_at(1_000_000), 0);
+        assert_eq!(c.slot_at(1_000_499), 0);
+        assert_eq!(c.slot_at(1_000_500), 1);
+        assert_eq!(
+            c.until_start(Slot::new(4), 1_001_000),
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            c.until_start(Slot::new(4), 1_001_800),
+            Duration::from_millis(200)
+        );
+        assert_eq!(
+            c.until_start(Slot::new(4), 1_005_000),
+            Duration::ZERO,
+            "already started"
+        );
+        assert_eq!(
+            c.until_start(Slot::new(4_000), 1_000_000),
+            Duration::from_millis(500),
+            "a clock far behind waits one slot at most"
+        );
+    }
+
+    #[test]
+    fn catch_up_waits_for_a_minute_of_lag_then_targets_an_aligned_slot() {
+        let c = clock();
+        let at = |slot: u64| 1_000_000 + slot * 500 + 100;
+        assert_eq!(
+            c.catch_up_target(Slot::new(1_000), at(1_120)),
+            None,
+            "within a minute"
+        );
+        assert_eq!(
+            c.catch_up_target(Slot::new(1_000), at(1_121)),
+            Some(Slot::new(1_120)),
+            "rounded down to 32"
+        );
+        // Six days behind, as Mainnet Beta was on 2026-11-28.
+        let behind = 6 * 172_800;
+        let target = c
+            .catch_up_target(Slot::new(4_480_000), at(4_480_000 + behind + 7))
+            .unwrap_or_else(|| panic!("far behind catches up"));
+        assert_eq!(target.get() % CATCH_UP_ALIGN_SLOTS, 0);
+        assert!(target.get() > 4_480_000 + behind - CATCH_UP_ALIGN_SLOTS);
+        assert!(target.get() <= 4_480_000 + behind + 7);
+        assert_eq!(
+            c.catch_up_target(Slot::new(9_000), at(1_000)),
+            None,
+            "ahead of the clock"
         );
     }
 }

@@ -236,7 +236,7 @@ impl SyncService {
                         self.in_flight = None;
                     }
                     self.request_more().await;
-                    Ok(())
+                    self.follow_slot_clock().await
                 }
             };
             let failed = step.is_err();
@@ -245,6 +245,31 @@ impl SyncService {
                 self.keep_timer();
             }
         }
+    }
+
+    /// A validator whose round has fallen more than a minute behind the slot clock moves to
+    /// the current slot (ADR-078): after downtime, protocol time then follows UTC again
+    /// instead of resuming where the chain stopped.
+    async fn follow_slot_clock(&mut self) -> Result<(), AletheiaError> {
+        let Some(driver) = self.consensus.as_ref() else {
+            return Ok(());
+        };
+        let (Some(clock), Some(_)) = (driver.clock, driver.me) else {
+            return Ok(());
+        };
+        let round = driver.engine.round();
+        let Some(target) = clock.catch_up_target(round, crate::consensus::now_ms()) else {
+            return Ok(());
+        };
+        if self.peers.borrow().syncing(self.our_height().get()) {
+            // Blocks first: a node behind its peers catches up by block sync.
+            return Ok(());
+        }
+        crate::consensus::operator_note(&format!(
+            "info slot clock: round {round} is {} slots behind; catching up to round {target} (ADR-078)",
+            target.get().saturating_sub(round.get())
+        ));
+        self.drive(Input::CatchUp(target)).await
     }
 
     async fn on_network(&mut self, event: NetworkEvent) -> Result<(), AletheiaError> {
@@ -758,9 +783,14 @@ impl SyncService {
                 suffix: _,
             } => {
                 if let Some(driver) = self.consensus.as_mut() {
-                    // Pacing (Section 19.4): one slot duration after entering the round.
+                    // Pacing (Section 19.4): at the slot's start on the slot clock (ADR-078),
+                    // else one slot duration after entering the round.
+                    let wait = match driver.clock {
+                        Some(clock) => clock.until_start(round, crate::consensus::now_ms()),
+                        None => driver.slot_duration,
+                    };
                     driver.pending_build = Some(PendingBuild {
-                        at: deadline(driver.slot_duration),
+                        at: deadline(wait),
                         round,
                         parent_qc: *parent_qc,
                         timeout_cert: timeout_cert.map(|tc| *tc),

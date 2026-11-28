@@ -43,6 +43,17 @@ impl Pacemaker {
         Some(target)
     }
 
+    /// Moves straight to `round` if it is ahead, without a certificate: the slot clock says the
+    /// network is past it (ADR-078). Safe because a validator may always stop taking part in
+    /// lower rounds; it still needs `TC(round)` or `QC(round)` to go further.
+    pub fn jump(&mut self, round: Slot) -> bool {
+        if round <= self.round {
+            return false;
+        }
+        self.round = round;
+        true
+    }
+
     /// How long to wait in the current round before timing out.
     pub fn timeout_ms(&self) -> u64 {
         // ×1.5 per step in integers: multiply by 3, divide by 2.
@@ -70,6 +81,19 @@ mod tests {
             pacemaker.advance(Slot::new(5), false),
             Some(Slot::new(6)),
             "catches up to a later certificate"
+        );
+    }
+
+    #[test]
+    fn a_jump_moves_forward_only() {
+        let mut pacemaker = Pacemaker::new(Slot::new(10));
+        assert!(!pacemaker.jump(Slot::new(10)));
+        assert!(!pacemaker.jump(Slot::new(3)));
+        assert!(pacemaker.jump(Slot::new(500)));
+        assert_eq!(pacemaker.round(), Slot::new(500));
+        assert_eq!(
+            pacemaker.advance(Slot::new(500), true),
+            Some(Slot::new(501))
         );
     }
 

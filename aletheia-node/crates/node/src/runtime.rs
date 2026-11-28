@@ -146,6 +146,7 @@ struct DriverInputs<'a> {
     node_key: [u8; 32],
     data_dir: &'a std::path::Path,
     slot: Duration,
+    clock: Option<crate::consensus::SlotClock>,
 }
 
 /// DSP when the finalized state records an epoch-0 validator set: the engine resumes at the
@@ -259,6 +260,7 @@ fn consensus_driver<S: KvStore>(
         safety,
         at.root,
         config.slot,
+        config.clock,
     )))
 }
 
@@ -293,6 +295,10 @@ impl Node {
             node_key: config.node_key.public_key().to_bytes(),
             data_dir: &config.data_dir,
             slot: Duration::from_millis(config.genesis.timing.slot_duration_ms),
+            clock: crate::consensus::SlotClock::for_network(
+                &config.genesis.network(),
+                config.genesis.timing,
+            ),
         };
         let local = LocalNode {
             network: genesis_network,
