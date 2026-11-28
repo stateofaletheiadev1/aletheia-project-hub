@@ -22,7 +22,11 @@ export const expectedNetwork: ExpectedNetwork = {
   chainId: raw.chainId,
   kind,
   genesisBlock: raw.genesisBlock || null,
-  protocolVersions: [1],
+  // Every version whose transfer encoding and fee rules this wallet implements. Versions 2
+  // (validator licensing and rewards, ADR-069) and 3 (key rotation and evidence, ADR-074/075)
+  // add transaction types the wallet does not send and leave transfers unchanged. Add a version
+  // here before the chain schedules it, or signing stops when it activates.
+  protocolVersions: [1, 2, 3],
 };
 
 export const explorer = {
