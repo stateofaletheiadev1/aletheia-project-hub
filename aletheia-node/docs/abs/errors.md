@@ -62,6 +62,13 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 15003 | `NamespaceMismatch` | A role's administrator role must be in the same namespace as the role. |
 | 15004 | `ScopeExceeded` | A delegation would exceed the delegator's resource or validity. |
 
+## ABS-027
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 27001 | `CodeHashMismatch` | The code at the address does not have the stated hash, or there is no code there. |
+| 27002 | `InterfaceNotSupported` | The contract does not list the interface in absInfo or does not answer yes to supportsInterface for it. |
+
 ## ABS-029
 
 | Code | Name | Meaning |

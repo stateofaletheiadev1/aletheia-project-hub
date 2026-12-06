@@ -1,0 +1,646 @@
+// Abs027InterfaceRegistry: ABS-027, the registry of deployed ABS contracts and the interfaces
+// they support (docs/abs/standards/ABS-027.md).
+//
+// Every claim in an entry is checked against the chain when it is made: the code hash with
+// codeHashOf, the standard and versions by calling the contract's own absInfo, and each
+// interface by calling its supportsInterface. Anyone may re-check an entry later with
+// validate; an entry that no longer passes is marked invalid and left out of discovery until it
+// passes again.
+//
+// The chain cannot prove who deployed a contract (a contract's address is derived with a
+// network hash contracts cannot compute), so entries are made by publishers: the State's
+// deployment accounts, appointed by the governors. Governors also deprecate entries, for good,
+// with a cited reason.
+contract Abs027InterfaceRegistry {
+    version 0.2;
+    uses Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 27;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+
+    constant MaxGovernors = 16;
+    constant MaxPublishers = 16;
+    constant MaxInterfaces = 4;
+    constant PageSize = 16;
+    // Index positions a page looks at, so that a page over deprecated entries stays bounded.
+    constant PageScan = 32;
+    constant MinApprovalWindow = 10;
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    // ABS-027 core, as every ABS contract implements it.
+    interface AbsContract {
+        function absInfo() returns AbsInfo;
+        function supportsInterface(Hash id) returns Boolean;
+    }
+
+    enum EntryStatus {
+        Active,
+        Invalid,
+        Deprecated
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    record Entry {
+        Address target;
+        Hash codeHash;
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max MaxInterfaces interfaces;
+        // The source revision and build the code hash comes from.
+        Reference source;
+        Address publisher;
+        UInt64 registeredHeight;
+        EntryStatus status;
+        UInt64 lastValidatedHeight;
+        // The basis of the deprecation; zero until deprecated.
+        Hash deprecationBasis;
+    }
+
+    record Registration {
+        Address target;
+        List of Hash max MaxInterfaces interfaces;
+        Hash codeHash;
+        UInt64 specVersion;
+        Reference source;
+    }
+
+    record Deprecation {
+        Address target;
+        Reference basis;
+    }
+
+    record PublisherChange {
+        Address account;
+        Boolean allowed;
+        Reference basis;
+    }
+
+    record Page {
+        List of Address max PageSize contracts;
+        // Where the next page starts; Nothing at the end.
+        Optional of UInt64 next;
+    }
+
+    record IndexKey {
+        Hash interfaceId;
+        UInt64 position;
+    }
+
+    record GovernorChange {
+        List of Address max MaxGovernors governors;
+        UInt8 threshold;
+        Reference basis;
+    }
+
+    record Action {
+        Text max 48 kind;
+        UInt32 chain;
+        Address registry;
+        UInt64 governorEpoch;
+        Hash params;
+        Hash reference;
+    }
+
+    record Approval {
+        UInt8 count;
+        UInt64 firstHeight;
+    }
+
+    record ApprovalKey {
+        Hash action;
+        Address governor;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be registered or hold a role.";
+    error NotFound "ABS 9: No such entry or approval.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The entry's status does not allow this.";
+    error Expired "ABS 12: The approvals have expired.";
+    error Replay "ABS 16: This action has already been carried out.";
+    error BoundExceeded "ABS 19: Too many publishers.";
+    error ThresholdNotMet "ABS 102: Not enough approvals.";
+    error CodeHashMismatch "ABS 27001: The code at the address does not have this hash.";
+    error InterfaceNotSupported "ABS 27002: The target does not answer for this interface.";
+
+    event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 approvals);
+    event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 approvals);
+    event ContractRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address target, UInt16 standard, UInt64 specVersion, Hash codeHash);
+    event ContractValidated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address target, Boolean passed);
+    event ContractDeprecated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address target, Hash basis);
+    event PublisherChanged(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address account, Boolean allowed, Hash basis);
+    event GovernorsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis);
+
+    private List of Address max MaxGovernors governors;
+    private UInt8 threshold;
+    private UInt64 epoch;
+    private UInt64 approvalWindow;
+    private List of Address max MaxPublishers publishers;
+    private Map of Address to Entry entries;
+    // hashOf(IndexKey) to the contract at that position of the interface's index, from 1.
+    private Map of Hash to Address index;
+    private Map of Hash to UInt64 indexLength;
+    private Map of Hash to Approval approvals;
+    private Map of Hash to Boolean approvedBy;
+    private Map of Hash to Boolean executed;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    // The genesis governor set and threshold, the approval window in blocks, and the genesis
+    // publishers (the deployment accounts, which may be none).
+    constructor(Signer caller, List of Address max MaxGovernors genesisGovernors,
+        UInt8 genesisThreshold, UInt64 window,
+        List of Address max MaxPublishers genesisPublishers) changes storage
+    {
+        checkGovernorSet(genesisGovernors, genesisThreshold);
+        require window >= MinApprovalWindow otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each publisher in genesisPublishers {
+            i = i + 1;
+            require publisher is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in genesisPublishers {
+                j = j + 1;
+                if j > i {
+                    require publisher is not other otherwise AlreadyExists;
+                }
+            }
+        }
+        governors = genesisGovernors;
+        threshold = genesisThreshold;
+        epoch = 1;
+        approvalWindow = window;
+        publishers = genesisPublishers;
+        eventSeq = 0;
+
+        // InterfaceIds: routine signatures in Arno spelling, sorted by bytes. The core
+        // interface is this standard's own first part, shared by every ABS contract.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("actionHash(Text max 48,Hash,Hash)->Hash");
+        own.add("approvalOf(Hash)->Approval");
+        own.add("approvalWindowBlocks()->UInt64");
+        own.add("approve(Signer,Hash)");
+        own.add("coreInterfaceId()->Hash");
+        own.add("deprecate(Signer,Deprecation,Hash)");
+        own.add("find(Hash,UInt64)->Page");
+        own.add("governorEpoch()->UInt64");
+        own.add("governorSet()->List of Address max 16");
+        own.add("governorThreshold()->UInt8");
+        own.add("indexSize(Hash)->UInt64");
+        own.add("isExecuted(Hash)->Boolean");
+        own.add("isGovernor(Address)->Boolean");
+        own.add("isPublisher(Address)->Boolean");
+        own.add("isRegistered(Address)->Boolean");
+        own.add("lookup(Address)->Entry");
+        own.add("publisherSet()->List of Address max 16");
+        own.add("register(Signer,Registration)");
+        own.add("replaceGovernors(Signer,GovernorChange,Hash)");
+        own.add("revokeApproval(Signer,Hash)");
+        own.add("setPublisher(Signer,PublisherChange,Hash)");
+        own.add("validate(Signer,Address)");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery, for the registry itself ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Governor approvals (architecture section 8) ----
+
+    public view function actionHash(Text max 48 kind, Hash params, Hash reference) returns Hash {
+        Action action;
+        action.kind = kind;
+        action.chain = Chain.id;
+        action.registry = Chain.contract;
+        action.governorEpoch = epoch;
+        action.params = params;
+        action.reference = reference;
+        return hashOf(action);
+    }
+
+    public function approve(Signer caller, Hash action) changes storage, emits events {
+        require isGovernor(caller.address) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, caller.address);
+        require not approvedBy.contains(key) otherwise AlreadyExists;
+        Approval standing;
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            standing = found.value;
+            require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+                otherwise Expired;
+        } else {
+            standing.count = 0;
+            standing.firstHeight = UInt64(Chain.height);
+        }
+        standing.count = standing.count + 1;
+        approvals.put(action, standing);
+        approvedBy.put(key, true);
+        emit ActionApproved(Standard, ImplVersion, action, caller.address, nextSeq(),
+            standing.count);
+    }
+
+    public function revokeApproval(Signer caller, Hash action) changes storage, emits events {
+        require isGovernor(caller.address) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, caller.address);
+        require approvedBy.contains(key) otherwise NotFound;
+        Approval standing = approvals.get(action).value;
+        standing.count = standing.count - 1;
+        approvedBy.remove(key);
+        if standing.count is 0 {
+            approvals.remove(action);
+        } else {
+            approvals.put(action, standing);
+        }
+        emit ApprovalRevoked(Standard, ImplVersion, action, caller.address, nextSeq(),
+            standing.count);
+    }
+
+    // ---- Governance ----
+
+    public function setPublisher(Signer caller, PublisherChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs027.setPublisher", hashOf(c), reference);
+        require c.basis.uri.length > 0 otherwise InvalidInput;
+        Address zero;
+        require c.account is not zero otherwise ZeroAddress;
+        Boolean present = isPublisher(c.account);
+        if c.allowed {
+            require not present otherwise AlreadyExists;
+            require publishers.length < MaxPublishers otherwise BoundExceeded;
+            publishers.add(c.account);
+        } else {
+            require present otherwise NotFound;
+            // Arno lists cannot remove: rebuild without the account.
+            List of Address max MaxPublishers rest;
+            for each publisher in publishers {
+                if publisher is not c.account {
+                    rest.add(publisher);
+                }
+            }
+            publishers = rest;
+        }
+        Hash none;
+        emit PublisherChanged(Standard, ImplVersion, none, caller.address, nextSeq(), c.account,
+            c.allowed, c.basis.digest);
+    }
+
+    // Final: a deprecated entry stays on record and leaves discovery for good.
+    public function deprecate(Signer caller, Deprecation d, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs027.deprecate", hashOf(d), reference);
+        require d.basis.uri.length > 0 otherwise InvalidInput;
+        Entry e = load(d.target);
+        require e.status is not Deprecated otherwise InvalidState;
+        e.status = Deprecated;
+        e.deprecationBasis = d.basis.digest;
+        entries.put(d.target, e);
+        Hash none;
+        emit ContractDeprecated(Standard, ImplVersion, none, caller.address, nextSeq(),
+            d.target, d.basis.digest);
+    }
+
+    public function replaceGovernors(Signer caller, GovernorChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs027.replaceGovernors", hashOf(c), reference);
+        checkGovernorSet(c.governors, c.threshold);
+        governors = c.governors;
+        threshold = c.threshold;
+        epoch = epoch + 1;
+        Hash none;
+        emit GovernorsReplaced(Standard, ImplVersion, none, caller.address, nextSeq(), epoch,
+            c.threshold, c.basis.digest);
+    }
+
+    // ---- Registration (publishers) ----
+
+    public function register(Signer caller, Registration r)
+        changes storage, emits events, calls contracts
+    {
+        require isPublisher(caller.address) otherwise Unauthorized;
+        Address zero;
+        require r.target is not zero otherwise ZeroAddress;
+        require not entries.contains(r.target) otherwise AlreadyExists;
+        require r.source.uri.length > 0 otherwise InvalidInput;
+        require r.interfaces.length > 0 otherwise InvalidInput;
+        Optional of Hash code = codeHashOf(r.target);
+        require code.isSome otherwise CodeHashMismatch;
+        require code.value is r.codeHash otherwise CodeHashMismatch;
+        Optional of AbsInfo answered = try AbsContract(r.target).absInfo();
+        require answered.isSome otherwise InterfaceNotSupported;
+        AbsInfo info = answered.value;
+        require info.specVersion is r.specVersion otherwise InvalidInput;
+        Boolean core = false;
+        UInt64 i = 0;
+        for each id in r.interfaces {
+            i = i + 1;
+            UInt64 j = 0;
+            for each other in r.interfaces {
+                j = j + 1;
+                if j > i {
+                    require id is not other otherwise AlreadyExists;
+                }
+            }
+            if id is coreInterface {
+                core = true;
+            }
+            require answers(r.target, info, id) otherwise InterfaceNotSupported;
+        }
+        require core otherwise InvalidInput;
+
+        Entry e;
+        e.target = r.target;
+        e.codeHash = r.codeHash;
+        e.standard = info.standard;
+        e.specVersion = info.specVersion;
+        e.implVersion = info.implVersion;
+        e.interfaces = r.interfaces;
+        e.source = r.source;
+        e.publisher = caller.address;
+        e.registeredHeight = UInt64(Chain.height);
+        e.status = Active;
+        e.lastValidatedHeight = UInt64(Chain.height);
+        entries.put(r.target, e);
+        for each id in r.interfaces {
+            UInt64 position = indexSize(id) + 1;
+            IndexKey k;
+            k.interfaceId = id;
+            k.position = position;
+            index.put(hashOf(k), r.target);
+            indexLength.put(id, position);
+        }
+        Hash none;
+        emit ContractRegistered(Standard, ImplVersion, none, caller.address, nextSeq(),
+            r.target, info.standard, info.specVersion, r.codeHash);
+    }
+
+    // Anyone may re-check an entry: the code hash, the versions absInfo reports, and every
+    // registered interface. The entry is Active if it passes and Invalid if not.
+    public function validate(Signer caller, Address target)
+        changes storage, emits events, calls contracts
+    {
+        Entry e = load(target);
+        require e.status is not Deprecated otherwise InvalidState;
+        Boolean passed = false;
+        Optional of Hash code = codeHashOf(target);
+        if code.isSome and code.value is e.codeHash {
+            Optional of AbsInfo answered = try AbsContract(target).absInfo();
+            if answered.isSome {
+                AbsInfo info = answered.value;
+                passed = info.specVersion is e.specVersion
+                    and info.implVersion is e.implVersion
+                    and info.standard is e.standard;
+                for each id in e.interfaces {
+                    if passed {
+                        passed = answers(target, info, id);
+                    }
+                }
+            }
+        }
+        if passed {
+            e.status = Active;
+            e.lastValidatedHeight = UInt64(Chain.height);
+        } else {
+            e.status = Invalid;
+        }
+        entries.put(target, e);
+        Hash none;
+        emit ContractValidated(Standard, ImplVersion, none, caller.address, nextSeq(), target,
+            passed);
+    }
+
+    // ---- Reads ----
+
+    public view function lookup(Address target) returns Entry {
+        return load(target);
+    }
+
+    public view function isRegistered(Address target) returns Boolean {
+        return entries.contains(target);
+    }
+
+    // Active contracts supporting an interface, in registration order, from index position
+    // `cursor` (1 for the first page). A page holds at most 16 contracts and looks at most at
+    // 32 positions; `next` says where to continue.
+    public view function find(Hash interfaceId, UInt64 cursor) returns Page {
+        require cursor >= 1 otherwise InvalidInput;
+        UInt64 size = indexSize(interfaceId);
+        Page page;
+        UInt64 position = cursor;
+        for i from 1 to PageScan {
+            if position <= size and page.contracts.length < PageSize {
+                IndexKey k;
+                k.interfaceId = interfaceId;
+                k.position = position;
+                Address found = index.get(hashOf(k)).value;
+                Entry e = entries.get(found).value;
+                if e.status is Active {
+                    page.contracts.add(found);
+                }
+                position = position + 1;
+            }
+        }
+        if position <= size {
+            page.next = some(position);
+        }
+        return page;
+    }
+
+    public view function indexSize(Hash interfaceId) returns UInt64 {
+        Optional of UInt64 found = indexLength.get(interfaceId);
+        if found.isSome {
+            return found.value;
+        }
+        return 0;
+    }
+
+    public view function coreInterfaceId() returns Hash {
+        return coreInterface;
+    }
+
+    public view function isPublisher(Address account) returns Boolean {
+        for each publisher in publishers {
+            if publisher is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public view function publisherSet() returns List of Address max MaxPublishers {
+        return publishers;
+    }
+
+    public view function isGovernor(Address account) returns Boolean {
+        for each governor in governors {
+            if governor is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public view function governorSet() returns List of Address max MaxGovernors {
+        return governors;
+    }
+
+    public view function governorThreshold() returns UInt8 {
+        return threshold;
+    }
+
+    public view function governorEpoch() returns UInt64 {
+        return epoch;
+    }
+
+    public view function approvalWindowBlocks() returns UInt64 {
+        return approvalWindow;
+    }
+
+    public view function approvalOf(Hash action) returns Approval {
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            return found.value;
+        }
+        Approval none;
+        return none;
+    }
+
+    public view function isExecuted(Hash action) returns Boolean {
+        return executed.contains(action);
+    }
+
+    // ---- Internals ----
+
+    // The contract lists the interface in absInfo and says yes to supportsInterface for it.
+    private function answers(Address target, AbsInfo info, Hash id) returns Boolean
+        calls contracts
+    {
+        Boolean listed = false;
+        for each declared in info.interfaces {
+            if declared is id {
+                listed = true;
+            }
+        }
+        if not listed {
+            return false;
+        }
+        Optional of Boolean said = try AbsContract(target).supportsInterface(id);
+        return said.isSome and said.value;
+    }
+
+    private function load(Address target) returns Entry {
+        Optional of Entry found = entries.get(target);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function authorise(Address caller, Text max 48 kind, Hash params, Hash reference)
+        changes storage
+    {
+        require isGovernor(caller) otherwise Unauthorized;
+        Hash action = actionHash(kind, params, reference);
+        require not executed.contains(action) otherwise Replay;
+        Optional of Approval found = approvals.get(action);
+        require found.isSome otherwise ThresholdNotMet;
+        Approval standing = found.value;
+        require standing.count >= threshold otherwise ThresholdNotMet;
+        require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+            otherwise Expired;
+        executed.put(action, true);
+        approvals.remove(action);
+    }
+
+    private function approvalKey(Hash action, Address governor) returns Hash {
+        ApprovalKey key;
+        key.action = action;
+        key.governor = governor;
+        return hashOf(key);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function checkGovernorSet(List of Address max MaxGovernors set, UInt8 m) {
+        require set.length > 0 otherwise InvalidInput;
+        require m >= 1 otherwise InvalidInput;
+        require UInt64(m) <= set.length otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each governor in set {
+            i = i + 1;
+            require governor is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in set {
+                j = j + 1;
+                if j > i {
+                    require governor is not other otherwise AlreadyExists;
+                }
+            }
+        }
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

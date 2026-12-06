@@ -218,6 +218,18 @@ owner = "abs-015"
 meaning = "A delegation would exceed the delegator's resource or validity."
 
 [[error]]
+code = 27001
+name = "CodeHashMismatch"
+owner = "abs-027"
+meaning = "The code at the address does not have the stated hash, or there is no code there."
+
+[[error]]
+code = 27002
+name = "InterfaceNotSupported"
+owner = "abs-027"
+meaning = "The contract does not list the interface in absInfo or does not answer yes to supportsInterface for it."
+
+[[error]]
 code = 29001
 name = "QuorumNotMet"
 owner = "abs-029"
