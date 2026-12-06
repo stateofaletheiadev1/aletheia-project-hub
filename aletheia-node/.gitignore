@@ -9,3 +9,6 @@
 
 # Local devnet output (aletheiad and devnet-traffic runs)
 /devnet-*.log
+
+# Internal working documents: kept on the build machine, never published.
+/docs/internal/
