@@ -44,3 +44,13 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 14002 | `ParentNotActive` | The parent institution is not active. |
 | 14003 | `RotationPending` | The institution already has a key rotation pending. |
 | 14004 | `LastKeyAdministrator` | The change would leave fewer key administrators than the rotation threshold. |
+
+## ABS-029
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 29001 | `QuorumNotMet` | Fewer fresh, valid attestations from active providers than the feed's quorum. |
+| 29002 | `ValuesDisagree` | The fresh attestations do not agree as the feed's aggregation requires. |
+| 29003 | `OutOfScope` | The provider is not accredited for the topic. |
+| 29004 | `ProviderNotActive` | The provider has been withdrawn. |
+| 29005 | `NotCurrent` | A correction must name the provider's current attestation for the topic. |

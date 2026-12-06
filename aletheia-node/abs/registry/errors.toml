@@ -174,3 +174,33 @@ code = 14004
 name = "LastKeyAdministrator"
 owner = "abs-014"
 meaning = "The change would leave fewer key administrators than the rotation threshold."
+
+[[error]]
+code = 29001
+name = "QuorumNotMet"
+owner = "abs-029"
+meaning = "Fewer fresh, valid attestations from active providers than the feed's quorum."
+
+[[error]]
+code = 29002
+name = "ValuesDisagree"
+owner = "abs-029"
+meaning = "The fresh attestations do not agree as the feed's aggregation requires."
+
+[[error]]
+code = 29003
+name = "OutOfScope"
+owner = "abs-029"
+meaning = "The provider is not accredited for the topic."
+
+[[error]]
+code = 29004
+name = "ProviderNotActive"
+owner = "abs-029"
+meaning = "The provider has been withdrawn."
+
+[[error]]
+code = 29005
+name = "NotCurrent"
+owner = "abs-029"
+meaning = "A correction must name the provider's current attestation for the topic."

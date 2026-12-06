@@ -152,6 +152,7 @@ partly written; see the end of this file.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Shared conventions, error registry, InterfaceIds (`abs/kit`, `abs/registry/errors.toml`) | `docs/abs/architecture.md` | yes | yes | registry rules, convention checker cases, every contract built twice and checked (`abs/kit/tests/contracts.rs`); `docs/abs/errors.md` generated | no | rustdoc | n/a |
 | ABS-014 Institutional Registry (`Abs014InstitutionalRegistry.arno`) | `docs/abs/standards/ABS-014.md` | yes (Draft) | yes | C01-C17 on a version-4 devnet: approvals, replay, expiry, epochs, registration, representatives, status machine, key rotation, permissions, seeded invariant run, cost bounds (`abs/kit/tests/abs014.rs`) | no | spec | no (needs version 4) |
+| ABS-029 Oracle and Attestation (`Abs029OracleAttestation.arno`) | `docs/abs/standards/ABS-029.md` | yes (Draft) | yes | C01-C17 on a version-4 devnet: provider accreditation with ABS-014 by contract call, Ed25519 statement signatures, nonces, validity and maximum age, median, unanimous and threshold feeds, quorum failing closed, corrections, disputes, key changes, withdrawal, permissions, seeded model run, cost bounds (`abs/kit/tests/abs029.rs`) | no | spec | no (needs version 4) |
 
 ## Phase 11: Aletheia Payment Network, on-chain (in progress)
 

@@ -1,0 +1,972 @@
+// Abs029OracleAttestation: ABS-029, signed attestations of off-chain facts and the feeds that
+// aggregate them (docs/abs/standards/ABS-029.md).
+//
+// Providers (statistics offices, exchanges, accredited bodies) sign statements with their own
+// Ed25519 keys; anyone may relay a signed statement, and the contract checks the signature over
+// the statement's digest before storing it. A feed names the providers it trusts for a topic,
+// how many must agree, how old a value may be and how values combine. Reading a feed fails
+// unless enough fresh, valid attestations from active providers agree: stale or thin data
+// fails closed, and one provider is never enough unless the feed says so explicitly.
+//
+// Governors act together, by M-of-N approval of exact action hashes, to register, update and
+// revoke providers, configure feeds and resolve disputes. Any single governor may dispute an
+// attestation, which only withholds it from reads until the governors resolve the dispute.
+contract Abs029OracleAttestation {
+    version 0.2;
+    uses Auth, Chain, Crypto, Contracts, Math;
+
+    constant Standard = 29;
+    // Versions are packed major * 2^32 + minor * 2^16 + patch (docs/abs/architecture.md).
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+
+    constant MaxGovernors = 16;
+    constant MaxKeys = 4;
+    constant MaxScopes = 16;
+    constant MaxFeedProviders = 16;
+    constant MinApprovalWindow = 10;
+
+    enum ProviderStatus { Accredited, Withdrawn }
+
+    enum AttestationStatus { Valid, Superseded, Disputed, Revoked }
+
+    enum Aggregation { Median, Unanimous, Threshold }
+
+    // ABS-014, asked whether an institution behind a provider is registered.
+    interface InstitutionRegistry {
+        function isRegistered(Hash id) returns Boolean;
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    record Provider {
+        Hash id;
+        Text max 32 code;
+        Optional of Hash institution;
+        List of Bytes[32] max MaxKeys keys;
+        // Topics this provider may attest.
+        List of Hash max MaxScopes scopes;
+        ProviderStatus status;
+        Optional of Reference bond;
+        // Signed statements must carry a higher nonce than this.
+        UInt64 lastNonce;
+        UInt64 registeredHeight;
+    }
+
+    record ProviderRegistration {
+        Text max 32 code;
+        Optional of Hash institution;
+        List of Bytes[32] max MaxKeys keys;
+        List of Hash max MaxScopes scopes;
+        Optional of Reference bond;
+        Reference basis;
+    }
+
+    record ProviderUpdate {
+        Hash provider;
+        List of Bytes[32] max MaxKeys keys;
+        List of Hash max MaxScopes scopes;
+        Reference basis;
+    }
+
+    record ProviderRevocation {
+        Hash provider;
+        Reference basis;
+    }
+
+    record FeedConfig {
+        Hash topic;
+        List of Hash max MaxFeedProviders providers;
+        UInt8 quorum;
+        UInt64 maxAgeMs;
+        Aggregation aggregation;
+        Boolean singleProviderAllowed;
+        Reference basis;
+    }
+
+    record Feed {
+        Hash topic;
+        List of Hash max MaxFeedProviders providers;
+        UInt8 quorum;
+        UInt64 maxAgeMs;
+        Aggregation aggregation;
+        Boolean singleProviderAllowed;
+        UInt64 configuredHeight;
+    }
+
+    // What a provider signs: hashOf this record, with kind "abs029.submit" or "abs029.correct".
+    record Statement {
+        Text max 32 kind;
+        UInt32 chain;
+        Address oracle;
+        Hash provider;
+        Hash topic;
+        UInt128 value;
+        Hash valueHash;
+        Reference source;
+        UInt64 observedAtMs;
+        UInt64 validUntilMs;
+        Optional of Hash corrects;
+        UInt64 nonce;
+    }
+
+    // A signed statement as relayed; `keyIndex` picks the provider key (1-based).
+    record Submission {
+        Hash provider;
+        Hash topic;
+        UInt128 value;
+        Hash valueHash;
+        Reference source;
+        UInt64 observedAtMs;
+        UInt64 validUntilMs;
+        Optional of Hash corrects;
+        UInt64 nonce;
+        UInt8 keyIndex;
+        Bytes[64] signature;
+    }
+
+    record Attestation {
+        // The signed digest: unique, because a provider's nonces only increase.
+        Hash id;
+        Hash provider;
+        Hash topic;
+        UInt128 value;
+        Hash valueHash;
+        Reference source;
+        UInt64 observedAtMs;
+        UInt64 validUntilMs;
+        Bytes[64] signature;
+        AttestationStatus status;
+        Optional of Hash corrects;
+        UInt64 nonce;
+        UInt64 submittedHeight;
+    }
+
+    record Latest {
+        UInt128 value;
+        Hash valueHash;
+        UInt8 providersAgreeing;
+        // The oldest observation counted.
+        UInt64 asOfMs;
+    }
+
+    record DisputeResolution {
+        Hash attestation;
+        Boolean upheld;
+        Reference basis;
+    }
+
+    record GovernorChange {
+        List of Address max MaxGovernors governors;
+        UInt8 threshold;
+        Reference basis;
+    }
+
+    record Action {
+        Text max 48 kind;
+        UInt32 chain;
+        Address oracle;
+        UInt64 governorEpoch;
+        Hash params;
+        Hash reference;
+    }
+
+    record Approval {
+        UInt8 count;
+        UInt64 firstHeight;
+    }
+
+    record ApprovalKey {
+        Hash action;
+        Address governor;
+    }
+
+    record IdSeed {
+        Text max 48 tag;
+        UInt32 chain;
+        Address oracle;
+        Text max 32 code;
+    }
+
+    record TopicKey {
+        Hash topic;
+        Hash provider;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot hold a role.";
+    error NotFound "ABS 9: No such provider, feed, attestation, institution or approval.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The record's status does not allow this.";
+    error Expired "ABS 12: The statement or the approvals have expired.";
+    error InvalidSignature "ABS 15: The signature does not verify over the statement.";
+    error Replay "ABS 16: This nonce or action has already been used.";
+    error ThresholdNotMet "ABS 102: Not enough approvals.";
+    error QuorumNotMet "ABS 29001: Too few fresh, valid attestations for this feed.";
+    error ValuesDisagree "ABS 29002: The fresh attestations do not agree as the feed requires.";
+    error OutOfScope "ABS 29003: The provider may not attest this topic.";
+    error ProviderNotActive "ABS 29004: The provider is revoked.";
+    error NotCurrent "ABS 29005: Only the provider's current attestation for the topic can be corrected.";
+
+    event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 approvals);
+    event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 approvals);
+    event ProviderRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Text max 32 code, Hash basis);
+    event ProviderUpdated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash basis);
+    event ProviderRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash basis);
+    event FeedConfigured(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 quorum, Aggregation aggregation, Hash basis);
+    event AttestationSubmitted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash provider, Hash topic, UInt128 value, Hash valueHash,
+        UInt64 observedAtMs);
+    event AttestationCorrected(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash corrects, Hash provider, Hash topic);
+    event AttestationDisputed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash evidence);
+    event DisputeResolved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Boolean upheld, Hash basis);
+    event GovernorsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis);
+
+    private List of Address max MaxGovernors governors;
+    private UInt8 threshold;
+    private UInt64 epoch;
+    private UInt64 approvalWindow;
+    private Address institutions;
+    private Map of Hash to Provider providers;
+    private Map of Hash to Feed feeds;
+    private Map of Hash to Attestation attestations;
+    // hashOf(TopicKey) to the provider's current attestation for the topic.
+    private Map of Hash to Hash current;
+    private Map of Hash to Approval approvals;
+    private Map of Hash to Boolean approvedBy;
+    private Map of Hash to Boolean executed;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    // The genesis governor set and threshold, the approval window in blocks, and the ABS-014
+    // registry that institution-backed providers must be registered in.
+    constructor(Signer caller, List of Address max MaxGovernors genesisGovernors,
+        UInt8 genesisThreshold, UInt64 window, Address registryAddress) changes storage
+    {
+        checkGovernorSet(genesisGovernors, genesisThreshold);
+        require window >= MinApprovalWindow otherwise InvalidInput;
+        Address zero;
+        require registryAddress is not zero otherwise ZeroAddress;
+        governors = genesisGovernors;
+        threshold = genesisThreshold;
+        epoch = 1;
+        approvalWindow = window;
+        institutions = registryAddress;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("actionHash(Text max 48,Hash,Hash)->Hash");
+        own.add("approvalOf(Hash)->Approval");
+        own.add("approvalWindowBlocks()->UInt64");
+        own.add("approve(Signer,Hash)");
+        own.add("attestation(Hash)->Attestation");
+        own.add("configureFeed(Signer,FeedConfig,Hash)");
+        own.add("correct(Signer,Submission)");
+        own.add("currentAttestation(Hash,Hash)->Optional of Hash");
+        own.add("dispute(Signer,Hash,Reference)");
+        own.add("feed(Hash)->Feed");
+        own.add("governorEpoch()->UInt64");
+        own.add("governorSet()->List of Address max 16");
+        own.add("governorThreshold()->UInt8");
+        own.add("institutionRegistry()->Address");
+        own.add("isExecuted(Hash)->Boolean");
+        own.add("isGovernor(Address)->Boolean");
+        own.add("latest(Hash)->Latest");
+        own.add("provider(Hash)->Provider");
+        own.add("providerId(Text max 32)->Hash");
+        own.add("registerProvider(Signer,ProviderRegistration,Hash)");
+        own.add("replaceGovernors(Signer,GovernorChange,Hash)");
+        own.add("resolveDispute(Signer,DisputeResolution,Hash)");
+        own.add("revokeApproval(Signer,Hash)");
+        own.add("revokeProvider(Signer,ProviderRevocation,Hash)");
+        own.add("statementHash(Text max 32,Submission)->Hash");
+        own.add("submitAttestation(Signer,Submission)");
+        own.add("updateProvider(Signer,ProviderUpdate,Hash)");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Governor approvals (architecture section 8) ----
+
+    public view function actionHash(Text max 48 kind, Hash params, Hash reference) returns Hash {
+        Action action;
+        action.kind = kind;
+        action.chain = Chain.id;
+        action.oracle = Chain.contract;
+        action.governorEpoch = epoch;
+        action.params = params;
+        action.reference = reference;
+        return hashOf(action);
+    }
+
+    public function approve(Signer caller, Hash action) changes storage, emits events {
+        require isGovernor(caller.address) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, caller.address);
+        require not approvedBy.contains(key) otherwise AlreadyExists;
+        Approval standing;
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            standing = found.value;
+            require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+                otherwise Expired;
+        } else {
+            standing.count = 0;
+            standing.firstHeight = UInt64(Chain.height);
+        }
+        standing.count = standing.count + 1;
+        approvals.put(action, standing);
+        approvedBy.put(key, true);
+        emit ActionApproved(Standard, ImplVersion, action, caller.address, nextSeq(),
+            standing.count);
+    }
+
+    public function revokeApproval(Signer caller, Hash action) changes storage, emits events {
+        require isGovernor(caller.address) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, caller.address);
+        require approvedBy.contains(key) otherwise NotFound;
+        Approval standing = approvals.get(action).value;
+        standing.count = standing.count - 1;
+        approvedBy.remove(key);
+        if standing.count is 0 {
+            approvals.remove(action);
+        } else {
+            approvals.put(action, standing);
+        }
+        emit ApprovalRevoked(Standard, ImplVersion, action, caller.address, nextSeq(),
+            standing.count);
+    }
+
+    // ---- Providers and feeds (governors) ----
+
+    public function registerProvider(Signer caller, ProviderRegistration r, Hash reference)
+        changes storage, emits events, calls contracts
+    {
+        authorise(caller.address, "abs029.registerProvider", hashOf(r), reference);
+        require r.code.length > 0 otherwise InvalidInput;
+        require r.basis.uri.length > 0 otherwise InvalidInput;
+        Hash id = providerId(r.code);
+        require not providers.contains(id) otherwise AlreadyExists;
+        checkKeys(r.keys);
+        checkScopes(r.scopes);
+        if r.institution.isSome {
+            Boolean known = InstitutionRegistry(institutions).isRegistered(r.institution.value);
+            require known otherwise NotFound;
+        }
+        Provider p;
+        p.id = id;
+        p.code = r.code;
+        p.institution = r.institution;
+        p.keys = r.keys;
+        p.scopes = r.scopes;
+        p.status = Accredited;
+        p.bond = r.bond;
+        p.lastNonce = 0;
+        p.registeredHeight = UInt64(Chain.height);
+        providers.put(id, p);
+        emit ProviderRegistered(Standard, ImplVersion, id, caller.address, nextSeq(), r.code,
+            r.basis.digest);
+    }
+
+    // New keys or scopes, for example after a key is lost. Statements signed with a removed
+    // key no longer verify.
+    public function updateProvider(Signer caller, ProviderUpdate u, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs029.updateProvider", hashOf(u), reference);
+        Provider p = loadProvider(u.provider);
+        require p.status is Accredited otherwise InvalidState;
+        checkKeys(u.keys);
+        checkScopes(u.scopes);
+        p.keys = u.keys;
+        p.scopes = u.scopes;
+        providers.put(p.id, p);
+        emit ProviderUpdated(Standard, ImplVersion, p.id, caller.address, nextSeq(),
+            u.basis.digest);
+    }
+
+    // Final. The provider's attestations stay on record but no read counts them.
+    public function revokeProvider(Signer caller, ProviderRevocation v, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs029.revokeProvider", hashOf(v), reference);
+        Provider p = loadProvider(v.provider);
+        require p.status is Accredited otherwise InvalidState;
+        p.status = Withdrawn;
+        providers.put(p.id, p);
+        emit ProviderRevoked(Standard, ImplVersion, p.id, caller.address, nextSeq(),
+            v.basis.digest);
+    }
+
+    // Creates or replaces the feed for a topic.
+    public function configureFeed(Signer caller, FeedConfig c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs029.configureFeed", hashOf(c), reference);
+        UInt64 count = c.providers.length;
+        require count > 0 otherwise InvalidInput;
+        require c.quorum >= 1 otherwise InvalidInput;
+        require UInt64(c.quorum) <= count otherwise InvalidInput;
+        require c.quorum >= 2 or c.singleProviderAllowed otherwise InvalidInput;
+        require c.maxAgeMs > 0 otherwise InvalidInput;
+        if c.aggregation is Threshold {
+            // A strict majority, so two disagreeing groups can never both reach the quorum.
+            require UInt64(c.quorum) * 2 > count otherwise InvalidInput;
+        }
+        UInt64 i = 0;
+        for each candidate in c.providers {
+            i = i + 1;
+            Provider p = loadProvider(candidate);
+            require p.status is Accredited otherwise ProviderNotActive;
+            require inScope(p, c.topic) otherwise OutOfScope;
+            UInt64 j = 0;
+            for each other in c.providers {
+                j = j + 1;
+                if j > i {
+                    require candidate is not other otherwise AlreadyExists;
+                }
+            }
+        }
+        Feed f;
+        f.topic = c.topic;
+        f.providers = c.providers;
+        f.quorum = c.quorum;
+        f.maxAgeMs = c.maxAgeMs;
+        f.aggregation = c.aggregation;
+        f.singleProviderAllowed = c.singleProviderAllowed;
+        f.configuredHeight = UInt64(Chain.height);
+        feeds.put(c.topic, f);
+        emit FeedConfigured(Standard, ImplVersion, c.topic, caller.address, nextSeq(), c.quorum,
+            c.aggregation, c.basis.digest);
+    }
+
+    public function replaceGovernors(Signer caller, GovernorChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs029.replaceGovernors", hashOf(c), reference);
+        checkGovernorSet(c.governors, c.threshold);
+        governors = c.governors;
+        threshold = c.threshold;
+        epoch = epoch + 1;
+        Hash none;
+        emit GovernorsReplaced(Standard, ImplVersion, none, caller.address, nextSeq(), epoch,
+            c.threshold, c.basis.digest);
+    }
+
+    // ---- Attestations (anyone relays; the provider's signature authorises) ----
+
+    // A new observation. It supersedes the provider's current attestation for the topic,
+    // which must be older.
+    public function submitAttestation(Signer caller, Submission s)
+        changes storage, emits events
+    {
+        require not s.corrects.isSome otherwise InvalidInput;
+        Attestation a = accept(s, "abs029.submit");
+        TopicKey key;
+        key.topic = s.topic;
+        key.provider = s.provider;
+        Hash slot = hashOf(key);
+        Optional of Hash previous = current.get(slot);
+        if previous.isSome {
+            Attestation before = attestations.get(previous.value).value;
+            require s.observedAtMs > before.observedAtMs otherwise InvalidInput;
+            supersede(before);
+        }
+        attestations.put(a.id, a);
+        current.put(slot, a.id);
+        emit AttestationSubmitted(Standard, ImplVersion, a.id, caller.address, nextSeq(),
+            s.provider, s.topic, s.value, s.valueHash, s.observedAtMs);
+    }
+
+    // Replaces the provider's current attestation for the topic with a corrected one, which
+    // names it.
+    public function correct(Signer caller, Submission s) changes storage, emits events {
+        require s.corrects.isSome otherwise InvalidInput;
+        TopicKey key;
+        key.topic = s.topic;
+        key.provider = s.provider;
+        Hash slot = hashOf(key);
+        Optional of Hash previous = current.get(slot);
+        require previous.isSome otherwise NotCurrent;
+        require previous.value is s.corrects.value otherwise NotCurrent;
+        Attestation a = accept(s, "abs029.correct");
+        Attestation before = attestations.get(previous.value).value;
+        supersede(before);
+        attestations.put(a.id, a);
+        current.put(slot, a.id);
+        emit AttestationCorrected(Standard, ImplVersion, a.id, caller.address, nextSeq(),
+            previous.value, s.provider, s.topic);
+    }
+
+    // Any one governor may withhold a valid attestation from reads, failing closed.
+    public function dispute(Signer caller, Hash id, Reference evidence)
+        changes storage, emits events
+    {
+        require isGovernor(caller.address) otherwise Unauthorized;
+        Attestation a = loadAttestation(id);
+        require a.status is Valid otherwise InvalidState;
+        require evidence.uri.length > 0 otherwise InvalidInput;
+        a.status = Disputed;
+        attestations.put(id, a);
+        emit AttestationDisputed(Standard, ImplVersion, id, caller.address, nextSeq(),
+            evidence.digest);
+    }
+
+    // Upheld: the attestation is revoked for good. Dismissed: valid again if still current,
+    // otherwise superseded.
+    public function resolveDispute(Signer caller, DisputeResolution d, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs029.resolveDispute", hashOf(d), reference);
+        Attestation a = loadAttestation(d.attestation);
+        require a.status is Disputed otherwise InvalidState;
+        if d.upheld {
+            a.status = Revoked;
+        } else {
+            // Valid again only while it is still the provider's current attestation; a newer
+            // one or a correction submitted during the dispute has replaced it.
+            TopicKey key;
+            key.topic = a.topic;
+            key.provider = a.provider;
+            Optional of Hash held = current.get(hashOf(key));
+            a.status = Superseded;
+            if held.isSome {
+                if held.value is a.id {
+                    a.status = Valid;
+                }
+            }
+        }
+        attestations.put(a.id, a);
+        emit DisputeResolved(Standard, ImplVersion, a.id, caller.address, nextSeq(), d.upheld,
+            d.basis.digest);
+    }
+
+    // ---- Reads ----
+
+    // The feed's value now. Counts, for each feed provider that is active and in scope, its
+    // current attestation if valid and fresh; fails unless at least the quorum remain and
+    // they combine as the feed says.
+    public view function latest(Hash topic) returns Latest {
+        Optional of Feed found = feeds.get(topic);
+        require found.isSome otherwise NotFound;
+        Feed f = found.value;
+        UInt64 now = Chain.protocolTime;
+        List of UInt128 max MaxFeedProviders values;
+        List of Hash max MaxFeedProviders hashes;
+        List of UInt64 max MaxFeedProviders times;
+        for each id in f.providers {
+            Optional of Provider candidate = providers.get(id);
+            if candidate.isSome {
+                Provider p = candidate.value;
+                if p.status is Accredited and inScope(p, topic) {
+                    TopicKey key;
+                    key.topic = topic;
+                    key.provider = id;
+                    Optional of Hash held = current.get(hashOf(key));
+                    if held.isSome {
+                        Attestation a = attestations.get(held.value).value;
+                        if a.status is Valid and fresh(a, now, f.maxAgeMs) {
+                            values.add(a.value);
+                            hashes.add(a.valueHash);
+                            times.add(a.observedAtMs);
+                        }
+                    }
+                }
+            }
+        }
+        UInt64 n = values.length;
+        require n >= UInt64(f.quorum) otherwise QuorumNotMet;
+
+        Latest out;
+        if f.aggregation is Median {
+            // The lower median: the value with at most (n - 1) div 2 values below it and
+            // more than that at or below it.
+            UInt64 k = (n - 1) div 2;
+            for i from 1 to MaxFeedProviders {
+                if i <= n {
+                    UInt64 below = 0;
+                    UInt64 same = 0;
+                    for each other in values {
+                        if other < values[i] {
+                            below = below + 1;
+                        } else {
+                            if other is values[i] {
+                                same = same + 1;
+                            }
+                        }
+                    }
+                    if below <= k and k < below + same {
+                        out.value = values[i];
+                        out.valueHash = hashes[i];
+                    }
+                }
+            }
+            out.providersAgreeing = UInt8(n);
+            out.asOfMs = oldest(times);
+        }
+        if f.aggregation is Unanimous {
+            for each h in hashes {
+                require h is hashes[1] otherwise ValuesDisagree;
+            }
+            out.value = values[1];
+            out.valueHash = hashes[1];
+            out.providersAgreeing = UInt8(n);
+            out.asOfMs = oldest(times);
+        }
+        if f.aggregation is Threshold {
+            UInt64 best = 0;
+            UInt64 at = 0;
+            for i from 1 to MaxFeedProviders {
+                if i <= n {
+                    UInt64 agreeing = 0;
+                    for each h in hashes {
+                        if h is hashes[i] {
+                            agreeing = agreeing + 1;
+                        }
+                    }
+                    if agreeing > best {
+                        best = agreeing;
+                        at = i;
+                    }
+                }
+            }
+            require best >= UInt64(f.quorum) otherwise ValuesDisagree;
+            out.value = values[at];
+            out.valueHash = hashes[at];
+            out.providersAgreeing = UInt8(best);
+            UInt64 first = times[at];
+            for i from 1 to MaxFeedProviders {
+                if i <= n and hashes[i] is hashes[at] {
+                    first = min(first, times[i]);
+                }
+            }
+            out.asOfMs = first;
+        }
+        return out;
+    }
+
+    public view function feed(Hash topic) returns Feed {
+        Optional of Feed found = feeds.get(topic);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    public view function provider(Hash id) returns Provider {
+        return loadProvider(id);
+    }
+
+    public view function providerId(Text max 32 code) returns Hash {
+        IdSeed seed;
+        seed.tag = "abs029.provider";
+        seed.chain = Chain.id;
+        seed.oracle = Chain.contract;
+        seed.code = code;
+        return hashOf(seed);
+    }
+
+    public view function attestation(Hash id) returns Attestation {
+        return loadAttestation(id);
+    }
+
+    public view function currentAttestation(Hash topic, Hash providerOf)
+        returns Optional of Hash
+    {
+        TopicKey key;
+        key.topic = topic;
+        key.provider = providerOf;
+        return current.get(hashOf(key));
+    }
+
+    // The digest a provider signs for `s` under `kind`; off-chain signers compute the same.
+    public view function statementHash(Text max 32 kind, Submission s) returns Hash {
+        return statementDigest(kind, s);
+    }
+
+    public view function isGovernor(Address account) returns Boolean {
+        for each governor in governors {
+            if governor is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public view function governorSet() returns List of Address max MaxGovernors {
+        return governors;
+    }
+
+    public view function governorThreshold() returns UInt8 {
+        return threshold;
+    }
+
+    public view function governorEpoch() returns UInt64 {
+        return epoch;
+    }
+
+    public view function approvalWindowBlocks() returns UInt64 {
+        return approvalWindow;
+    }
+
+    public view function institutionRegistry() returns Address {
+        return institutions;
+    }
+
+    public view function approvalOf(Hash action) returns Approval {
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            return found.value;
+        }
+        Approval none;
+        return none;
+    }
+
+    public view function isExecuted(Hash action) returns Boolean {
+        return executed.contains(action);
+    }
+
+    // ---- Internals ----
+
+    // Checks a relayed statement and returns it as an attestation; records the nonce.
+    private function accept(Submission s, Text max 32 kind) returns Attestation
+        changes storage
+    {
+        Provider p = loadProvider(s.provider);
+        require p.status is Accredited otherwise ProviderNotActive;
+        require inScope(p, s.topic) otherwise OutOfScope;
+        require s.nonce > p.lastNonce otherwise Replay;
+        UInt64 now = Chain.protocolTime;
+        require s.observedAtMs <= now otherwise InvalidInput;
+        require s.validUntilMs > s.observedAtMs otherwise InvalidInput;
+        require now <= s.validUntilMs otherwise Expired;
+        require s.source.uri.length > 0 otherwise InvalidInput;
+        require s.keyIndex >= 1 otherwise InvalidInput;
+        require UInt64(s.keyIndex) <= p.keys.length otherwise InvalidInput;
+        Hash digest = statementDigest(kind, s);
+        Bytes[32] key = p.keys[UInt64(s.keyIndex)];
+        require verifyEd25519(key, digest, s.signature) otherwise InvalidSignature;
+        p.lastNonce = s.nonce;
+        providers.put(p.id, p);
+
+        Attestation a;
+        a.id = digest;
+        a.provider = s.provider;
+        a.topic = s.topic;
+        a.value = s.value;
+        a.valueHash = s.valueHash;
+        a.source = s.source;
+        a.observedAtMs = s.observedAtMs;
+        a.validUntilMs = s.validUntilMs;
+        a.signature = s.signature;
+        a.status = Valid;
+        a.corrects = s.corrects;
+        a.nonce = s.nonce;
+        a.submittedHeight = UInt64(Chain.height);
+        return a;
+    }
+
+    private function statementDigest(Text max 32 kind, Submission s) returns Hash {
+        Statement st;
+        st.kind = kind;
+        st.chain = Chain.id;
+        st.oracle = Chain.contract;
+        st.provider = s.provider;
+        st.topic = s.topic;
+        st.value = s.value;
+        st.valueHash = s.valueHash;
+        st.source = s.source;
+        st.observedAtMs = s.observedAtMs;
+        st.validUntilMs = s.validUntilMs;
+        st.corrects = s.corrects;
+        st.nonce = s.nonce;
+        return hashOf(st);
+    }
+
+    // A superseded attestation keeps a disputed or revoked status: the record stays honest.
+    private function supersede(Attestation before) changes storage {
+        if before.status is Valid {
+            before.status = Superseded;
+            attestations.put(before.id, before);
+        }
+    }
+
+    private function fresh(Attestation a, UInt64 now, UInt64 maxAgeMs) returns Boolean {
+        if now > a.validUntilMs {
+            return false;
+        }
+        if a.observedAtMs > now {
+            return false;
+        }
+        return now - a.observedAtMs <= maxAgeMs;
+    }
+
+    private function oldest(List of UInt64 max MaxFeedProviders times) returns UInt64 {
+        UInt64 first = times[1];
+        for each t in times {
+            first = min(first, t);
+        }
+        return first;
+    }
+
+    private function inScope(Provider p, Hash topic) returns Boolean {
+        for each scope in p.scopes {
+            if scope is topic {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function authorise(Address caller, Text max 48 kind, Hash params, Hash reference)
+        changes storage
+    {
+        require isGovernor(caller) otherwise Unauthorized;
+        Hash action = actionHash(kind, params, reference);
+        require not executed.contains(action) otherwise Replay;
+        Optional of Approval found = approvals.get(action);
+        require found.isSome otherwise ThresholdNotMet;
+        Approval standing = found.value;
+        require standing.count >= threshold otherwise ThresholdNotMet;
+        require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+            otherwise Expired;
+        executed.put(action, true);
+        approvals.remove(action);
+    }
+
+    private function approvalKey(Hash action, Address governor) returns Hash {
+        ApprovalKey key;
+        key.action = action;
+        key.governor = governor;
+        return hashOf(key);
+    }
+
+    private function loadProvider(Hash id) returns Provider {
+        Optional of Provider found = providers.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function loadAttestation(Hash id) returns Attestation {
+        Optional of Attestation found = attestations.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function checkKeys(List of Bytes[32] max MaxKeys keys) {
+        require keys.length > 0 otherwise InvalidInput;
+        Bytes[32] zero;
+        UInt64 i = 0;
+        for each key in keys {
+            i = i + 1;
+            require key is not zero otherwise InvalidInput;
+            UInt64 j = 0;
+            for each other in keys {
+                j = j + 1;
+                if j > i {
+                    require key is not other otherwise AlreadyExists;
+                }
+            }
+        }
+    }
+
+    private function checkScopes(List of Hash max MaxScopes scopes) {
+        require scopes.length > 0 otherwise InvalidInput;
+        UInt64 i = 0;
+        for each scope in scopes {
+            i = i + 1;
+            UInt64 j = 0;
+            for each other in scopes {
+                j = j + 1;
+                if j > i {
+                    require scope is not other otherwise AlreadyExists;
+                }
+            }
+        }
+    }
+
+    private function checkGovernorSet(List of Address max MaxGovernors set, UInt8 m) {
+        require set.length > 0 otherwise InvalidInput;
+        require m >= 1 otherwise InvalidInput;
+        require UInt64(m) <= set.length otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each governor in set {
+            i = i + 1;
+            require governor is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in set {
+                j = j + 1;
+                if j > i {
+                    require governor is not other otherwise AlreadyExists;
+                }
+            }
+        }
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}
