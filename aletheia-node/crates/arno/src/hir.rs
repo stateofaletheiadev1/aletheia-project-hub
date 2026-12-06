@@ -31,6 +31,23 @@ pub struct EventDef {
     pub fields: Vec<(String, Ty)>,
 }
 
+/// One routine of another contract, as declared in an interface. A leading `Signer` is not
+/// passed by the caller: the callee receives the calling contract (ADR-079).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceFnDef {
+    pub name: String,
+    pub signer: bool,
+    /// The parameters the caller passes (after any `Signer`).
+    pub params: Vec<Ty>,
+    pub returns: Option<Ty>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceDef {
+    pub name: String,
+    pub functions: Vec<InterfaceFnDef>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageField {
     pub name: String,
@@ -84,6 +101,7 @@ pub struct Program {
     pub events: Vec<EventDef>,
     pub storage: Vec<StorageField>,
     pub routines: Vec<RoutineDef>,
+    pub interfaces: Vec<InterfaceDef>,
 }
 
 impl TypeNames for Program {
@@ -97,6 +115,12 @@ impl TypeNames for Program {
         self.records
             .get(usize::from(id))
             .map_or("?", |r| r.name.as_str())
+    }
+
+    fn interface_name(&self, id: u16) -> &str {
+        self.interfaces
+            .get(usize::from(id))
+            .map_or("?", |i| i.name.as_str())
     }
 }
 
@@ -134,7 +158,15 @@ pub enum Builtin {
     ChainEpoch,
     ChainProtocolTime,
     ChainTxId,
-    MulDiv { round_up: bool },
+    /// Arno 0.2: `Chain.id`.
+    ChainId,
+    /// Arno 0.2: `Chain.contract`, the running contract's own address.
+    ContractAddress,
+    /// Arno 0.2: `codeHashOf(address)`.
+    CodeHashOf,
+    MulDiv {
+        round_up: bool,
+    },
     Min,
     Max,
     Blake3,
@@ -198,6 +230,17 @@ pub enum ExprKind {
     Transfer {
         coins: Box<Expr>,
         to: Box<Expr>,
+    },
+    /// The same value under another type: a contract handle and its address (Arno 0.2).
+    Retype(Box<Expr>),
+    /// `handle.f(args)` or `try handle.f(args)` (ADR-079). Without `try` the result is the
+    /// routine's own; with it, `Optional of` that result, or `Boolean` for a routine without one.
+    ContractCall {
+        interface: u16,
+        function: u16,
+        target: Box<Expr>,
+        args: Vec<Expr>,
+        trying: bool,
     },
     /// A record value built from its fields, in declaration order.
     RecordValue {

@@ -139,10 +139,11 @@ partly written; see the end of this file.
 | Module | APS | Specified | Implemented | Tested | Fuzzed | Documented | Benchmarked |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Lexer, parser, diagnostics (`arno/lexer.rs`, `parser.rs`, `diagnostics.rs`); Java/Solidity-shaped syntax with English operators | 25.6, 25.7, 26 | yes (+ `docs/arno/grammar.ebnf`, ADR-049, ADR-054, E-27, E-32) | yes | reference contracts, recovery, property | `arno_compile` | rustdoc | no |
-| Names, types, coins, effects, bounds, recursion (`check.rs`, `linear.rs`, `effects.rs`) | 25 | yes (+ E-25) | yes | `tests/arno/diagnostics` (19 golden files), clean contracts, property | `arno_compile` | rustdoc | no |
+| Names, types, coins, effects, bounds, recursion (`check.rs`, `linear.rs`, `effects.rs`) | 25 | yes (+ E-25) | yes | `tests/arno/diagnostics` (25 golden files), clean contracts, property | `arno_compile` | rustdoc | no |
 | Code generation and packaging (`codegen.rs`) | 26, 27 | yes | yes | reference packages verified, byte-identical, golden hashes, 400 random well-typed programs | `arno_compile` | rustdoc | no |
 | Bytecode format and verifier (`vm/opcode.rs`, `package.rs`, `verifier.rs`) | 27, APS-0014 | yes (+ ADR-046) | yes | one test per rule, property | `arnobc_verify` | rustdoc | no |
 | `arno` command: check, compile, inspect | 26 | yes | yes | by hand | n/a | usage text | n/a |
+| Arno 0.2 (ADR-079): `interface`, handles `Name(address)`, `handle.f(...)`, `try handle.f(...)`, `handle.address`, `Chain.id`, `Chain.contract`, `codeHashOf`; package format 2 only when used, so 0.1 contracts keep their bytes | 25, 26, 27 | yes (+ `docs/arno/grammar.ebnf`, ADR-079) | yes | six diagnostics files (A1114, A2014, A3005, A5031, A6017, A6018), golden hashes unchanged, end to end in `tests/harness/tests/contract_calls.rs` | `arno_compile` (with a 0.2 seed) | rustdoc | no |
 | SSA IR with CSE, `arno fmt`, `arno-test` | 26 | yes | **no**: code is generated from the checked tree with fixed registers; formatter and test runner not yet built | no | no | no | no |
 
 ## Phase 11: Aletheia Payment Network, on-chain (in progress)
@@ -231,7 +232,8 @@ partly written; see the end of this file.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Interpreter, metering, memory limits, traps (`vm/interp.rs`, `value.rs`, `cost.rs`, `trap.rs`) | 28, 29 (+ ADR-047) | yes | yes | compiled contracts end to end, each trap, exact EU stop, 300 random programs (no internal error, deterministic) | `vm_run` | rustdoc | **no**: costs are the spec's devnet defaults, not yet calibrated |
 | Contracts on chain: deploy (32), call (33), contract storage, coins (`execution/rules/v1/contract.rs`) | 11, 15, 27 | yes | yes | `tests/harness/tests/contracts.rs` (lifecycle, reverts, EU, errors, escapes) | via `vm_run` | rustdoc | no |
-| Sandboxed executor: worker binary, protocol, watchdog, retry, fail-stop (`vm/wire.rs`, `vm/worker.rs`, `executor`, `apps/arno-exec`) | 28.1 | yes | yes, over pipes | `apps/arno-exec/tests/sandbox.rs` (identical results, crash, hang, garbage) | n/a | rustdoc | no |
+| Sandboxed executor: worker binary, protocol, watchdog, retry, fail-stop (`vm/wire.rs`, `vm/worker.rs`, `executor`, `apps/arno-exec`) | 28.1 | yes | yes, over pipes | `apps/arno-exec/tests/sandbox.rs` (identical results, crash, hang, garbage, a contract call across two workers) | `worker_frames` | rustdoc | no |
+| Contract-to-contract calls, protocol version 4 (ADR-079): package format 2 (call table, `XCALL`/`XTRY`, host functions 6, 7, 18), version-gated verifier, signature hashes, nested checkpoints, the caller as the callee's `Signer`, at most 8 contracts deep, reentry only into `reentrant` routines, coins passed with the call, one EU meter and memory budget across the tree, codes 13114 to 13118 (`vm/signature.rs`, `execution/rules/v4`) | 27, 28, 29 | yes (ADR-079, APS-0038) | yes; **not scheduled** on any network | `crates/vm/tests/calls.rs` (format gate, signatures, `XCALL`/`XTRY` semantics, wire), `tests/harness/tests/contract_calls.rs` (Signer, nested revert, `try`, unknown target, signature mismatch, reentrancy, depth, coins, EU) | `arnobc_verify`, `vm_run`, `worker_frames` | rustdoc | no |
 | Worker OS confinement (seccomp, landlock; shared-memory ring) | 28.1 | yes | **no**: worker has an empty environment and directory and only its pipes; the syscall filter and the ring transport are tracked for hardening (Phase 13) | no | no | no | no |
 
 ## Phase 9 exit criteria (spec Section 62)
@@ -325,7 +327,7 @@ partly written; see the end of this file.
 | --- | --- |
 | KATs pass | Ed25519 (RFC 8032) and BLS (consensus-spec `sign` vector) pass. BLAKE3 is exercised through `H_domain` against the normative formula; upstream BLAKE3 KATs are not yet in the suite. |
 | Round-trip property tests | ACE integers, lists and byte strings; base16; addresses; IDs. |
-| Fuzzers 24 h clean | **Not met yet.** Fourteen targets in `fuzz/` (decoders, stateless validation, P2P frames and hello, consensus messages, finality proofs, Arno compiler, package verifier, VM, ISO 20022 reader and camt). A stable smoke run passes on every CI run. A first coverage-guided pass of 20 minutes per target (about 1.06 billion executions) found nothing (docs/audit/2026-10-13-node-security-audit.md); the 24-hour campaign runs in the `node:fuzz` GitLab job and has not been run yet. |
+| Fuzzers 24 h clean | **Not met yet.** Fifteen targets in `fuzz/` (decoders, stateless validation, P2P frames and hello, consensus messages, finality proofs, Arno compiler, package verifier, VM, contract executor protocol, ISO 20022 reader and camt). A stable smoke run passes on every CI run. A first coverage-guided pass of 20 minutes per target (about 1.06 billion executions) found nothing (docs/audit/2026-10-13-node-security-audit.md); the 24-hour campaign runs in the `node:fuzz` GitLab job and has not been run yet. |
 | Vectors published | Done: `tests/vectors/` APS-0001, 0002, 0003, 0004, 0006, 0009, 0041, 0048, checked against the implementation by `tests/conformance`. |
 | Transaction and block structures (Sections 13, 14) | Done (wire format, IDs, digests, stateless validation). |
 

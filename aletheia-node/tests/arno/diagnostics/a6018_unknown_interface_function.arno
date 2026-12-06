@@ -1,0 +1,13 @@
+// A6018: an interface lists exactly the routines that may be called through it.
+contract Asker {
+    version 0.2;
+    uses Contracts;
+
+    interface Registry {
+        function isActive(Address who) returns Boolean;
+    }
+
+    public view function ask(Address registry, Address who) returns Boolean {
+        return Registry(registry).isactive(who);
+    }
+}

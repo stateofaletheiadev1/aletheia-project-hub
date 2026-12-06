@@ -1,0 +1,9 @@
+// A1114: calling other contracts is Arno 0.2; a 0.1 contract compiles exactly as before.
+contract Wallet {
+    version 0.1;
+    uses Contracts;
+
+    interface Registry {
+        function isActive(Address who) returns Boolean;
+    }
+}

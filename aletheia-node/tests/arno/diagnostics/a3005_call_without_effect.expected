@@ -1,0 +1,1 @@
+a3005_call_without_effect.arno(12,21): error A3005: 'check' calls contracts, but its effects list does not include 'calls contracts'.

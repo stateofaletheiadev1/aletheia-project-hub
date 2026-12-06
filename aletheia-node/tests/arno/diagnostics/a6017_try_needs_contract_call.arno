@@ -1,0 +1,13 @@
+// A6017: 'try' goes only before a call to another contract.
+contract Asker {
+    version 0.2;
+    uses Contracts;
+
+    public view function twice(UInt64 n) returns UInt64 {
+        return try double(n);
+    }
+
+    private function double(UInt64 n) returns UInt64 {
+        return n * 2;
+    }
+}

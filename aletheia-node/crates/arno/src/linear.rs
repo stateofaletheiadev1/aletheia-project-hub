@@ -104,8 +104,17 @@ impl Linear<'_> {
             | ExprKind::Nothing => {}
             ExprKind::Read(place) => self.place(flow, place, expr.span),
             ExprKind::Move(id) => self.use_coins(flow, *id, expr.span, true),
-            ExprKind::Some(inner) | ExprKind::Convert(inner) | ExprKind::Unary(_, inner) => {
+            ExprKind::Some(inner)
+            | ExprKind::Convert(inner)
+            | ExprKind::Unary(_, inner)
+            | ExprKind::Retype(inner) => {
                 self.expr(flow, inner);
+            }
+            ExprKind::ContractCall { target, args, .. } => {
+                self.expr(flow, target);
+                for arg in args {
+                    self.expr(flow, arg);
+                }
             }
             ExprKind::Binary(_, left, right) => {
                 self.expr(flow, left);

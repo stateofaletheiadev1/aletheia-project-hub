@@ -18,8 +18,8 @@
 
 use crate::ast::{
     BinaryOp, Block, CaseArm, ConstDecl, Directive, Effect, ErrorDecl, EventDecl, Expr, ExprKind,
-    FieldGroup, Ident, QualIdent, Routine, RoutineKind, Stmt, StmtKind, TypeDecl, TypeDef,
-    TypeExpr, TypeExprKind, UnaryOp, Unit,
+    FieldGroup, Ident, InterfaceDecl, InterfaceFn, QualIdent, Routine, RoutineKind, Stmt, StmtKind,
+    TypeDecl, TypeDef, TypeExpr, TypeExprKind, UnaryOp, Unit,
 };
 use crate::diagnostics::Diagnostics;
 use crate::lexer::{Keyword, Token, TokenKind};
@@ -326,6 +326,7 @@ impl Parser<'_> {
             events: Vec::new(),
             storage: Vec::new(),
             routines: Vec::new(),
+            interfaces: Vec::new(),
             span: start,
         };
         loop {
@@ -357,6 +358,14 @@ impl Parser<'_> {
                 TokenKind::Keyword(Keyword::Private) if self.routine_ahead() => {
                     self.routine().map(|routine| unit.routines.push(routine))
                 }
+                // `interface` is a word only here, so older contracts may still use it as a name.
+                TokenKind::Ident(word)
+                    if word == "interface"
+                        && matches!(self.peek_at(1), TokenKind::Ident(_))
+                        && matches!(self.peek_at(2), TokenKind::LBrace) =>
+                {
+                    self.interface().map(|i| unit.interfaces.push(i))
+                }
                 TokenKind::Keyword(Keyword::Public | Keyword::Private)
                 | TokenKind::Ident(_)
                 | TokenKind::Keyword(Keyword::Array) => self.storage_field(&mut unit.storage),
@@ -385,6 +394,38 @@ impl Parser<'_> {
         }
         unit.span = start.to(end);
         Ok(unit)
+    }
+
+    /// `interface Name { function f(T a, ...) [returns R]; ... }`
+    fn interface(&mut self) -> Parse<InterfaceDecl> {
+        self.bump();
+        let name = self.ident("after 'interface'")?;
+        self.expect(&TokenKind::LBrace, "after the interface name")?;
+        let mut functions = Vec::new();
+        while !self.at(&TokenKind::RBrace) {
+            if self.at(&TokenKind::Eof) {
+                return Err(self.error_here("'}'", "at the end of the interface"));
+            }
+            self.expect_kw(
+                Keyword::Function,
+                "inside the interface (as in 'function balanceOf(Address who) returns UInt128;')",
+            )?;
+            let fname = self.ident("for the function")?;
+            let params = self.params()?;
+            let returns = if self.eat_kw(Keyword::Returns) {
+                Some(self.type_expr()?)
+            } else {
+                None
+            };
+            self.semicolon("after an interface function; it has no body")?;
+            functions.push(InterfaceFn {
+                name: fname,
+                params,
+                returns,
+            });
+        }
+        self.bump();
+        Ok(InterfaceDecl { name, functions })
     }
 
     /// After `public`, `private`, `view` or `reentrant`: does a function follow the modifiers?
@@ -920,7 +961,10 @@ impl Parser<'_> {
                     }
                 } else if matches!(
                     target.kind,
-                    ExprKind::Name(_) | ExprKind::Field(..) | ExprKind::Call { .. }
+                    ExprKind::Name(_)
+                        | ExprKind::Field(..)
+                        | ExprKind::Call { .. }
+                        | ExprKind::Try(_)
                 ) {
                     StmtKind::Call(target)
                 } else {
@@ -1093,6 +1137,9 @@ impl Parser<'_> {
             self.peek(),
             TokenKind::Ident(_) | TokenKind::Keyword(Keyword::Array)
         ) {
+            return false;
+        }
+        if self.try_ahead() {
             return false;
         }
         if matches!(self.peek_at(1), TokenKind::Ident(_)) {
@@ -1274,7 +1321,17 @@ impl Parser<'_> {
         loop {
             if self.at(&TokenKind::Dot) {
                 self.bump();
-                let member = self.ident("after '.'")?;
+                // `Chain.contract` (Arno 0.2): the keyword names a member only after a dot,
+                // where it was always an error before.
+                let member = if self.at_kw(Keyword::Contract) {
+                    let span = self.bump();
+                    Ident {
+                        name: "contract".to_owned(),
+                        span,
+                    }
+                } else {
+                    self.ident("after '.'")?
+                };
                 let span = expr.span.to(member.span);
                 expr = Expr {
                     kind: ExprKind::Field(Box::new(expr), member),
@@ -1305,8 +1362,29 @@ impl Parser<'_> {
         }
     }
 
+    /// `try handle.f(...)` or `try Interface(address).f(...)`: the word `try` before a name
+    /// and a dot or parenthesis. No declaration or expression starts that way, so `try` stays
+    /// usable as a name.
+    fn try_ahead(&self) -> bool {
+        matches!(self.peek(), TokenKind::Ident(word) if word == "try")
+            && matches!(self.peek_at(1), TokenKind::Ident(_))
+            && matches!(self.peek_at(2), TokenKind::Dot | TokenKind::LParen)
+    }
+
     fn primary(&mut self) -> Parse<Expr> {
         let start = self.span();
+        if self.try_ahead() {
+            self.bump();
+            self.enter()?;
+            let call = self.postfix();
+            self.leave();
+            let call = call?;
+            let span = start.to(call.span);
+            return Ok(Expr {
+                kind: ExprKind::Try(Box::new(call)),
+                span,
+            });
+        }
         let kind = match self.peek().clone() {
             TokenKind::Int(value) => {
                 self.bump();

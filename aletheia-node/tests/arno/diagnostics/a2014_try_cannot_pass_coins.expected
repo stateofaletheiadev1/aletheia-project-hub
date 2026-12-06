@@ -1,0 +1,1 @@
+a2014_try_cannot_pass_coins.arno(16,43): error A2014: 'try' cannot pass coins: if the call failed they would be left outside any vault. Call without 'try'.

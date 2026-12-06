@@ -1,0 +1,1 @@
+a6017_try_needs_contract_call.arno(7,16): error A6017: 'try' goes before a call to another contract, as in 'try token.transfer(to, amount)'.

@@ -50,7 +50,24 @@ pub struct Unit {
     pub events: Vec<EventDecl>,
     pub storage: Vec<FieldGroup>,
     pub routines: Vec<Routine>,
+    /// Other contracts' routines this contract calls (Arno 0.2, ADR-079).
+    pub interfaces: Vec<InterfaceDecl>,
     pub span: Span,
+}
+
+/// `interface Token { function balanceOf(Address who) returns UInt128; }`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceDecl {
+    pub name: Ident,
+    pub functions: Vec<InterfaceFn>,
+}
+
+/// One routine of another contract, as this contract calls it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceFn {
+    pub name: Ident,
+    pub params: Vec<FieldGroup>,
+    pub returns: Option<TypeExpr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -331,6 +348,8 @@ pub enum ExprKind {
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
     /// `move X`.
     Move(Ident),
+    /// `try handle.f(args)` (Arno 0.2): a contract call whose failure is a value.
+    Try(Box<Expr>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

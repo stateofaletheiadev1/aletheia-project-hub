@@ -1,4 +1,5 @@
-(* Arno 0.1 grammar (spec Section 25.6, APS-0013, syntax per ADR-049). The parser in
+(* Arno 0.1 and 0.2 grammar (spec Section 25.6, APS-0013, syntax per ADR-049; 0.2 per
+   ADR-079). The parser in
    crates/arno/src/parser.rs implements exactly this. Keywords are lowercase and names are
    case-sensitive (ADR-054). Words in
    single quotes marked (contextual) are ordinary identifiers everywhere except in the
@@ -14,7 +15,11 @@ UsesClause    = "uses" QualIdent { "," QualIdent } ";" ;    (* 'Coins' means 'St
 QualIdent     = Ident { "." Ident } ;
 
 Member        = Constant | TypeAlias | Enum | Record | ErrorDecl | EventDecl
-              | Variable | Constructor | Function ;
+              | Variable | Constructor | Function | Interface ;
+(* Arno 0.2 (A1114 in a 0.1 contract). An interface names it as a type: a handle on another
+   contract, an Address in the package. A leading Signer parameter is not passed by the
+   caller: the callee receives the calling contract. *)
+Interface     = 'interface' Ident "{" { "function" Ident Params [ "returns" Type ] ";" } "}" ;
 Constant      = "constant" Ident "=" Expr ";" ;
 TypeAlias     = "type" Ident "=" Type ";" ;
 Enum          = "enum" Ident "{" Ident { "," Ident } [ "," ] "}" ;
@@ -69,6 +74,8 @@ Comparison    = Sum [ ( "is" | "is" "not" | "<" | "<=" | ">" | ">=" ) Sum ] ;
 Sum           = Product { ( "+" | "-" ) Product } ;
 Product       = Unary { ( "*" | "div" | "mod" ) Unary } ;
 Unary         = ( "not" | "-" ) Unary | Postfix ;
-Postfix       = Primary { "." Ident | "[" Expr "]" | "(" [ Expr { "," Expr } ] ")" } ;
-Primary       = Integer | Text | "true" | "false" | "move" Ident | Ident | "(" Expr ")" ;
+Postfix       = Primary { "." Member | "[" Expr "]" | "(" [ Expr { "," Expr } ] ")" } ;
+Member        = Ident | "contract" ;                         (* 'Chain.contract', Arno 0.2 *)
+Primary       = Integer | Text | "true" | "false" | "move" Ident | Ident | "(" Expr ")"
+              | 'try' Postfix ;                              (* 0.2: before a contract call *)
 Designator    = Postfix ;

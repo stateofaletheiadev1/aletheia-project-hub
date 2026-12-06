@@ -1,0 +1,1 @@
+a6018_unknown_interface_function.arno(11,35): error A6018: Interface 'Registry' has no function 'isactive'. Names are case-sensitive: did you mean 'isActive'?

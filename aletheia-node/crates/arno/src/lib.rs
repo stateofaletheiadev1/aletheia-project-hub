@@ -88,7 +88,7 @@ pub fn compile(file: &SourceFile) -> Result<Vec<u8>, Vec<Diagnostic>> {
         }
         return Err(diagnostics.into_sorted());
     };
-    if let Err(error) = aletheia_vm::verify(&package) {
+    if let Err(error) = aletheia_vm::verify_with(&package, aletheia_vm::package::LATEST_FORMAT) {
         diagnostics.error(
             "A9001",
             Span::default(),

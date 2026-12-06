@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ast::{self, BinaryOp, Directive, ExprKind as A, RoutineKind, StmtKind as S, UnaryOp};
 use crate::diagnostics::Diagnostics;
 use crate::hir::{
-    Builtin, EnumDef, ErrorDef, EventDef, Expr, ExprKind, Local, LocalId, Method, Place, Program,
-    RecordDef, RoutineDef, Stmt, StmtKind, StorageField,
+    Builtin, EnumDef, ErrorDef, EventDef, Expr, ExprKind, InterfaceDef, InterfaceFnDef, Local,
+    LocalId, Method, Place, Program, RecordDef, RoutineDef, Stmt, StmtKind, StorageField,
 };
 use crate::source::Span;
 use crate::types::{Asset, Ty, TypeNames};
@@ -43,6 +43,7 @@ struct Checker<'a> {
     storage: BTreeMap<String, u16>,
     routines: BTreeMap<String, u16>,
     signatures: Vec<Signature>,
+    interfaces: BTreeMap<String, u16>,
 }
 
 /// Per-routine state while checking a body.
@@ -96,6 +97,7 @@ const RESERVED_NAMES: &[&str] = &[
     "Result",
     "RoundDown",
     "RoundUp",
+    "codeHashOf",
 ];
 
 /// Member and method names of the built-in types, as spelled.
@@ -118,6 +120,8 @@ const MEMBER_NAMES: &[&str] = &[
     "epoch",
     "protocolTime",
     "txId",
+    "id",
+    "contract",
     "Empty",
 ];
 
@@ -147,11 +151,26 @@ impl TypeNames for Checker<'_> {
     fn record_name(&self, id: u16) -> &str {
         self.program.record_name(id)
     }
+    fn interface_name(&self, id: u16) -> &str {
+        self.program.interface_name(id)
+    }
 }
 
 impl Checker<'_> {
     fn error(&mut self, code: &'static str, span: Span, message: impl Into<String>) {
         self.diagnostics.error(code, span, message);
+    }
+
+    /// Features of Arno 0.2 (ADR-079) need `version 0.2`, so a 0.1 contract compiles to
+    /// exactly the package it always did.
+    fn needs_v2(&mut self, what: &str, span: Span) {
+        if self.program.version < (0, 2) {
+            self.error(
+                "A1114",
+                span,
+                format!("{what} needs Arno 0.2. Write 'version 0.2;' at the top of the contract."),
+            );
+        }
     }
 
     fn uses(&self, unit: &str) -> bool {
@@ -324,6 +343,9 @@ impl Checker<'_> {
                 if let Some(builtin) = builtin {
                     return builtin;
                 }
+                if let Some(id) = self.interfaces.get(&ident.key()) {
+                    return Ty::Contract(*id);
+                }
                 match self.types.get(&ident.key()) {
                     Some(found) => found.clone(),
                     None => {
@@ -429,6 +451,7 @@ impl Checker<'_> {
                 "Std.Coins",
                 "Std.Auth",
                 "Std.Chain",
+                "Std.Contracts",
                 "Std.Crypto",
                 "Std.Identity",
                 "Std.Math",
@@ -450,6 +473,19 @@ impl Checker<'_> {
                 );
             }
             self.uses.insert(key(&name));
+        }
+        // Interface names first: records, storage and parameters may hold handles.
+        for interface in &unit.interfaces {
+            self.needs_v2("An interface", interface.name.span);
+            self.require_unit("Std.Contracts", "interface", interface.name.span);
+            if self.declare(&interface.name) {
+                self.interfaces
+                    .insert(interface.name.key(), len_u16(self.program.interfaces.len()));
+                self.program.interfaces.push(InterfaceDef {
+                    name: interface.name.name.clone(),
+                    functions: Vec::new(),
+                });
+            }
         }
         for declaration in &unit.consts {
             if self.declare(&declaration.name)
@@ -571,6 +607,82 @@ impl Checker<'_> {
                         ty: ty.clone(),
                     });
                 }
+            }
+        }
+    }
+
+    /// The routines each interface lists, checked against what can cross between contracts.
+    fn interface_functions(&mut self, unit: &ast::Unit) {
+        for interface in &unit.interfaces {
+            let Some(id) = self.interfaces.get(&interface.name.key()).copied() else {
+                continue;
+            };
+            let mut functions: Vec<InterfaceFnDef> = Vec::new();
+            for f in &interface.functions {
+                if functions.iter().any(|g| g.name == f.name.name) {
+                    self.error(
+                        "A4008",
+                        f.name.span,
+                        format!(
+                            "'{}' is already a function of interface '{}'.",
+                            f.name.name, interface.name.name
+                        ),
+                    );
+                    continue;
+                }
+                let mut params = Vec::new();
+                let mut signer = false;
+                let mut coins = 0usize;
+                for (position, group) in f.params.iter().enumerate() {
+                    let ty = self.resolve_type(&group.ty);
+                    let crosses = match &ty {
+                        Ty::Signer if position == 0 => {
+                            signer = true;
+                            continue;
+                        }
+                        Ty::Coins(_) => {
+                            coins = coins.saturating_add(1);
+                            true
+                        }
+                        Ty::Signer | Ty::Vault(_) | Ty::Map { .. } => false,
+                        other => !other.contains_coins_or_signer(),
+                    };
+                    if !crosses {
+                        self.error(
+                            "A5031",
+                            group.ty.span,
+                            "This cannot be passed to another contract. A Signer comes only first (the callee then receives this contract); vaults and maps stay in storage; coins go as one 'Coins of' parameter.",
+                        );
+                    }
+                    params.push(ty);
+                }
+                if coins > 1 {
+                    self.error(
+                        "A5031",
+                        f.name.span,
+                        "A call to another contract passes at most one Coins value.",
+                    );
+                }
+                let returns = f.returns.as_ref().map(|ty| self.resolve_type(ty));
+                if let (Some(ty), Some(written)) = (&returns, &f.returns)
+                    && (ty.contains_coins_or_signer()
+                        || matches!(ty, Ty::Vault(_) | Ty::Map { .. }))
+                {
+                    self.error(
+                        "A5031",
+                        written.span,
+                        "Another contract cannot return coins, a vault, a map or a Signer.",
+                    );
+                }
+                functions.push(InterfaceFnDef {
+                    name: f.name.name.clone(),
+                    signer,
+                    params,
+                    returns,
+                });
+            }
+            if let Some(def) = self.program.interfaces.get_mut(usize::from(id)) {
+                def.functions = functions;
             }
         }
     }
@@ -835,6 +947,7 @@ impl Checker<'_> {
                         | ExprKind::Method { .. }
                         | ExprKind::Transfer { .. }
                         | ExprKind::Builtin { .. }
+                        | ExprKind::ContractCall { .. }
                 );
                 if !is_call && value.ty != Ty::Error {
                     self.error("A1107", expr.span, "This does nothing on its own. A statement assigns with '=' or calls a function.");
@@ -1358,7 +1471,144 @@ impl Checker<'_> {
                 Self::typed(ExprKind::Unary(UnaryOp::Neg, Box::new(operand)), ty, span)
             }
             A::Binary(op, left, right) => self.binary(body, *op, left, right, expected, span),
+            A::Try(call) => match &call.kind {
+                A::Call { callee, args } if matches!(callee.kind, A::Field(..)) => {
+                    let A::Field(base, member) = &callee.kind else {
+                        return Self::poison(span);
+                    };
+                    self.contract_call(body, base, member, args, true, span)
+                }
+                _ => {
+                    self.error(
+                        "A6017",
+                        span,
+                        "'try' goes before a call to another contract, as in 'try token.transfer(to, amount)'.",
+                    );
+                    Self::poison(span)
+                }
+            },
         }
+    }
+
+    /// Whether `base` is a contract handle, judged without checking it (so nothing is
+    /// reported twice): a handle variable or storage field, or `Interface(address)`.
+    fn is_handle(&self, body: &Body, base: &ast::Expr) -> bool {
+        match &base.kind {
+            A::Name(ident) => {
+                let k = ident.key();
+                match body.scope.get(&k) {
+                    Some(id) => matches!(Self::local_ty(body, *id), Ty::Contract(_)),
+                    None => self.storage.get(&k).is_some_and(|slot| {
+                        self.program
+                            .storage
+                            .get(usize::from(*slot))
+                            .is_some_and(|f| matches!(f.ty, Ty::Contract(_)))
+                    }),
+                }
+            }
+            A::Call { callee, .. } => {
+                matches!(&callee.kind, A::Name(n) if self.interfaces.contains_key(&n.key()))
+            }
+            _ => false,
+        }
+    }
+
+    /// `handle.f(args)`, or `try handle.f(args)` when `trying` (ADR-079).
+    fn contract_call(
+        &mut self,
+        body: &mut Body,
+        base: &ast::Expr,
+        member: &ast::Ident,
+        args: &[ast::Expr],
+        trying: bool,
+        span: Span,
+    ) -> Expr {
+        let target = self.expr(body, base, None);
+        let interface = match target.ty {
+            Ty::Contract(id) => id,
+            Ty::Error => return Self::poison(span),
+            ref other => {
+                let described = self.describe(other);
+                self.error(
+                    "A6017",
+                    base.span,
+                    format!("Another contract is called through an interface handle, but this is {described}."),
+                );
+                return Self::poison(span);
+            }
+        };
+        let functions = self
+            .program
+            .interfaces
+            .get(usize::from(interface))
+            .map_or_else(Vec::new, |i| i.functions.clone());
+        let Some(index) = functions.iter().position(|f| f.name == member.name) else {
+            let name = self.interface_name(interface).to_owned();
+            self.error(
+                "A6018",
+                member.span,
+                format!(
+                    "Interface '{name}' has no function '{}'.{}",
+                    member.name,
+                    case_hint(&member.name, functions.iter().map(|f| f.name.as_str()))
+                ),
+            );
+            return Self::poison(span);
+        };
+        let Some(f) = functions.get(index).cloned() else {
+            return Self::poison(span);
+        };
+        if f.params.len() != args.len() {
+            self.error(
+                "A6011",
+                span,
+                format!(
+                    "'{}' takes {} value(s), but {} are given.",
+                    f.name,
+                    f.params.len(),
+                    args.len()
+                ),
+            );
+            return Self::poison(span);
+        }
+        let mut checked = Vec::new();
+        for (arg, ty) in args.iter().zip(&f.params) {
+            let value = match ty {
+                Ty::Coins(asset) => {
+                    if trying {
+                        self.error(
+                            "A2014",
+                            arg.span,
+                            "'try' cannot pass coins: if the call failed they would be left outside any vault. Call without 'try'.",
+                        );
+                    }
+                    self.coins_arg(body, arg, Some(*asset))
+                }
+                ty => {
+                    let value = self.expr(body, arg, Some(ty));
+                    self.expect_type(&value, ty);
+                    value
+                }
+            };
+            checked.push(value);
+        }
+        let ty = match (f.returns, trying) {
+            (Some(r), false) => r,
+            (None, false) => Ty::Unit,
+            (Some(r), true) => Ty::Optional(Box::new(r)),
+            (None, true) => Ty::Bool,
+        };
+        Self::typed(
+            ExprKind::ContractCall {
+                interface,
+                function: len_u16(index),
+                target: Box::new(target),
+                args: checked,
+                trying,
+            },
+            ty,
+            span,
+        )
     }
 
     fn binary(
@@ -1566,8 +1816,16 @@ impl Checker<'_> {
                     "epoch" => (Builtin::ChainEpoch, Ty::Epoch),
                     "protocolTime" => (Builtin::ChainProtocolTime, Ty::U64),
                     "txId" => (Builtin::ChainTxId, Ty::Hash),
+                    "id" => {
+                        self.needs_v2("'Chain.id'", member.span);
+                        (Builtin::ChainId, Ty::U32)
+                    }
+                    "contract" => {
+                        self.needs_v2("'Chain.contract'", member.span);
+                        (Builtin::ContractAddress, Ty::Address)
+                    }
                     _ => {
-                        self.error("A6005", member.span, format!("Chain has no '{}'. It has height, slot, epoch, protocolTime and txId.", member.name));
+                        self.error("A6005", member.span, format!("Chain has no '{}'. It has height, slot, epoch, protocolTime, txId, id and contract.", member.name));
                         return Self::poison(span);
                     }
                 };
@@ -1641,6 +1899,9 @@ impl Checker<'_> {
         match (&ty, member.key().as_str()) {
             (Ty::Error, _) => Self::poison(span),
             (Ty::Signer, "address") => builtin(Builtin::SignerAddress, Ty::Address, base_expr),
+            (Ty::Contract(_), "address") => {
+                Self::typed(ExprKind::Retype(Box::new(base_expr)), Ty::Address, span)
+            }
             (Ty::Coins(_), "value") => builtin(Builtin::CoinsValue, Ty::U128, base_expr),
             (Ty::Vault(_), "balance") => builtin(Builtin::VaultBalance, Ty::U128, base_expr),
             (Ty::List { .. }, "length") => builtin(Builtin::ListLength, Ty::U64, base_expr),
@@ -1758,6 +2019,10 @@ impl Checker<'_> {
         };
         let wanted = match (&ty, member.key().as_str()) {
             (Ty::Error, _) => return Self::poison(span),
+            // A handle held in a record field or a list element.
+            (Ty::Contract(_), _) => {
+                return self.contract_call(body, base, member, args, false, span);
+            }
             (Ty::Vault(_), "deposit" | "withdraw")
             | (Ty::List { .. }, "add")
             | (Ty::Map { .. }, "remove" | "get" | "contains") => 1,
@@ -1873,6 +2138,9 @@ impl Checker<'_> {
         span: Span,
     ) -> Expr {
         if let A::Field(base, member) = &callee.kind {
+            if self.is_handle(body, base) {
+                return self.contract_call(body, base, member, args, false, span);
+            }
             return self.method(body, base, member, args, span);
         }
         let A::Name(name) = &callee.kind else {
@@ -2103,6 +2371,25 @@ impl Checker<'_> {
                     span,
                 );
             }
+            "codeHashOf" => {
+                self.needs_v2("'codeHashOf'", name.span);
+                self.require_unit("Std.Contracts", "codeHashOf", name.span);
+                if !arity(self, 1) {
+                    return Self::poison(span);
+                }
+                let address = args.first().map(|a| self.expr(body, a, Some(&Ty::Address)));
+                if let Some(address) = &address {
+                    self.expect_type(address, &Ty::Address);
+                }
+                return Self::typed(
+                    ExprKind::Builtin {
+                        op: Builtin::CodeHashOf,
+                        args: address.into_iter().collect(),
+                    },
+                    Ty::Optional(Box::new(Ty::Hash)),
+                    span,
+                );
+            }
             "some" => {
                 if !arity(self, 1) {
                     return Self::poison(span);
@@ -2125,6 +2412,22 @@ impl Checker<'_> {
                 return Self::typed(ExprKind::Some(Box::new(value)), ty, span);
             }
             _ => {}
+        }
+        // `Token(address)`: a handle on the contract at that address.
+        if let Some(interface) = self.interfaces.get(&name.key()).copied() {
+            if !arity(self, 1) {
+                return Self::poison(span);
+            }
+            let address = args.first().map(|a| self.expr(body, a, Some(&Ty::Address)));
+            let Some(address) = address else {
+                return Self::poison(span);
+            };
+            self.expect_type(&address, &Ty::Address);
+            return Self::typed(
+                ExprKind::Retype(Box::new(address)),
+                Ty::Contract(interface),
+                span,
+            );
         }
         let Some(index) = self.routines.get(&name.key()).copied() else {
             self.error(
@@ -2233,6 +2536,7 @@ pub fn check(unit: &ast::Unit, diagnostics: &mut Diagnostics) -> Option<Program>
             events: Vec::new(),
             storage: Vec::new(),
             routines: Vec::new(),
+            interfaces: Vec::new(),
         },
         uses: BTreeSet::new(),
         declared: BTreeMap::new(),
@@ -2244,18 +2548,20 @@ pub fn check(unit: &ast::Unit, diagnostics: &mut Diagnostics) -> Option<Program>
         storage: BTreeMap::new(),
         routines: BTreeMap::new(),
         signatures: Vec::new(),
+        interfaces: BTreeMap::new(),
     };
-    if unit.version != (0, 1) {
+    if unit.version != (0, 1) && unit.version != (0, 2) {
         checker.error(
             "A1109",
             unit.version_span,
             format!(
-                "This compiler understands Arno 0.1; the contract says version {}.{}.",
+                "This compiler understands Arno 0.1 and 0.2; the contract says version {}.{}.",
                 unit.version.0, unit.version.1
             ),
         );
     }
     checker.declarations(unit);
+    checker.interface_functions(unit);
     checker.signatures(unit);
     let mut routines = Vec::new();
     for (index, routine) in unit.routines.iter().enumerate() {

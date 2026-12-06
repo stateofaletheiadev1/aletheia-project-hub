@@ -246,3 +246,155 @@ fn the_worker_cannot_reach_files_sockets_or_processes() {
         );
     }
 }
+
+// ---- Contract-to-contract calls (ADR-079) across worker processes ----
+
+const DOUBLER: &str = r#"
+contract Doubler {
+    version 0.2;
+
+    public view function double(UInt64 x) returns UInt64 {
+        return x * 2;
+    }
+}
+"#;
+
+const ASKER: &str = r#"
+contract Asker {
+    version 0.2;
+    uses Auth, Contracts;
+
+    interface Doubler {
+        function double(UInt64 x) returns UInt64;
+    }
+
+    event Got(UInt64 value);
+
+    public function ask(Signer caller, Address doubler, UInt64 x) emits events, calls contracts {
+        emit Got(Doubler(doubler).double(x));
+    }
+}
+"#;
+
+fn compiled(source: &str) -> (Package, Vec<u8>) {
+    let bytes = aletheia_arno::compile(&aletheia_arno::SourceFile::new("x.arno", source)).unwrap();
+    (Package::from_bytes(&bytes).unwrap(), bytes)
+}
+
+/// The caller's host: its own state, and callees run through the same runner, as the node
+/// does (the node checks signatures and depth; this host only routes).
+struct CallingHost<'r> {
+    inner: MockHost,
+    runner: &'r dyn ContractRunner,
+    callee: (Package, Vec<u8>),
+    callee_state: MockHost,
+}
+
+impl Host for CallingHost<'_> {
+    fn chain(&self) -> ChainInfo {
+        self.inner.chain()
+    }
+    fn storage_contains(&mut self, slot: u16, key: &[u8]) -> Result<bool, Trap> {
+        self.inner.storage_contains(slot, key)
+    }
+    fn storage_read(&mut self, slot: u16, key: &[u8]) -> Result<Option<Vec<u8>>, Trap> {
+        self.inner.storage_read(slot, key)
+    }
+    fn storage_write(&mut self, slot: u16, key: &[u8], value: Option<&[u8]>) -> Result<(), Trap> {
+        self.inner.storage_write(slot, key, value)
+    }
+    fn transfer(&mut self, asset: u32, amount: u128, to: &[u8; 20]) -> Result<(), Trap> {
+        self.inner.transfer(asset, amount, to)
+    }
+    fn emit(&mut self, event: u16, data: Vec<u8>) -> Result<(), Trap> {
+        self.inner.emit(event, data)
+    }
+    fn verify_ed25519(&self, _: &[u8; 32], _: &[u8; 32], _: &[u8; 64]) -> bool {
+        false
+    }
+    fn call_contract(
+        &mut self,
+        request: aletheia_vm::CallRequest,
+    ) -> Result<aletheia_vm::CallReturn, aletheia_vm::CallFailure> {
+        let (package, bytes) = &self.callee;
+        let function = index(package, &request.routine);
+        let f = &package.functions[usize::from(function)];
+        let arg = aletheia_vm::value::from_bytes(package, f.registers[0], &request.args).unwrap();
+        match self.runner.run(
+            package,
+            bytes,
+            function,
+            vec![arg],
+            &mut self.callee_state,
+            request.eu_limit,
+            request.tx_memory,
+        ) {
+            Ok(outcome) => Ok(aletheia_vm::CallReturn {
+                returned: outcome.returned.map(|v| {
+                    aletheia_vm::value::to_bytes(package, f.returns.unwrap(), &v).unwrap()
+                }),
+                eu_used: outcome.eu_used,
+                tx_memory: outcome.tx_memory,
+            }),
+            Err(failure) => Err(aletheia_vm::CallFailure {
+                trap: failure.trap,
+                eu_used: failure.eu_used,
+                tx_memory: failure.tx_memory,
+            }),
+        }
+    }
+    fn begin_attempt(&mut self) {
+        self.inner.begin_attempt();
+    }
+    fn commit_attempt(&mut self) {
+        self.inner.commit_attempt();
+    }
+    fn abandon_attempt(&mut self) {
+        self.inner.abandon_attempt();
+    }
+}
+
+fn ask(run: &dyn ContractRunner) -> (CallResult, State) {
+    let (asker, bytes) = compiled(ASKER);
+    assert_eq!(asker.format, aletheia_vm::package::FORMAT_VERSION_2);
+    let mut host = CallingHost {
+        inner: MockHost::default(),
+        runner: run,
+        callee: compiled(DOUBLER),
+        callee_state: MockHost::default(),
+    };
+    let result = run.run(
+        &asker,
+        &bytes,
+        index(&asker, "ask"),
+        vec![
+            Value::Signer([1; 20]),
+            Value::Address([0x33; 20]),
+            Value::U64(21),
+        ],
+        &mut host,
+        1_000_000,
+        0,
+    );
+    (
+        result
+            .map(|o| (o.returned, o.eu_used))
+            .map_err(|f| (f.trap, f.eu_used)),
+        host.inner.state,
+    )
+}
+
+#[test]
+fn a_contract_call_crosses_workers_with_the_in_process_result() {
+    let sandboxed = runner(&[], 10_000);
+    let (a, state_a) = ask(&sandboxed);
+    let (b, state_b) = ask(&InProcess);
+    assert!(a.is_ok(), "{a:?}");
+    assert_eq!(a, b, "result and EU match");
+    assert_eq!(state_a, state_b);
+    assert_eq!(state_a.events, vec![(0, 42u64.to_le_bytes().to_vec())]);
+    assert!(
+        sandboxed.spawned() >= 2,
+        "the callee ran in a second worker while the caller's waited"
+    );
+}

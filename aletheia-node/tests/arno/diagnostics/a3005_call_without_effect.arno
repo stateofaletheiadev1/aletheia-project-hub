@@ -1,0 +1,18 @@
+// A3005: a call to another contract is an effect the routine must declare.
+contract Asker {
+    version 0.2;
+    uses Auth, Contracts;
+
+    interface Registry {
+        function isActive(Address who) returns Boolean;
+    }
+
+    private Address registry;
+
+    public function check(Signer caller) changes storage {
+        Boolean active = Registry(registry).isActive(caller.address);
+        require active otherwise Inactive;
+    }
+
+    error Inactive "The caller is not active.";
+}

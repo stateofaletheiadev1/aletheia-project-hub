@@ -48,8 +48,21 @@ fn expr(e: &Expr, usage: &mut Usage) {
         | ExprKind::EnumVariant { .. }
         | ExprKind::Nothing => {}
         ExprKind::Read(place) => place_effects(place, usage, false),
-        ExprKind::Some(inner) | ExprKind::Convert(inner) | ExprKind::Unary(_, inner) => {
+        ExprKind::Some(inner)
+        | ExprKind::Convert(inner)
+        | ExprKind::Unary(_, inner)
+        | ExprKind::Retype(inner) => {
             expr(inner, usage);
+        }
+        ExprKind::ContractCall { target, args, .. } => {
+            usage.effects.insert(Effect::CallsContracts);
+            if args.iter().any(|a| a.ty.is_linear()) {
+                usage.effects.insert(Effect::SendsCoins);
+            }
+            expr(target, usage);
+            for arg in args {
+                expr(arg, usage);
+            }
         }
         ExprKind::Binary(_, l, r) => {
             expr(l, usage);

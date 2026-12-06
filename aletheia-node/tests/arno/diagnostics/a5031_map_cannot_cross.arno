@@ -1,0 +1,9 @@
+// A5031: maps stay in their contract's storage.
+contract Asker {
+    version 0.2;
+    uses Contracts;
+
+    interface Ledger {
+        function load(Map of Address to UInt128 balances);
+    }
+}

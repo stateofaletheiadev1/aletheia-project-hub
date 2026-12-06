@@ -71,6 +71,9 @@ pub enum Ty {
     Coins(Asset),
     Vault(Asset),
     Signer,
+    /// A handle on another contract through interface `id` (Arno 0.2): an address that says
+    /// which routines may be called on it.
+    Contract(u16),
     /// What a procedure call produces: no value.
     Unit,
     /// The result of an expression that already produced an error; never reported again.
@@ -127,6 +130,7 @@ impl Ty {
 pub trait TypeNames {
     fn enum_name(&self, id: u16) -> &str;
     fn record_name(&self, id: u16) -> &str;
+    fn interface_name(&self, id: u16) -> &str;
 
     fn describe(&self, ty: &Ty) -> String {
         match ty {
@@ -156,6 +160,7 @@ pub trait TypeNames {
             Ty::Coins(asset) => format!("Coins of {}", asset.name()),
             Ty::Vault(asset) => format!("Vault of {}", asset.name()),
             Ty::Signer => "Signer".to_owned(),
+            Ty::Contract(id) => self.interface_name(*id).to_owned(),
             Ty::Unit => "no value".to_owned(),
             Ty::Error => "an invalid value".to_owned(),
         }

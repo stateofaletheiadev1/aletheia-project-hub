@@ -35,6 +35,34 @@ fn collect(value: &serde_json::Value, field: &str, out: &mut Vec<Vec<u8>>) {
     }
 }
 
+const CALLER: &str = r#"
+contract Caller {
+    version 0.2;
+    uses Auth, Chain, Contracts;
+
+    interface Counter {
+        function add(Signer caller, UInt64 amount);
+        function get() returns UInt64;
+    }
+
+    event Seen(UInt64 total, Boolean ok, Address me);
+
+    private Address counter;
+
+    public function poke(Signer caller) emits events, calls contracts {
+        Counter c = Counter(counter);
+        c.add(1);
+        Boolean ok = try c.add(2);
+        emit Seen(c.get(), ok, Chain.contract);
+    }
+
+    public view function known() returns Boolean {
+        Optional of Hash code = codeHashOf(counter);
+        return code.isSome;
+    }
+}
+"#;
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2_000))]
 
@@ -69,6 +97,19 @@ proptest! {
         fuzz::vm_run(&data);
     }
 
+    /// An Arno 0.2 contract that calls others, mutated: reaches interfaces, `try` and the
+    /// format-2 code generator (ADR-079).
+    #[test]
+    fn mutated_calling_sources(edits in proptest::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 1..4)) {
+        let mut data = CALLER.as_bytes().to_vec();
+        for (position, value) in edits {
+            let index = position.index(data.len());
+            data[index] = value;
+        }
+        fuzz::arno_compile(&data);
+        fuzz::vm_run(&data);
+    }
+
     #[test]
     fn mutated_valid_encodings(pick: prop::sample::Index, edits in proptest::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 1..4)) {
         let seeds = seeds();
@@ -86,4 +127,18 @@ proptest! {
     fn identifier_like_text(text in "(alt|ALT):[TB]?(0x)?[0-9a-fA-Fg ]{38,66}") {
         fuzz::text_identifiers(text.as_bytes());
     }
+}
+
+/// The calling contract the mutations start from compiles, so they start from a valid program.
+#[test]
+fn the_calling_seed_compiles_to_format_2() {
+    let bytes = aletheia_arno::compile(&aletheia_arno::SourceFile::new("caller.arno", CALLER))
+        .expect("the seed compiles");
+    let package = aletheia_vm::Package::from_bytes(&bytes).expect("decodes");
+    assert_eq!(package.format, aletheia_vm::package::FORMAT_VERSION_2);
+    assert_eq!(
+        package.calls.len(),
+        2,
+        "add and get, each once in the call table"
+    );
 }

@@ -1,0 +1,18 @@
+// A2014: a failed 'try' would leave the coins outside any vault.
+contract Payer {
+    version 0.2;
+    uses Auth, Coins, Contracts;
+
+    interface Shop {
+        function pay(Signer buyer, Coins of AEY payment);
+    }
+
+    private Vault of AEY funds;
+
+    public function buy(Signer caller, Address shop)
+        changes storage, sends coins, calls contracts
+    {
+        Coins of AEY payment = funds.withdraw(10);
+        Boolean done = try Shop(shop).pay(move payment);
+    }
+}

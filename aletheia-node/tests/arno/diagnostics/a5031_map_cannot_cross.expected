@@ -1,0 +1,1 @@
+a5031_map_cannot_cross.arno(7,23): error A5031: This cannot be passed to another contract. A Signer comes only first (the callee then receives this contract); vaults and maps stay in storage; coins go as one 'Coins of' parameter.

@@ -14,9 +14,9 @@ use std::collections::BTreeMap;
 
 use aletheia_vm::package::{
     ErrorDef as PErrorDef, EventDef as PEventDef, FLAG_CONSTRUCTOR, FLAG_ENTRY, FLAG_REENTRANT,
-    FLAG_VIEW, StorageSlot,
+    FLAG_VIEW, FORMAT_VERSION, FORMAT_VERSION_2, MAX_CALLS, StorageSlot,
 };
-use aletheia_vm::{Constant, FunctionDef, HostFn, Instr, Op, Package, TypeDef};
+use aletheia_vm::{CallSig, Constant, FunctionDef, HostFn, Instr, Op, Package, TypeDef};
 
 use crate::ast::{BinaryOp, Directive, RoutineKind, UnaryOp};
 use crate::diagnostics::Diagnostics;
@@ -40,6 +40,12 @@ struct Tables {
     constant_index: BTreeMap<ConstKey, u16>,
     types: Vec<TypeDef>,
     type_index: BTreeMap<Ty, u16>,
+    /// The call table (package format 2), by interface and function.
+    calls: Vec<CallSig>,
+    call_index: BTreeMap<(u16, u16), u16>,
+    /// Whether anything needs package format 2. Contracts that use none of it are written
+    /// as format 1, byte for byte as before (ADR-079).
+    format_2: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -69,8 +75,46 @@ impl Tables {
         self.constant(ConstKey::Text(text.as_bytes().to_vec()))
     }
 
+    /// The call-table entry for `function` of `interface`.
+    fn call(&mut self, program: &Program, interface: u16, function: u16) -> Gen<u16> {
+        if let Some(index) = self.call_index.get(&(interface, function)) {
+            return Ok(*index);
+        }
+        let f = program
+            .interfaces
+            .get(usize::from(interface))
+            .and_then(|i| i.functions.get(usize::from(function)))
+            .ok_or(Failed)?;
+        let sig = CallSig {
+            name: self.text(&f.name)?,
+            signer: f.signer,
+            params: f
+                .params
+                .iter()
+                .map(|ty| self.ty(program, ty))
+                .collect::<Gen<_>>()?,
+            returns: f
+                .returns
+                .as_ref()
+                .map(|ty| self.ty(program, ty))
+                .transpose()?,
+        };
+        let index = u16::try_from(self.calls.len()).map_err(|_| Failed)?;
+        if u32::from(index) >= MAX_CALLS {
+            return Err(Failed);
+        }
+        self.calls.push(sig);
+        self.call_index.insert((interface, function), index);
+        self.format_2 = true;
+        Ok(index)
+    }
+
     /// Interns a type; its parts are interned first, so references point backwards.
     fn ty(&mut self, program: &Program, ty: &Ty) -> Gen<u16> {
+        // A handle is an address in the package; the interface exists only in the source.
+        if let Ty::Contract(_) = ty {
+            return self.ty(program, &Ty::Address);
+        }
         if let Some(index) = self.type_index.get(ty) {
             return Ok(*index);
         }
@@ -127,7 +171,7 @@ impl Tables {
             Ty::Coins(asset) => TypeDef::Coins { asset: asset.id() },
             Ty::Vault(asset) => TypeDef::Vault { asset: asset.id() },
             Ty::Signer => TypeDef::Signer,
-            Ty::Unit | Ty::Error => return Err(Failed),
+            Ty::Contract(_) | Ty::Unit | Ty::Error => return Err(Failed),
         };
         let index = u16::try_from(self.types.len()).map_err(|_| Failed)?;
         self.types.push(def);
@@ -383,6 +427,9 @@ impl FnGen<'_> {
     }
 
     fn host(&mut self, dest: u8, host: HostFn, args: &[Expr], result: &Ty) -> Gen<()> {
+        if host.min_format() >= FORMAT_VERSION_2 {
+            self.tables.format_2 = true;
+        }
         let mut types = vec![result.clone()];
         types.extend(args.iter().map(|a| a.ty.clone()));
         let start = self.block((3, host.id()), &types)?;
@@ -523,6 +570,52 @@ impl FnGen<'_> {
                 self.release(c);
                 self.release(a);
             }
+            ExprKind::Retype(inner) => {
+                let r = self.value(inner)?;
+                self.transfer(dest, r, &e.ty)?;
+                self.release(r);
+            }
+            ExprKind::ContractCall {
+                interface,
+                function,
+                target,
+                args,
+                trying,
+            } => {
+                let sig = self.tables.call(self.program, *interface, *function)?;
+                let f = self
+                    .program
+                    .interfaces
+                    .get(usize::from(*interface))
+                    .and_then(|i| i.functions.get(usize::from(*function)))
+                    .ok_or(Failed)?;
+                let mut types = vec![Ty::Address];
+                types.extend(f.params.iter().cloned());
+                let returns = f.returns.is_some();
+                let address = self.value(target)?;
+                let mut values = Vec::new();
+                for arg in args {
+                    values.push(self.value(arg)?);
+                }
+                // Key 5: 1 is internal calls, 2 mulDiv, 3 host functions, 4 events.
+                let start = self.block((5, sig), &types)?;
+                self.transfer(start, address, &Ty::Address)?;
+                self.release(address);
+                for ((k, value), ty) in (1u8..).zip(values.iter().copied()).zip(&f.params) {
+                    let slot = start.checked_add(k).ok_or(Failed)?;
+                    self.transfer(slot, value, ty)?;
+                }
+                for value in values {
+                    self.release(value);
+                }
+                let index = u8::try_from(sig).map_err(|_| Failed)?;
+                let (op, result) = if *trying {
+                    (Op::XTry, dest)
+                } else {
+                    (Op::XCall, if returns { dest } else { 0 })
+                };
+                self.emit(Instr::abc(op, start, index, result))?;
+            }
             ExprKind::RecordValue { .. } => {
                 return Err(self.fail(e.span, "Record values are not supported here yet."));
             }
@@ -578,6 +671,9 @@ impl FnGen<'_> {
             Builtin::ChainEpoch => self.host(dest, HostFn::ChainEpoch, args, ty)?,
             Builtin::ChainProtocolTime => self.host(dest, HostFn::ChainProtocolTime, args, ty)?,
             Builtin::ChainTxId => self.host(dest, HostFn::ChainTxId, args, ty)?,
+            Builtin::ChainId => self.host(dest, HostFn::ChainId, args, ty)?,
+            Builtin::ContractAddress => self.host(dest, HostFn::ContractAddress, args, ty)?,
+            Builtin::CodeHashOf => self.host(dest, HostFn::CodeHashOf, args, ty)?,
             Builtin::Blake3 => self.host(dest, HostFn::Blake3, args, ty)?,
             Builtin::VerifyEd25519 => self.host(dest, HostFn::VerifyEd25519, args, ty)?,
             Builtin::MulDiv { round_up } => {
@@ -929,6 +1025,9 @@ pub fn generate(
         constant_index: BTreeMap::new(),
         types: Vec::new(),
         type_index: BTreeMap::new(),
+        calls: Vec::new(),
+        call_index: BTreeMap::new(),
+        format_2: false,
     };
     let mut build = || -> Gen<Package> {
         let name = tables.text(&program.name)?;
@@ -1022,7 +1121,11 @@ pub fn generate(
             code.extend(bytes);
         }
         Ok(Package {
-            format: aletheia_vm::package::FORMAT_VERSION,
+            format: if tables.format_2 {
+                FORMAT_VERSION_2
+            } else {
+                FORMAT_VERSION
+            },
             arno_version: (program.version.0 << 8) | program.version.1,
             compiler: compiler.to_owned(),
             source_hash,
@@ -1033,7 +1136,7 @@ pub fn generate(
             storage,
             errors,
             events,
-            calls: Vec::new(),
+            calls: tables.calls.clone(),
             code,
         })
     };
