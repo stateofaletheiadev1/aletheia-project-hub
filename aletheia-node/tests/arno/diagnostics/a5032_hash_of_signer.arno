@@ -1,0 +1,9 @@
+// A5032: hashOf hashes plain values; a signer (like coins) has no canonical encoding.
+contract Hasher {
+    version 0.2;
+    uses Auth, Crypto;
+
+    public function digest(Signer caller) changes storage {
+        Hash h = hashOf(caller);
+    }
+}

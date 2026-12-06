@@ -432,7 +432,12 @@ impl FnGen<'_> {
         }
         let mut types = vec![result.clone()];
         types.extend(args.iter().map(|a| a.ty.clone()));
-        let start = self.block((3, host.id()), &types)?;
+        // hashOf takes any plain type, so its block is keyed by the argument's type as well.
+        let key = match (host, args.first()) {
+            (HostFn::HashOf, Some(arg)) => (6, self.tables.ty(self.program, &arg.ty)?),
+            _ => (3, host.id()),
+        };
+        let start = self.block(key, &types)?;
         for (k, arg) in (1u8..).zip(args) {
             let r = self.value(arg)?;
             let slot = start.checked_add(k).ok_or(Failed)?;
@@ -675,6 +680,7 @@ impl FnGen<'_> {
             Builtin::ContractAddress => self.host(dest, HostFn::ContractAddress, args, ty)?,
             Builtin::CodeHashOf => self.host(dest, HostFn::CodeHashOf, args, ty)?,
             Builtin::Blake3 => self.host(dest, HostFn::Blake3, args, ty)?,
+            Builtin::HashOf => self.host(dest, HostFn::HashOf, args, ty)?,
             Builtin::VerifyEd25519 => self.host(dest, HostFn::VerifyEd25519, args, ty)?,
             Builtin::MulDiv { round_up } => {
                 let start = self.block((2, 0), &[Ty::U128, Ty::U128, Ty::U128])?;

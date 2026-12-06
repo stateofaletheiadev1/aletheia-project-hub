@@ -164,6 +164,8 @@ pub enum Builtin {
     ContractAddress,
     /// Arno 0.2: `codeHashOf(address)`.
     CodeHashOf,
+    /// Arno 0.2: `hashOf(value)`, the ADR-080 digest of a plain value.
+    HashOf,
     MulDiv {
         round_up: bool,
     },

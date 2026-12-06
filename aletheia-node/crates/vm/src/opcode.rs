@@ -200,10 +200,13 @@ pub enum HostFn {
     VerifyEd25519,
     /// Format 2: the code hash of the contract at an address, or `Nothing`.
     CodeHashOf,
+    /// Format 2 (ADR-080): BLAKE3 in derive-key mode ("ALETHEIA/ARNO-HASH/v1") over the
+    /// canonical encoding of one plain value of the argument register's type.
+    HashOf,
 }
 
 impl HostFn {
-    pub const ALL: [HostFn; 10] = [
+    pub const ALL: [HostFn; 11] = [
         HostFn::ChainHeight,
         HostFn::ChainSlot,
         HostFn::ChainEpoch,
@@ -214,6 +217,7 @@ impl HostFn {
         HostFn::Blake3,
         HostFn::VerifyEd25519,
         HostFn::CodeHashOf,
+        HostFn::HashOf,
     ];
 
     pub const fn id(self) -> u16 {
@@ -228,13 +232,14 @@ impl HostFn {
             HostFn::Blake3 => 16,
             HostFn::VerifyEd25519 => 17,
             HostFn::CodeHashOf => 18,
+            HostFn::HashOf => 19,
         }
     }
 
     /// The first package format that may use this host function.
     pub const fn min_format(self) -> u16 {
         match self {
-            HostFn::ChainId | HostFn::ContractAddress | HostFn::CodeHashOf => {
+            HostFn::ChainId | HostFn::ContractAddress | HostFn::CodeHashOf | HostFn::HashOf => {
                 crate::package::FORMAT_VERSION_2
             }
             _ => crate::package::FORMAT_VERSION,
@@ -254,7 +259,7 @@ impl HostFn {
             | HostFn::ChainTxId
             | HostFn::ChainId
             | HostFn::ContractAddress => 0,
-            HostFn::Blake3 | HostFn::CodeHashOf => 1,
+            HostFn::Blake3 | HostFn::CodeHashOf | HostFn::HashOf => 1,
             HostFn::VerifyEd25519 => 3,
         }
     }

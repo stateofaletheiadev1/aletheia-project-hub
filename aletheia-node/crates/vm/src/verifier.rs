@@ -1073,6 +1073,10 @@ impl FunctionCheck<'_> {
                                     | TypeDef::Hash
                             )
                     }
+                    HostFn::HashOf => {
+                        let index = self.reg(self.reg_plus(a, 1)?)?.0;
+                        matches!(result, TypeDef::Hash) && !self.v.holds_coins_or_signer(index)
+                    }
                     HostFn::VerifyEd25519 => {
                         matches!(result, TypeDef::Bool)
                             && matches!(arg(1)?, TypeDef::BytesFixed { len: 32 })

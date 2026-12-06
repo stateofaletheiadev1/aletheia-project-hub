@@ -370,6 +370,47 @@ fn execution_stops_exactly_at_the_eu_limit() {
     assert_eq!(first - second, 5_000 - 1_500);
 }
 
+/// `hashOf` (ADR-080) in a compiled contract equals an off-chain signer's digest: BLAKE3
+/// derive-key "ALETHEIA/ARNO-HASH/v1" over the record's ACE encoding, field by field.
+#[test]
+fn hash_of_a_record_matches_the_off_chain_digest() {
+    let p = package(
+        "contract Ids {
+            version 0.2;
+            uses Crypto;
+            record Key {
+                Text max 32 tag;
+                Address creator;
+                UInt64 nonce;
+                Optional of Hash parent;
+            }
+            public view function idOf(Address creator, UInt64 nonce) returns Hash {
+                Key k;
+                k.tag = \"abs.record\";
+                k.creator = creator;
+                k.nonce = nonce;
+                k.parent = Nothing;
+                return hashOf(k);
+            }
+        }",
+    );
+    let mut host = MockHost::default();
+    let got = call(
+        &p,
+        &mut host,
+        "idOf",
+        vec![Value::Address(addr(5)), Value::U64(9)],
+    )
+    .unwrap();
+    let mut out = aletheia_core::AceWriter::new();
+    out.bytes(b"abs.record");
+    out.fixed(&addr(5));
+    out.u64(9);
+    out.u8(0);
+    let expected = blake3::derive_key("ALETHEIA/ARNO-HASH/v1", &out.into_bytes());
+    assert_eq!(got, Some(Value::Hash(expected)));
+}
+
 #[test]
 fn runs_are_deterministic() {
     let p = example("tests/arno/ok/features.arno");

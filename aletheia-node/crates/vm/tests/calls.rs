@@ -1,6 +1,7 @@
 //! Contract-to-contract calls in the VM (ADR-079): package format 2, its version gate, call
 //! signature hashes, `XCALL`/`XTRY` semantics against a host, the new host functions, and the
-//! worker protocol messages that carry calls.
+//! worker protocol messages that carry calls. Also `hashOf` (ADR-080), the other format-2
+//! host function contracts use to derive record ids and signed digests.
 
 #![allow(
     clippy::unwrap_used,
@@ -627,6 +628,62 @@ fn chain_id_own_address_and_code_hashes_come_from_the_host() {
         returned(2, vec![Value::Address(SELF)], &mut host),
         Some(Value::Optional(None))
     );
+}
+
+/// `f(T x) returns Hash { return hashOf(x); }` for a plain type `t`.
+fn hash_of(t: u16) -> (FunctionDef, Vec<Instr>) {
+    (
+        function(1, vec![t, T_HASH, t], Some(T_HASH), 0),
+        vec![
+            Instr::abc(Op::Mov, 2, 0, 0),
+            Instr::abx(Op::Host, 1, HostFn::HashOf.id()),
+            Instr::abc(Op::Ret, 1, 0, 0),
+        ],
+    )
+}
+
+#[test]
+fn hash_of_digests_the_canonical_encoding_under_its_own_context() {
+    let p = package(FORMAT_VERSION_2, vec![hash_of(T_OPT_U64), hash_of(T_U64)]);
+    verify_with(&p, LATEST_FORMAT).unwrap();
+    let mut host = CallHost::answering(Answer::Return(None, 0));
+    let mut digest =
+        |f: u8, v: Value| match run(&p, f, vec![v], &mut host, 100_000).unwrap().returned {
+            Some(Value::Hash(h)) => h,
+            other => panic!("not a hash: {other:?}"),
+        };
+    let some = Value::Optional(Some(Box::new(Value::U64(5))));
+    let encoding = aletheia_vm::value::to_bytes(&p, T_OPT_U64, &some).unwrap();
+    assert_eq!(encoding, [1, 5, 0, 0, 0, 0, 0, 0, 0]);
+    let expected = blake3::derive_key("ALETHEIA/ARNO-HASH/v1", &encoding);
+    assert_eq!(digest(0, some), expected);
+    assert_eq!(aletheia_vm::hash_of_encoding(&encoding), expected);
+    // Domain-separated from plain BLAKE3, and the type shapes the bytes: Some(5) and the
+    // bare 5 differ, as does Nothing.
+    assert_ne!(expected, *blake3::hash(&encoding).as_bytes());
+    assert_ne!(digest(1, Value::U64(5)), expected);
+    assert_ne!(digest(0, Value::Optional(None)), expected);
+}
+
+#[test]
+fn hash_of_is_format_2_metered_and_refuses_coins() {
+    let detail = rejected(&package(FORMAT_VERSION, vec![hash_of(T_U64)]));
+    assert!(detail.contains("newer package format"), "{detail}");
+
+    // Coins have no canonical encoding to hash; even where the function may hold them, the
+    // host function's type rule refuses them.
+    let (mut f, code) = hash_of(T_COINS);
+    f.effects = EFFECT_RECEIVES_COINS;
+    rejected(&package(FORMAT_VERSION_2, vec![(f, code)]));
+
+    let p = package(FORMAT_VERSION_2, vec![hash_of(T_U64)]);
+    let mut host = CallHost::answering(Answer::Return(None, 0));
+    let used = run(&p, 0, vec![Value::U64(1)], &mut host, 100_000)
+        .unwrap()
+        .eu_used;
+    assert!(used >= cost::BLAKE3 + cost::BLAKE3_PER_64_BYTES, "{used}");
+    let starved = run(&p, 0, vec![Value::U64(1)], &mut host, cost::BLAKE3).unwrap_err();
+    assert_eq!(starved.trap, Trap::OutOfEu);
 }
 
 #[test]

@@ -1,0 +1,1 @@
+a5032_hash_of_signer.arno(7,25): error A5032: hashOf hashes plain values; coins, signers, maps and vaults have no encoding.

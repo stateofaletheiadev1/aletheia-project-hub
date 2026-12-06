@@ -98,6 +98,7 @@ const RESERVED_NAMES: &[&str] = &[
     "RoundDown",
     "RoundUp",
     "codeHashOf",
+    "hashOf",
 ];
 
 /// Member and method names of the built-in types, as spelled.
@@ -2387,6 +2388,32 @@ impl Checker<'_> {
                         args: address.into_iter().collect(),
                     },
                     Ty::Optional(Box::new(Ty::Hash)),
+                    span,
+                );
+            }
+            "hashOf" => {
+                self.needs_v2("'hashOf'", name.span);
+                self.require_unit("Std.Crypto", "hashOf", name.span);
+                if !arity(self, 1) {
+                    return Self::poison(span);
+                }
+                let value = args.first().map(|a| self.expr(body, a, None));
+                if let Some(value) = &value
+                    && (value.ty.contains_coins_or_signer()
+                        || matches!(value.ty, Ty::Map { .. } | Ty::Vault(_) | Ty::Unit))
+                {
+                    self.error(
+                        "A5032",
+                        value.span,
+                        "hashOf hashes plain values; coins, signers, maps and vaults have no encoding.",
+                    );
+                }
+                return Self::typed(
+                    ExprKind::Builtin {
+                        op: Builtin::HashOf,
+                        args: value.into_iter().collect(),
+                    },
+                    Ty::Hash,
                     span,
                 );
             }

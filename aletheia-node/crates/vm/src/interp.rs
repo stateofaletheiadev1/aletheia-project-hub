@@ -952,6 +952,21 @@ impl<H: Host + ?Sized> Machine<'_, H> {
                         )))?;
                         Value::Hash(*blake3::hash(&bytes).as_bytes())
                     }
+                    HostFn::HashOf => {
+                        let r = a.checked_add(1).ok_or(internal("register"))?;
+                        let ty = *frame
+                            .types
+                            .get(usize::from(r))
+                            .ok_or(internal("register out of range"))?;
+                        let bytes = value::to_bytes(package, ty, arg(1)?)?;
+                        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+                        self.charge(cost::BLAKE3.saturating_add(cost::per_unit(
+                            len,
+                            64,
+                            cost::BLAKE3_PER_64_BYTES,
+                        )))?;
+                        Value::Hash(crate::hash_of_encoding(&bytes))
+                    }
                     HostFn::VerifyEd25519 => {
                         let (Value::Bytes(key), Value::Hash(digest), Value::Bytes(signature)) =
                             (arg(1)?, arg(2)?, arg(3)?)

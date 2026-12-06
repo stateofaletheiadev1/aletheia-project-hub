@@ -30,3 +30,12 @@ pub use package::{CallSig, Constant, FunctionDef, Package, TypeDef};
 pub use trap::Trap;
 pub use value::Value;
 pub use verifier::{verify, verify_bytes, verify_bytes_with, verify_with};
+
+/// The BLAKE3 derive-key context of `hashOf` (ADR-080). Off-chain signers reproduce a
+/// contract's digest with this context over the value's canonical (ACE) encoding.
+pub const HASH_OF_CONTEXT: &str = "ALETHEIA/ARNO-HASH/v1";
+
+/// The `hashOf` digest of an already encoded value.
+pub fn hash_of_encoding(encoding: &[u8]) -> [u8; 32] {
+    blake3::derive_key(HASH_OF_CONTEXT, encoding)
+}
