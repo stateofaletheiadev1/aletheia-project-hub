@@ -53,6 +53,15 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 14003 | `RotationPending` | The institution already has a key rotation pending. |
 | 14004 | `LastKeyAdministrator` | The change would leave fewer key administrators than the rotation threshold. |
 
+## ABS-015
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 15001 | `NotDelegable` | The role is not delegable, or the delegation does not allow further delegation. |
+| 15002 | `LastCriticalHolder` | The last holder of a critical role on a resource cannot be removed without a replacement. |
+| 15003 | `NamespaceMismatch` | A role's administrator role must be in the same namespace as the role. |
+| 15004 | `ScopeExceeded` | A delegation would exceed the delegator's resource or validity. |
+
 ## ABS-029
 
 | Code | Name | Meaning |

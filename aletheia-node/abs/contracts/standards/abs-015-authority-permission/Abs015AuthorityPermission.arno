@@ -1,0 +1,1038 @@
+// Abs015AuthorityPermission: ABS-015, the permission engine every privileged ABS routine asks
+// (docs/abs/standards/ABS-015.md).
+//
+// A role is held on a resource ("abs.role.treasury.payer on budget line 7"), or on every
+// resource (the zero hash). Each role names the role that administers it; an administrator may
+// grant and revoke only within the scope it holds itself. Holders may delegate a delegable
+// role, for a limited time, within their own scope; a delegate may pass it on only if the
+// delegator explicitly allowed it, and never more than three levels deep. Every check walks the
+// chain back to a direct grant, so revoking anything upstream takes effect at once.
+//
+// Institutional roles, held on an ABS-014 institution, and contract-administration roles are
+// separate namespaces: a role's administrator is always in its own namespace, so neither kind
+// can ever grant the other.
+//
+// Other contracts configure M-of-N actions here: holders of an approver role record approvals
+// of an exact action hash, and the configured consumer contract uses the action once. An
+// approval counts only while its approver still holds the role.
+//
+// The governors, by M-of-N approval of exact action hashes, define roles, configure actions,
+// and grant or revoke any role, which is how the first administrators are appointed.
+contract Abs015AuthorityPermission {
+    version 0.2;
+    uses Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 15;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+
+    constant MaxGovernors = 16;
+    constant MaxApprovers = 16;
+    constant MaxDepth = 3;
+    constant MinApprovalWindow = 10;
+
+    interface InstitutionRegistry {
+        function isRegistered(Hash id) returns Boolean;
+    }
+
+    enum RoleNamespace {
+        Institutional,
+        Administrative
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    record Role {
+        Hash id;
+        Text max 64 name;
+        RoleNamespace namespace;
+        // Holders of this role, on a resource, grant and revoke this role on that resource.
+        // Zero: only the governors.
+        Hash adminRole;
+        // Held forever once granted, and never revoked from its last holder on a resource.
+        Boolean critical;
+        Boolean delegable;
+        // Whether a delegation may allow its delegate to delegate again.
+        Boolean subDelegation;
+        UInt64 definedHeight;
+    }
+
+    record RoleDefinition {
+        Text max 64 name;
+        RoleNamespace namespace;
+        Hash adminRole;
+        Boolean critical;
+        Boolean delegable;
+        Boolean subDelegation;
+        Reference basis;
+    }
+
+    record Grant {
+        // Changes with every grant, so delegations made under an earlier grant of the same
+        // role, resource and holder never come back to life.
+        Hash id;
+        Hash role;
+        Hash resource;
+        Address holder;
+        Address grantedBy;
+        Optional of UInt64 validUntilMs;
+        Boolean revoked;
+        UInt64 grantedAtMs;
+    }
+
+    record GrantRequest {
+        Hash role;
+        Hash resource;
+        Address holder;
+        Optional of UInt64 validUntilMs;
+    }
+
+    record RevokeRequest {
+        Hash role;
+        Hash resource;
+        Address holder;
+    }
+
+    record Delegation {
+        Hash id;
+        Hash role;
+        Hash resource;
+        Address delegate;
+        Address delegator;
+        UInt64 expiresAtMs;
+        Boolean mayRedelegate;
+        Boolean revoked;
+        // 1 for a delegation of a direct grant.
+        UInt8 depth;
+        // The direct grant at the root of the chain: its key and the id it had.
+        Hash rootKey;
+        Hash rootGrant;
+        Optional of Hash parent;
+    }
+
+    record DelegationRequest {
+        Hash role;
+        // The resource the caller holds the role on: the same as `resource`, or zero.
+        Hash fromResource;
+        Hash resource;
+        Address delegate;
+        UInt64 expiresAtMs;
+        Boolean mayRedelegate;
+        // The delegation the caller acts on; Nothing for the caller's own direct grant.
+        Optional of Hash via;
+    }
+
+    record ActionConfig {
+        Hash kind;
+        Hash approverRole;
+        UInt8 threshold;
+        UInt64 windowMs;
+        // The only contract or account that may use an approved action.
+        Address consumer;
+        // Changes with every configuration; approvals given under an earlier one lapse.
+        UInt64 configVersion;
+    }
+
+    record ActionSetup {
+        Hash kind;
+        Hash approverRole;
+        UInt8 threshold;
+        UInt64 windowMs;
+        Address consumer;
+        Reference basis;
+    }
+
+    record Pending {
+        UInt64 configVersion;
+        UInt64 firstAtMs;
+        List of Address max MaxApprovers approvers;
+    }
+
+    record ApprovalSlot {
+        Hash kind;
+        Hash action;
+        Hash resource;
+    }
+
+    record HolderKey {
+        Hash role;
+        Hash resource;
+        Address holder;
+    }
+
+    record RoleResource {
+        Hash role;
+        Hash resource;
+    }
+
+    record IdSeed {
+        Text max 32 tag;
+        UInt32 chain;
+        Address engine;
+        UInt64 n;
+    }
+
+    record GovernorChange {
+        List of Address max MaxGovernors governors;
+        UInt8 threshold;
+        Reference basis;
+    }
+
+    record Action {
+        Text max 48 kind;
+        UInt32 chain;
+        Address engine;
+        UInt64 governorEpoch;
+        Hash params;
+        Hash reference;
+    }
+
+    record Approval {
+        UInt8 count;
+        UInt64 firstHeight;
+    }
+
+    record ApprovalKey {
+        Hash action;
+        Address governor;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot hold a role.";
+    error NotFound "ABS 9: No such role, grant, delegation, action or institution.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The grant or delegation does not allow this.";
+    error Expired "ABS 12: The permission, delegation or approvals have expired.";
+    error Replay "ABS 16: This action has already been used.";
+    error BoundExceeded "ABS 19: Too many approvers.";
+    error RoleMissing "ABS 100: The caller does not hold the role this needs.";
+    error ThresholdNotMet "ABS 102: Not enough approvals.";
+    error NotDelegable "ABS 15001: The role, or this delegation, cannot be delegated further.";
+    error LastCriticalHolder "ABS 15002: The last holder of a critical role cannot be removed.";
+    error NamespaceMismatch "ABS 15003: A role's administrator must be in its own namespace.";
+    error ScopeExceeded "ABS 15004: A delegation cannot exceed the delegator's resource or time.";
+
+    event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 approvals);
+    event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 approvals);
+    event RoleDefined(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Text max 64 name, RoleNamespace namespace, Hash adminRole, Boolean critical, Hash basis);
+    event RoleGranted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Hash resource, Address holder, Optional of UInt64 validUntilMs);
+    event RoleRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Hash resource, Address holder);
+    event Delegated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Hash role, Hash resource, Address delegate, UInt64 expiresAtMs, Boolean mayRedelegate);
+    event DelegationRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq);
+    event ActionConfigured(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash approverRole, UInt8 threshold, Address consumer, Hash basis);
+    event ApprovalRecorded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash kind, Hash resource, UInt8 approvals);
+    event ApprovalWithdrawn(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash kind, Hash resource, UInt8 approvals);
+    event ApprovalConsumed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash kind, Hash resource);
+    event GovernorsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis);
+
+    private List of Address max MaxGovernors governors;
+    private UInt8 threshold;
+    private UInt64 epoch;
+    private UInt64 approvalWindow;
+    private Address institutions;
+    private Map of Hash to Role roles;
+    // hashOf(HolderKey) to the latest grant of that role, resource and holder.
+    private Map of Hash to Grant grants;
+    // hashOf(RoleResource) to the number of unrevoked grants of a critical role.
+    private Map of Hash to UInt64 criticalHolders;
+    private Map of Hash to Delegation delegations;
+    // hashOf(HolderKey) of the delegate to the latest delegation to them.
+    private Map of Hash to Hash delegationAt;
+    private Map of Hash to ActionConfig actions;
+    // hashOf(ApprovalSlot) to the approvals of an action.
+    private Map of Hash to Pending pending;
+    private Map of Hash to Boolean consumed;
+    private Map of Hash to Approval approvals;
+    private Map of Hash to Boolean approvedBy;
+    private Map of Hash to Boolean executed;
+    private UInt64 idCounter;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    // The genesis governor set and threshold, the approval window in blocks, and the ABS-014
+    // registry institutional roles are held on.
+    constructor(Signer caller, List of Address max MaxGovernors genesisGovernors,
+        UInt8 genesisThreshold, UInt64 window, Address registryAddress) changes storage
+    {
+        checkGovernorSet(genesisGovernors, genesisThreshold);
+        require window >= MinApprovalWindow otherwise InvalidInput;
+        Address zero;
+        require registryAddress is not zero otherwise ZeroAddress;
+        governors = genesisGovernors;
+        threshold = genesisThreshold;
+        epoch = 1;
+        approvalWindow = window;
+        institutions = registryAddress;
+        idCounter = 0;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("actionConfig(Hash)->ActionConfig");
+        own.add("actionHash(Text max 48,Hash,Hash)->Hash");
+        own.add("approvalCount(Hash,Hash,Hash)->UInt8");
+        own.add("approvalOf(Hash)->Approval");
+        own.add("approvalWindowBlocks()->UInt64");
+        own.add("approve(Signer,Hash)");
+        own.add("configureAction(Signer,ActionSetup,Hash)");
+        own.add("consumeApproval(Signer,Hash,Hash,Hash)");
+        own.add("defineRole(Signer,RoleDefinition,Hash)");
+        own.add("delegateRole(Signer,DelegationRequest)");
+        own.add("delegation(Hash)->Delegation");
+        own.add("governorEpoch()->UInt64");
+        own.add("governorSet()->List of Address max 16");
+        own.add("governorThreshold()->UInt8");
+        own.add("grant(Signer,GrantRequest)");
+        own.add("grantOf(Hash,Hash,Address)->Grant");
+        own.add("grantRoot(Signer,GrantRequest,Hash)");
+        own.add("hasPermission(Address,Hash,Hash)->Boolean");
+        own.add("institutionRegistry()->Address");
+        own.add("isApproved(Hash,Hash,Hash)->Boolean");
+        own.add("isConsumed(Hash,Hash,Hash)->Boolean");
+        own.add("isExecuted(Hash)->Boolean");
+        own.add("isGovernor(Address)->Boolean");
+        own.add("recordApproval(Signer,Hash,Hash,Hash)");
+        own.add("replaceGovernors(Signer,GovernorChange,Hash)");
+        own.add("revoke(Signer,RevokeRequest)");
+        own.add("revokeApproval(Signer,Hash)");
+        own.add("revokeDelegation(Signer,Hash)");
+        own.add("revokeRoot(Signer,RevokeRequest,Hash)");
+        own.add("role(Hash)->Role");
+        own.add("withdrawApproval(Signer,Hash,Hash,Hash)");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Governor approvals (architecture section 8) ----
+
+    public view function actionHash(Text max 48 kind, Hash params, Hash reference) returns Hash {
+        Action action;
+        action.kind = kind;
+        action.chain = Chain.id;
+        action.engine = Chain.contract;
+        action.governorEpoch = epoch;
+        action.params = params;
+        action.reference = reference;
+        return hashOf(action);
+    }
+
+    public function approve(Signer caller, Hash action) changes storage, emits events {
+        require isGovernor(caller.address) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, caller.address);
+        require not approvedBy.contains(key) otherwise AlreadyExists;
+        Approval standing;
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            standing = found.value;
+            require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+                otherwise Expired;
+        } else {
+            standing.count = 0;
+            standing.firstHeight = UInt64(Chain.height);
+        }
+        standing.count = standing.count + 1;
+        approvals.put(action, standing);
+        approvedBy.put(key, true);
+        emit ActionApproved(Standard, ImplVersion, action, caller.address, nextSeq(),
+            standing.count);
+    }
+
+    public function revokeApproval(Signer caller, Hash action) changes storage, emits events {
+        require isGovernor(caller.address) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, caller.address);
+        require approvedBy.contains(key) otherwise NotFound;
+        Approval standing = approvals.get(action).value;
+        standing.count = standing.count - 1;
+        approvedBy.remove(key);
+        if standing.count is 0 {
+            approvals.remove(action);
+        } else {
+            approvals.put(action, standing);
+        }
+        emit ApprovalRevoked(Standard, ImplVersion, action, caller.address, nextSeq(),
+            standing.count);
+    }
+
+    // ---- Roles, root grants and governance (governors) ----
+
+    // Roles are fixed once defined: changing a namespace or criticality under existing grants
+    // would break the guarantees given to their holders. A new version is a new role name.
+    public function defineRole(Signer caller, RoleDefinition d, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs015.defineRole", hashOf(d), reference);
+        require d.name.length > 0 otherwise InvalidInput;
+        require d.basis.uri.length > 0 otherwise InvalidInput;
+        require d.delegable or not d.subDelegation otherwise InvalidInput;
+        Hash id = blake3(d.name);
+        require not roles.contains(id) otherwise AlreadyExists;
+        Hash zero;
+        if d.adminRole is not zero and d.adminRole is not id {
+            Optional of Role admin = roles.get(d.adminRole);
+            require admin.isSome otherwise NotFound;
+            Role adminRole = admin.value;
+            require adminRole.namespace is d.namespace otherwise NamespaceMismatch;
+        }
+        Role r;
+        r.id = id;
+        r.name = d.name;
+        r.namespace = d.namespace;
+        r.adminRole = d.adminRole;
+        r.critical = d.critical;
+        r.delegable = d.delegable;
+        r.subDelegation = d.subDelegation;
+        r.definedHeight = UInt64(Chain.height);
+        roles.put(id, r);
+        emit RoleDefined(Standard, ImplVersion, id, caller.address, nextSeq(), d.name,
+            d.namespace, d.adminRole, d.critical, d.basis.digest);
+    }
+
+    public function grantRoot(Signer caller, GrantRequest g, Hash reference)
+        changes storage, emits events, calls contracts
+    {
+        authorise(caller.address, "abs015.grant", hashOf(g), reference);
+        place(caller.address, g);
+    }
+
+    public function revokeRoot(Signer caller, RevokeRequest v, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs015.revoke", hashOf(v), reference);
+        remove(caller.address, v);
+    }
+
+    public function configureAction(Signer caller, ActionSetup s, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs015.configureAction", hashOf(s), reference);
+        require s.basis.uri.length > 0 otherwise InvalidInput;
+        require s.threshold >= 1 otherwise InvalidInput;
+        require UInt64(s.threshold) <= MaxApprovers otherwise InvalidInput;
+        require s.windowMs > 0 otherwise InvalidInput;
+        Address zero;
+        require s.consumer is not zero otherwise ZeroAddress;
+        require roles.contains(s.approverRole) otherwise NotFound;
+        ActionConfig c;
+        c.kind = s.kind;
+        c.approverRole = s.approverRole;
+        c.threshold = s.threshold;
+        c.windowMs = s.windowMs;
+        c.consumer = s.consumer;
+        c.configVersion = 1;
+        Optional of ActionConfig earlier = actions.get(s.kind);
+        if earlier.isSome {
+            ActionConfig before = earlier.value;
+            c.configVersion = before.configVersion + 1;
+        }
+        actions.put(s.kind, c);
+        emit ActionConfigured(Standard, ImplVersion, s.kind, caller.address, nextSeq(),
+            s.approverRole, s.threshold, s.consumer, s.basis.digest);
+    }
+
+    public function replaceGovernors(Signer caller, GovernorChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs015.replaceGovernors", hashOf(c), reference);
+        checkGovernorSet(c.governors, c.threshold);
+        governors = c.governors;
+        threshold = c.threshold;
+        epoch = epoch + 1;
+        Hash none;
+        emit GovernorsReplaced(Standard, ImplVersion, none, caller.address, nextSeq(), epoch,
+            c.threshold, c.basis.digest);
+    }
+
+    // ---- Grants (role administrators) ----
+
+    // The caller must hold the role's administrator role on the request's resource; holding it
+    // on one resource never reaches the zero hash, "every resource".
+    public function grant(Signer caller, GrantRequest g)
+        changes storage, emits events, calls contracts
+    {
+        Role r = loadRole(g.role);
+        Hash zero;
+        require r.adminRole is not zero otherwise RoleMissing;
+        require hasPermission(caller.address, r.adminRole, g.resource) otherwise RoleMissing;
+        place(caller.address, g);
+    }
+
+    public function revoke(Signer caller, RevokeRequest v) changes storage, emits events {
+        Role r = loadRole(v.role);
+        Hash zero;
+        require r.adminRole is not zero otherwise RoleMissing;
+        require hasPermission(caller.address, r.adminRole, v.resource) otherwise RoleMissing;
+        remove(caller.address, v);
+    }
+
+    // ---- Delegation (holders) ----
+
+    public function delegateRole(Signer caller, DelegationRequest d)
+        changes storage, emits events
+    {
+        Role r = loadRole(d.role);
+        require r.delegable otherwise NotDelegable;
+        require d.mayRedelegate is false or r.subDelegation otherwise NotDelegable;
+        Address none;
+        require d.delegate is not none otherwise ZeroAddress;
+        require d.delegate is not caller.address otherwise InvalidInput;
+        UInt64 now = Chain.protocolTime;
+        require d.expiresAtMs > now otherwise InvalidInput;
+
+        Delegation n;
+        n.role = d.role;
+        n.resource = d.resource;
+        n.delegate = d.delegate;
+        n.delegator = caller.address;
+        n.expiresAtMs = d.expiresAtMs;
+        n.mayRedelegate = d.mayRedelegate;
+        n.revoked = false;
+        Hash zero;
+        if d.via.isSome {
+            Optional of Delegation found = delegations.get(d.via.value);
+            require found.isSome otherwise NotFound;
+            Delegation parent = found.value;
+            require parent.delegate is caller.address otherwise Unauthorized;
+            require parent.role is d.role otherwise InvalidInput;
+            require live(parent) otherwise Expired;
+            require parent.mayRedelegate otherwise NotDelegable;
+            require UInt64(parent.depth) < MaxDepth otherwise NotDelegable;
+            require d.resource is parent.resource or parent.resource is zero
+                otherwise ScopeExceeded;
+            require d.expiresAtMs <= parent.expiresAtMs otherwise ScopeExceeded;
+            n.depth = parent.depth + 1;
+            n.rootKey = parent.rootKey;
+            n.rootGrant = parent.rootGrant;
+            n.parent = d.via;
+        } else {
+            require d.resource is d.fromResource or d.fromResource is zero
+                otherwise ScopeExceeded;
+            Hash key = holderKey(d.role, d.fromResource, caller.address);
+            Optional of Grant own = grants.get(key);
+            require own.isSome otherwise RoleMissing;
+            Grant held = own.value;
+            require held.revoked is false otherwise RoleMissing;
+            if held.validUntilMs.isSome {
+                require now < held.validUntilMs.value otherwise Expired;
+                require d.expiresAtMs <= held.validUntilMs.value otherwise ScopeExceeded;
+            }
+            n.depth = 1;
+            n.rootKey = key;
+            n.rootGrant = held.id;
+        }
+        Hash at = holderKey(d.role, d.resource, d.delegate);
+        Optional of Hash existing = delegationAt.get(at);
+        if existing.isSome {
+            Delegation standing = delegations.get(existing.value).value;
+            require not live(standing) otherwise AlreadyExists;
+        }
+        n.id = newId("abs015.delegation");
+        delegations.put(n.id, n);
+        delegationAt.put(at, n.id);
+        emit Delegated(Standard, ImplVersion, n.id, caller.address, nextSeq(), d.role,
+            d.resource, d.delegate, d.expiresAtMs, d.mayRedelegate);
+    }
+
+    // By the delegator, or an administrator of the role on its resource. Every delegation
+    // made from it stops at once.
+    public function revokeDelegation(Signer caller, Hash id) changes storage, emits events {
+        Optional of Delegation found = delegations.get(id);
+        require found.isSome otherwise NotFound;
+        Delegation d = found.value;
+        require d.revoked is false otherwise InvalidState;
+        if d.delegator is not caller.address {
+            Role r = loadRole(d.role);
+            Hash zero;
+            require r.adminRole is not zero otherwise Unauthorized;
+            require hasPermission(caller.address, r.adminRole, d.resource)
+                otherwise Unauthorized;
+        }
+        d.revoked = true;
+        delegations.put(id, d);
+        emit DelegationRevoked(Standard, ImplVersion, id, caller.address, nextSeq());
+    }
+
+    // ---- Configured M-of-N actions ----
+
+    public function recordApproval(Signer caller, Hash kind, Hash action, Hash resource)
+        changes storage, emits events
+    {
+        ActionConfig c = loadAction(kind);
+        require hasPermission(caller.address, c.approverRole, resource) otherwise RoleMissing;
+        Hash slot = slotOf(kind, action, resource);
+        require not consumed.contains(slot) otherwise Replay;
+        UInt64 now = Chain.protocolTime;
+        Pending p;
+        Optional of Pending found = pending.get(slot);
+        Boolean fresh = true;
+        if found.isSome {
+            Pending standing = found.value;
+            if standing.configVersion is c.configVersion {
+                fresh = false;
+                p = standing;
+            }
+        }
+        if fresh {
+            p.configVersion = c.configVersion;
+            p.firstAtMs = now;
+        } else {
+            require now <= p.firstAtMs + c.windowMs otherwise Expired;
+            for each approver in p.approvers {
+                require approver is not caller.address otherwise AlreadyExists;
+            }
+        }
+        require p.approvers.length < MaxApprovers otherwise BoundExceeded;
+        p.approvers.add(caller.address);
+        pending.put(slot, p);
+        emit ApprovalRecorded(Standard, ImplVersion, action, caller.address, nextSeq(), kind,
+            resource, UInt8(p.approvers.length));
+    }
+
+    public function withdrawApproval(Signer caller, Hash kind, Hash action, Hash resource)
+        changes storage, emits events
+    {
+        ActionConfig c = loadAction(kind);
+        Hash slot = slotOf(kind, action, resource);
+        require not consumed.contains(slot) otherwise Replay;
+        Optional of Pending found = pending.get(slot);
+        require found.isSome otherwise NotFound;
+        Pending p = found.value;
+        require p.configVersion is c.configVersion otherwise NotFound;
+        // Arno lists cannot remove: rebuild without the caller.
+        List of Address max MaxApprovers rest;
+        Boolean present = false;
+        for each approver in p.approvers {
+            if approver is caller.address {
+                present = true;
+            } else {
+                rest.add(approver);
+            }
+        }
+        require present otherwise NotFound;
+        p.approvers = rest;
+        pending.put(slot, p);
+        emit ApprovalWithdrawn(Standard, ImplVersion, action, caller.address, nextSeq(), kind,
+            resource, UInt8(rest.length));
+    }
+
+    // Called by the configured consumer, usually another contract, as it carries the action
+    // out. Fails unless enough current approvers approved within the window; then never again.
+    public function consumeApproval(Signer caller, Hash kind, Hash action, Hash resource)
+        changes storage, emits events
+    {
+        ActionConfig c = loadAction(kind);
+        require caller.address is c.consumer otherwise Unauthorized;
+        Hash slot = slotOf(kind, action, resource);
+        require not consumed.contains(slot) otherwise Replay;
+        Optional of Pending found = pending.get(slot);
+        require found.isSome otherwise ThresholdNotMet;
+        Pending p = found.value;
+        require p.configVersion is c.configVersion otherwise ThresholdNotMet;
+        require Chain.protocolTime <= p.firstAtMs + c.windowMs otherwise Expired;
+        require countCurrent(c, p, resource) >= c.threshold otherwise ThresholdNotMet;
+        consumed.put(slot, true);
+        pending.remove(slot);
+        emit ApprovalConsumed(Standard, ImplVersion, action, caller.address, nextSeq(), kind,
+            resource);
+    }
+
+    // ---- Reads ----
+
+    // True if the account holds the role on the resource, or on every resource, by a direct
+    // grant or a delegation chain that is entirely in force now.
+    public view function hasPermission(Address account, Hash roleId, Hash resource)
+        returns Boolean
+    {
+        if holds(account, roleId, resource) {
+            return true;
+        }
+        Hash zero;
+        if resource is not zero {
+            return holds(account, roleId, zero);
+        }
+        return false;
+    }
+
+    public view function role(Hash id) returns Role {
+        return loadRole(id);
+    }
+
+    public view function grantOf(Hash roleId, Hash resource, Address holder) returns Grant {
+        Optional of Grant found = grants.get(holderKey(roleId, resource, holder));
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    public view function delegation(Hash id) returns Delegation {
+        Optional of Delegation found = delegations.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    public view function actionConfig(Hash kind) returns ActionConfig {
+        return loadAction(kind);
+    }
+
+    // Approvals of the action by approvers who hold the approver role now, within the window.
+    public view function approvalCount(Hash kind, Hash action, Hash resource) returns UInt8 {
+        ActionConfig c = loadAction(kind);
+        Hash slot = slotOf(kind, action, resource);
+        Optional of Pending found = pending.get(slot);
+        if not found.isSome {
+            return 0;
+        }
+        Pending p = found.value;
+        if p.configVersion is not c.configVersion {
+            return 0;
+        }
+        if Chain.protocolTime > p.firstAtMs + c.windowMs {
+            return 0;
+        }
+        return countCurrent(c, p, resource);
+    }
+
+    public view function isApproved(Hash kind, Hash action, Hash resource) returns Boolean {
+        ActionConfig c = loadAction(kind);
+        if consumed.contains(slotOf(kind, action, resource)) {
+            return false;
+        }
+        return approvalCount(kind, action, resource) >= c.threshold;
+    }
+
+    public view function isConsumed(Hash kind, Hash action, Hash resource) returns Boolean {
+        return consumed.contains(slotOf(kind, action, resource));
+    }
+
+    public view function isGovernor(Address account) returns Boolean {
+        for each governor in governors {
+            if governor is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public view function governorSet() returns List of Address max MaxGovernors {
+        return governors;
+    }
+
+    public view function governorThreshold() returns UInt8 {
+        return threshold;
+    }
+
+    public view function governorEpoch() returns UInt64 {
+        return epoch;
+    }
+
+    public view function approvalWindowBlocks() returns UInt64 {
+        return approvalWindow;
+    }
+
+    public view function institutionRegistry() returns Address {
+        return institutions;
+    }
+
+    public view function approvalOf(Hash action) returns Approval {
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            return found.value;
+        }
+        Approval none;
+        return none;
+    }
+
+    public view function isExecuted(Hash action) returns Boolean {
+        return executed.contains(action);
+    }
+
+    // ---- Internals ----
+
+    // Records a grant after the caller's authority has been checked.
+    private function place(Address actor, GrantRequest g)
+        changes storage, emits events, calls contracts
+    {
+        Role r = loadRole(g.role);
+        Address none;
+        require g.holder is not none otherwise ZeroAddress;
+        UInt64 now = Chain.protocolTime;
+        if g.validUntilMs.isSome {
+            require not r.critical otherwise InvalidInput;
+            require g.validUntilMs.value > now otherwise InvalidInput;
+        }
+        Hash zero;
+        if r.namespace is Institutional {
+            require g.resource is not zero otherwise InvalidInput;
+            Boolean known = InstitutionRegistry(institutions).isRegistered(g.resource);
+            require known otherwise NotFound;
+        }
+        Hash key = holderKey(g.role, g.resource, g.holder);
+        Optional of Grant earlier = grants.get(key);
+        if earlier.isSome {
+            Grant before = earlier.value;
+            require not grantLive(before) otherwise AlreadyExists;
+        }
+        Grant n;
+        n.id = newId("abs015.grant");
+        n.role = g.role;
+        n.resource = g.resource;
+        n.holder = g.holder;
+        n.grantedBy = actor;
+        n.validUntilMs = g.validUntilMs;
+        n.revoked = false;
+        n.grantedAtMs = now;
+        grants.put(key, n);
+        if r.critical {
+            Hash counter = roleResource(g.role, g.resource);
+            criticalHolders.put(counter, criticalCount(counter) + 1);
+        }
+        emit RoleGranted(Standard, ImplVersion, g.role, actor, nextSeq(), g.resource, g.holder,
+            g.validUntilMs);
+    }
+
+    private function remove(Address actor, RevokeRequest v) changes storage, emits events {
+        Role r = loadRole(v.role);
+        Hash key = holderKey(v.role, v.resource, v.holder);
+        Optional of Grant found = grants.get(key);
+        require found.isSome otherwise NotFound;
+        Grant g = found.value;
+        require g.revoked is false otherwise InvalidState;
+        if r.critical {
+            Hash counter = roleResource(v.role, v.resource);
+            UInt64 count = criticalCount(counter);
+            require count > 1 otherwise LastCriticalHolder;
+            criticalHolders.put(counter, count - 1);
+        }
+        g.revoked = true;
+        grants.put(key, g);
+        emit RoleRevoked(Standard, ImplVersion, v.role, actor, nextSeq(), v.resource, v.holder);
+    }
+
+    private function holds(Address account, Hash roleId, Hash resource) returns Boolean {
+        Hash key = holderKey(roleId, resource, account);
+        Optional of Grant direct = grants.get(key);
+        if direct.isSome {
+            if grantLive(direct.value) {
+                return true;
+            }
+        }
+        Optional of Hash at = delegationAt.get(key);
+        if at.isSome {
+            Optional of Delegation found = delegations.get(at.value);
+            if found.isSome {
+                return live(found.value);
+            }
+        }
+        return false;
+    }
+
+    private function grantLive(Grant g) returns Boolean {
+        if g.revoked {
+            return false;
+        }
+        if g.validUntilMs.isSome {
+            return Chain.protocolTime < g.validUntilMs.value;
+        }
+        return true;
+    }
+
+    // A delegation is in force while it and every link above it is unrevoked and unexpired and
+    // the root grant is the same grant, still in force.
+    private function live(Delegation d) returns Boolean {
+        UInt64 now = Chain.protocolTime;
+        Delegation link = d;
+        for i from 1 to MaxDepth {
+            if link.revoked or now >= link.expiresAtMs {
+                return false;
+            }
+            if not link.parent.isSome {
+                Optional of Grant root = grants.get(link.rootKey);
+                if not root.isSome {
+                    return false;
+                }
+                Grant g = root.value;
+                return g.id is link.rootGrant and grantLive(g);
+            }
+            Optional of Delegation up = delegations.get(link.parent.value);
+            if not up.isSome {
+                return false;
+            }
+            link = up.value;
+        }
+        return false;
+    }
+
+    private function countCurrent(ActionConfig c, Pending p, Hash resource) returns UInt8 {
+        UInt8 n = 0;
+        for each approver in p.approvers {
+            if hasPermission(approver, c.approverRole, resource) {
+                n = n + 1;
+            }
+        }
+        return n;
+    }
+
+    private function loadRole(Hash id) returns Role {
+        Optional of Role found = roles.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function loadAction(Hash kind) returns ActionConfig {
+        Optional of ActionConfig found = actions.get(kind);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function criticalCount(Hash counter) returns UInt64 {
+        Optional of UInt64 found = criticalHolders.get(counter);
+        if found.isSome {
+            return found.value;
+        }
+        return 0;
+    }
+
+    private function holderKey(Hash roleId, Hash resource, Address holder) returns Hash {
+        HolderKey k;
+        k.role = roleId;
+        k.resource = resource;
+        k.holder = holder;
+        return hashOf(k);
+    }
+
+    private function roleResource(Hash roleId, Hash resource) returns Hash {
+        RoleResource k;
+        k.role = roleId;
+        k.resource = resource;
+        return hashOf(k);
+    }
+
+    private function slotOf(Hash kind, Hash action, Hash resource) returns Hash {
+        ApprovalSlot s;
+        s.kind = kind;
+        s.action = action;
+        s.resource = resource;
+        return hashOf(s);
+    }
+
+    private function newId(Text max 32 tag) returns Hash changes storage {
+        idCounter = idCounter + 1;
+        IdSeed seed;
+        seed.tag = tag;
+        seed.chain = Chain.id;
+        seed.engine = Chain.contract;
+        seed.n = idCounter;
+        return hashOf(seed);
+    }
+
+    private function authorise(Address caller, Text max 48 kind, Hash params, Hash reference)
+        changes storage
+    {
+        require isGovernor(caller) otherwise Unauthorized;
+        Hash action = actionHash(kind, params, reference);
+        require not executed.contains(action) otherwise Replay;
+        Optional of Approval found = approvals.get(action);
+        require found.isSome otherwise ThresholdNotMet;
+        Approval standing = found.value;
+        require standing.count >= threshold otherwise ThresholdNotMet;
+        require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+            otherwise Expired;
+        executed.put(action, true);
+        approvals.remove(action);
+    }
+
+    private function approvalKey(Hash action, Address governor) returns Hash {
+        ApprovalKey key;
+        key.action = action;
+        key.governor = governor;
+        return hashOf(key);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function checkGovernorSet(List of Address max MaxGovernors set, UInt8 m) {
+        require set.length > 0 otherwise InvalidInput;
+        require m >= 1 otherwise InvalidInput;
+        require UInt64(m) <= set.length otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each governor in set {
+            i = i + 1;
+            require governor is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in set {
+                j = j + 1;
+                if j > i {
+                    require governor is not other otherwise AlreadyExists;
+                }
+            }
+        }
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

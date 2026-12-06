@@ -194,6 +194,30 @@ owner = "abs-014"
 meaning = "The change would leave fewer key administrators than the rotation threshold."
 
 [[error]]
+code = 15001
+name = "NotDelegable"
+owner = "abs-015"
+meaning = "The role is not delegable, or the delegation does not allow further delegation."
+
+[[error]]
+code = 15002
+name = "LastCriticalHolder"
+owner = "abs-015"
+meaning = "The last holder of a critical role on a resource cannot be removed without a replacement."
+
+[[error]]
+code = 15003
+name = "NamespaceMismatch"
+owner = "abs-015"
+meaning = "A role's administrator role must be in the same namespace as the role."
+
+[[error]]
+code = 15004
+name = "ScopeExceeded"
+owner = "abs-015"
+meaning = "A delegation would exceed the delegator's resource or validity."
+
+[[error]]
 code = 29001
 name = "QuorumNotMet"
 owner = "abs-029"
