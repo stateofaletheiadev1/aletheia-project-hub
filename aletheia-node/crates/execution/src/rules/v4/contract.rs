@@ -29,13 +29,29 @@ use aletheia_vm::{
 
 use crate::context::{BlockContext, Meter, OutOfEu};
 use crate::model::{ContractMeta, Records};
-use crate::receipt::{Event, event_type};
+use crate::receipt::{Event, MAX_RETURN_DATA, event_type};
 use crate::rules::v1::Touched;
 use crate::rules::v1::balances::{credit, debit};
 use crate::rules::v1::contract::MAX_STORAGE_VALUE;
 use crate::stateless::VerifiedTransaction;
 
 type Step = Result<Result<(), OutOfEu>, AletheiaError>;
+
+/// What a contract deploy or call leaves in its receipt's `return_data` (ADR-081).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CallData {
+    /// The routine's result in its canonical encoding, when the routine returns one.
+    Returned(Vec<u8>),
+    /// `ABORT` ended the transaction: the aborting contract's address (20 bytes) and the
+    /// error's index in its package (`UInt16`), in canonical encoding.
+    Aborted(Vec<u8>),
+}
+
+fn aborted(contract: &Address, error: u16) -> Vec<u8> {
+    let mut out = contract.to_ace_bytes();
+    out.extend(error.to_ace_bytes());
+    out
+}
 
 fn fail(code: ErrorCode, detail: String) -> AletheiaError {
     AletheiaError::new(code, detail)
@@ -65,6 +81,8 @@ struct OverlayHost<'a, 'o> {
     stack: Vec<Address>,
     /// Why the last callee failed, for the receipt when the failure ends this contract.
     call_failure: Option<String>,
+    /// The contract and error of the `ABORT` behind the last callee failure, if one was.
+    call_abort: Option<(Address, u16)>,
 }
 
 impl OverlayHost<'_, '_> {
@@ -95,6 +113,7 @@ impl OverlayHost<'_, '_> {
             attempt_touched: 0,
             stack,
             call_failure: None,
+            call_abort: None,
         }
     }
 }
@@ -332,6 +351,7 @@ impl Host for OverlayHost<'_, '_> {
                 this.target_text(target),
                 refused.trap
             ));
+            this.call_abort = None;
             Err(CallFailure {
                 trap: refused.trap,
                 eu_used: refused.eu_used,
@@ -399,6 +419,7 @@ impl Host for OverlayHost<'_, '_> {
         );
         let produced = core::mem::take(&mut callee.events);
         let nested = callee.call_failure.take();
+        let nested_abort = callee.call_abort.take();
         drop(callee);
         let returned = result.and_then(|outcome| {
             let f = package.functions.get(index);
@@ -439,6 +460,11 @@ impl Host for OverlayHost<'_, '_> {
                     self.target_text(&target),
                     describe(&package, &failure.trap, nested.as_deref())
                 ));
+                self.call_abort = match failure.trap {
+                    Trap::Abort(error) => Some((target, error)),
+                    Trap::Host(ErrorCode::VmCallFailed) => nested_abort,
+                    _ => None,
+                };
                 Err(CallFailure {
                     trap: failure.trap,
                     eu_used: load.saturating_add(failure.eu_used),
@@ -460,6 +486,7 @@ impl Host for OverlayHost<'_, '_> {
         self.overlay.checkpoint();
         self.events.clear();
         self.call_failure = None;
+        self.call_abort = None;
         self.attempt_touched = self.touched.len();
     }
 
@@ -472,6 +499,7 @@ impl Host for OverlayHost<'_, '_> {
         let _ = self.overlay.revert_to_checkpoint();
         self.events.clear();
         self.call_failure = None;
+        self.call_abort = None;
         self.touched.truncate(self.attempt_touched);
     }
 }
@@ -495,6 +523,7 @@ fn invoke(
     meter: &mut Meter,
     events: &mut Vec<Event>,
     touched: &mut Touched,
+    data: &mut Option<CallData>,
 ) -> Step {
     let sender = verified.transaction().body.sender;
     let f = package.functions.get(index).ok_or_else(|| {
@@ -607,16 +636,39 @@ fn invoke(
     );
     let produced = core::mem::take(&mut host.events);
     let call_failure = host.call_failure.take();
+    let call_abort = host.call_abort.take();
     match result {
         Ok(outcome) => {
             if meter.charge(outcome.eu_used).is_err() {
                 return Ok(Err(OutOfEu));
+            }
+            if let (Some(ty), Some(value)) = (f.returns, &outcome.returned) {
+                let bytes = aletheia_vm::value::to_bytes(package, ty, value).map_err(|_| {
+                    fail(ErrorCode::VmInternal, "a result does not encode".to_owned())
+                })?;
+                if bytes.len() > usize::try_from(MAX_RETURN_DATA).unwrap_or(usize::MAX) {
+                    return Err(fail(
+                        ErrorCode::VmReturnTooLarge,
+                        format!(
+                            "the routine returned {} bytes; a receipt holds {MAX_RETURN_DATA}",
+                            bytes.len()
+                        ),
+                    ));
+                }
+                *data = Some(CallData::Returned(bytes));
             }
             events.extend(produced);
             Ok(Ok(()))
         }
         Err(failure) => {
             let _ = meter.charge(failure.eu_used);
+            *data = match failure.trap {
+                Trap::Abort(error) => Some(CallData::Aborted(aborted(&contract, error))),
+                Trap::Host(ErrorCode::VmCallFailed) => {
+                    call_abort.map(|(at, error)| CallData::Aborted(aborted(&at, error)))
+                }
+                _ => None,
+            };
             match failure.trap {
                 Trap::OutOfEu => Ok(Err(OutOfEu)),
                 Trap::Internal(what) => Err(fail(
@@ -642,6 +694,7 @@ pub(crate) fn deploy(
     meter: &mut Meter,
     events: &mut Vec<Event>,
     touched: &mut Touched,
+    result: &mut Option<CallData>,
 ) -> Step {
     let len = u64::try_from(deploy.package.len()).unwrap_or(u64::MAX);
     if meter
@@ -708,6 +761,7 @@ pub(crate) fn deploy(
             meter,
             events,
             touched,
+            result,
         ),
         None if deploy.args.is_empty() && deploy.attach.is_none() => Ok(Ok(())),
         None => Err(fail(
@@ -727,6 +781,7 @@ pub(crate) fn call(
     meter: &mut Meter,
     events: &mut Vec<Event>,
     touched: &mut Touched,
+    data: &mut Option<CallData>,
 ) -> Step {
     let meta = records
         .contract_meta(overlay, &call.contract)?
@@ -791,5 +846,6 @@ pub(crate) fn call(
         meter,
         events,
         touched,
+        data,
     )
 }

@@ -1049,6 +1049,13 @@ class = "reject"
 message = "A called contract failed and the caller did not use try; the receipt names the callee and its error (ADR-079)."
 
 [[code]]
+code = 13119
+name = "VM_RETURN_TOO_LARGE"
+variant = "VmReturnTooLarge"
+class = "reject"
+message = "A routine called from a transaction returned more than the 4 KiB a receipt's return data holds (ADR-081)."
+
+[[code]]
 code = 14001
 name = "REG_NOT_AUTHORIZED"
 variant = "RegNotAuthorized"

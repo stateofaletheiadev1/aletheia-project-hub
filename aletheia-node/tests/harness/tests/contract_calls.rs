@@ -503,3 +503,78 @@ fn the_callee_runs_on_the_callers_eu() {
     );
     assert_eq!(r.status, ReceiptStatus::OutOfEu, "{r:?}");
 }
+
+/// ADR-081: a contract call's receipt carries its result, or the aborting contract and error.
+#[test]
+fn receipts_carry_results_and_the_aborting_contract() {
+    let World {
+        mut net,
+        counter,
+        relay,
+    } = world();
+    let r = submit(
+        &mut net,
+        call(relay, "relay", args(&counter, 5), None),
+        2_000_000,
+    );
+    assert_eq!(r.status, ReceiptStatus::Success, "{r:?}");
+    assert!(r.return_data.is_empty(), "an entry routine returns nothing");
+
+    // A view called by a transaction (or simulated) returns its result.
+    let r = submit(&mut net, call(counter, "get", Vec::new(), None), 2_000_000);
+    assert_eq!(r.return_data, 5u64.to_ace_bytes());
+
+    // The counter's own ABORT: its address and error 0 (TooBig).
+    let r = submit(
+        &mut net,
+        call(counter, "add", 101u64.to_ace_bytes(), None),
+        2_000_000,
+    );
+    assert_eq!(r.error(), Some(ErrorCode::VmContractAborted), "{r:?}");
+    let mut expected = counter.to_ace_bytes();
+    expected.extend(0u16.to_ace_bytes());
+    assert_eq!(r.return_data, expected);
+
+    // Through the relay the failure is VM_CALL_FAILED, but the receipt still names the
+    // counter and its error.
+    let r = submit(
+        &mut net,
+        call(relay, "relay", args(&counter, 101), None),
+        2_000_000,
+    );
+    assert_eq!(r.error(), Some(ErrorCode::VmCallFailed), "{r:?}");
+    assert_eq!(r.return_data, expected);
+
+    // A failure caught by try leaves nothing; nor does a failure that is not an ABORT.
+    let r = submit(
+        &mut net,
+        call(relay, "attempt", args(&counter, 101), None),
+        2_000_000,
+    );
+    assert_eq!(r.status, ReceiptStatus::Success, "{r:?}");
+    assert!(r.return_data.is_empty());
+    let r = submit(
+        &mut net,
+        call(relay, "relay", args(&relay, 1), None),
+        2_000_000,
+    );
+    assert_eq!(r.error(), Some(ErrorCode::VmCallFailed), "{r:?}");
+    assert!(r.return_data.is_empty(), "{r:?}");
+}
+
+/// Before version 4 receipts keep empty return data, as they always had.
+#[test]
+fn receipts_before_version_4_keep_empty_return_data() {
+    let mut net = Devnet::new(3, 100 * ONE_AEY, 10_000 * ONE_ALNT);
+    let counter = deploy(&mut net, COUNTER).unwrap();
+    let r = submit(&mut net, call(counter, "get", Vec::new(), None), 2_000_000);
+    assert_eq!(r.status, ReceiptStatus::Success, "{r:?}");
+    assert!(r.return_data.is_empty());
+    let r = submit(
+        &mut net,
+        call(counter, "add", 101u64.to_ace_bytes(), None),
+        2_000_000,
+    );
+    assert_eq!(r.error(), Some(ErrorCode::VmContractAborted), "{r:?}");
+    assert!(r.return_data.is_empty());
+}

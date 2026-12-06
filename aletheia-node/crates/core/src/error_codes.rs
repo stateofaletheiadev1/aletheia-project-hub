@@ -195,6 +195,7 @@ error_codes! {
     VmCallDepthExceeded = 13116, "VM_CALL_DEPTH_EXCEEDED", Reject;
     VmReentrancyRefused = 13117, "VM_REENTRANCY_REFUSED", Reject;
     VmCallFailed = 13118, "VM_CALL_FAILED", Reject;
+    VmReturnTooLarge = 13119, "VM_RETURN_TOO_LARGE", Reject;
     RegNotAuthorized = 14001, "REG_NOT_AUTHORIZED", Reject;
     RegIssuerUnknown = 14002, "REG_ISSUER_UNKNOWN", Reject;
     RegOutOfScope = 14003, "REG_OUT_OF_SCOPE", Reject;

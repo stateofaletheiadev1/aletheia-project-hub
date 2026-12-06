@@ -351,7 +351,15 @@ pub fn apply_transaction_with(
     verified: &VerifiedTransaction,
     ctx: &BlockContext,
     index: u32,
-    run: PayloadRunner,
+    run: impl FnOnce(
+        &Records,
+        &mut StateOverlay<'_>,
+        &VerifiedTransaction,
+        &BlockContext,
+        &mut Meter,
+        &mut Vec<Event>,
+        &mut Touched,
+    ) -> Result<PayloadOutcome, AletheiaError>,
 ) -> Result<(Receipt, Touched), AletheiaError> {
     let (account, price, commitment) = validate_stateful(records, overlay, verified, ctx)?;
     let tx = verified.transaction();
