@@ -190,6 +190,11 @@ error_codes! {
     VmContractAborted = 13111, "VM_CONTRACT_ABORTED", Reject;
     VmInternal = 13112, "VM_INTERNAL", FailStop;
     VmStorageValueTooLarge = 13113, "VM_STORAGE_VALUE_TOO_LARGE", Reject;
+    VmCallTargetUnknown = 13114, "VM_CALL_TARGET_UNKNOWN", Reject;
+    VmCallSignatureMismatch = 13115, "VM_CALL_SIGNATURE_MISMATCH", Reject;
+    VmCallDepthExceeded = 13116, "VM_CALL_DEPTH_EXCEEDED", Reject;
+    VmReentrancyRefused = 13117, "VM_REENTRANCY_REFUSED", Reject;
+    VmCallFailed = 13118, "VM_CALL_FAILED", Reject;
     RegNotAuthorized = 14001, "REG_NOT_AUTHORIZED", Reject;
     RegIssuerUnknown = 14002, "REG_ISSUER_UNKNOWN", Reject;
     RegOutOfScope = 14003, "REG_OUT_OF_SCOPE", Reject;

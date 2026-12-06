@@ -21,6 +21,7 @@ pub mod test_v2;
 pub mod v1;
 pub mod v2;
 pub mod v3;
+pub mod v4;
 
 /// Size, window and fee-asset limits a rule set enforces during stateless validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,16 +50,18 @@ pub enum Rules {
     V2,
     /// Validator key rotation (ADR-074).
     V3,
-    /// Test-only version 4 (feature `test-protocol-v2`): version 3 plus `TestRemark`.
+    /// Contract-to-contract calls (ADR-079).
+    V4,
+    /// Test-only version 5 (feature `test-protocol-v2`): version 4 plus `TestRemark`.
     #[cfg(feature = "test-protocol-v2")]
     TestV2,
 }
 
 /// Highest protocol version this binary can execute.
 #[cfg(not(feature = "test-protocol-v2"))]
-pub const MAX_SUPPORTED_VERSION: u16 = 3;
-#[cfg(feature = "test-protocol-v2")]
 pub const MAX_SUPPORTED_VERSION: u16 = 4;
+#[cfg(feature = "test-protocol-v2")]
+pub const MAX_SUPPORTED_VERSION: u16 = 5;
 
 impl Rules {
     pub fn for_version(version: ProtocolVersion) -> Result<Rules, AletheiaError> {
@@ -66,8 +69,9 @@ impl Rules {
             1 => Ok(Rules::V1),
             2 => Ok(Rules::V2),
             3 => Ok(Rules::V3),
+            4 => Ok(Rules::V4),
             #[cfg(feature = "test-protocol-v2")]
-            4 => Ok(Rules::TestV2),
+            5 => Ok(Rules::TestV2),
             other => Err(AletheiaError::new(
                 ErrorCode::ProtocolVersionUnsupported,
                 format!(
@@ -82,8 +86,9 @@ impl Rules {
             Rules::V1 => ProtocolVersion::new(1),
             Rules::V2 => ProtocolVersion::new(2),
             Rules::V3 => ProtocolVersion::new(3),
+            Rules::V4 => ProtocolVersion::new(4),
             #[cfg(feature = "test-protocol-v2")]
-            Rules::TestV2 => ProtocolVersion::new(4),
+            Rules::TestV2 => ProtocolVersion::new(5),
         }
     }
 
@@ -92,6 +97,7 @@ impl Rules {
             Rules::V1 => v1::TX_TYPES.contains(&tx_type),
             Rules::V2 => v2::tx_type_active(tx_type),
             Rules::V3 => v3::tx_type_active(tx_type),
+            Rules::V4 => v4::tx_type_active(tx_type),
             #[cfg(feature = "test-protocol-v2")]
             Rules::TestV2 => test_v2::tx_type_active(tx_type),
         }
@@ -99,7 +105,7 @@ impl Rules {
 
     pub fn tx_limits(self) -> TxLimits {
         match self {
-            Rules::V1 | Rules::V2 | Rules::V3 => v1::TX_LIMITS,
+            Rules::V1 | Rules::V2 | Rules::V3 | Rules::V4 => v1::TX_LIMITS,
             #[cfg(feature = "test-protocol-v2")]
             Rules::TestV2 => v1::TX_LIMITS,
         }
@@ -107,7 +113,7 @@ impl Rules {
 
     pub fn block_limits(self) -> BlockLimits {
         match self {
-            Rules::V1 | Rules::V2 | Rules::V3 => v1::BLOCK_LIMITS,
+            Rules::V1 | Rules::V2 | Rules::V3 | Rules::V4 => v1::BLOCK_LIMITS,
             #[cfg(feature = "test-protocol-v2")]
             Rules::TestV2 => v1::BLOCK_LIMITS,
         }
@@ -123,8 +129,9 @@ impl Rules {
             Rules::V1 => v1::touched_balances(tx),
             Rules::V2 => v2::touched_balances(tx),
             Rules::V3 => v3::touched_balances(tx),
+            Rules::V4 => v4::touched_balances(tx),
             #[cfg(feature = "test-protocol-v2")]
-            Rules::TestV2 => v3::touched_balances(tx),
+            Rules::TestV2 => v4::touched_balances(tx),
         }
     }
 
@@ -135,7 +142,7 @@ impl Rules {
     pub fn has_validator_epochs(self) -> bool {
         match self {
             Rules::V1 => false,
-            Rules::V2 | Rules::V3 => true,
+            Rules::V2 | Rules::V3 | Rules::V4 => true,
             #[cfg(feature = "test-protocol-v2")]
             Rules::TestV2 => true,
         }
@@ -151,8 +158,9 @@ impl Rules {
             Rules::V1 => v1::end_block(records, overlay, ctx),
             Rules::V2 => v2::end_block(records, overlay, ctx),
             Rules::V3 => v3::end_block(records, overlay, ctx),
+            Rules::V4 => v4::end_block(records, overlay, ctx),
             #[cfg(feature = "test-protocol-v2")]
-            Rules::TestV2 => v3::end_block(records, overlay, ctx),
+            Rules::TestV2 => v4::end_block(records, overlay, ctx),
         }
     }
 
@@ -168,6 +176,7 @@ impl Rules {
             Rules::V1 => v1::apply_transaction(records, overlay, tx, ctx, index),
             Rules::V2 => v2::apply_transaction(records, overlay, tx, ctx, index),
             Rules::V3 => v3::apply_transaction(records, overlay, tx, ctx, index),
+            Rules::V4 => v4::apply_transaction(records, overlay, tx, ctx, index),
             #[cfg(feature = "test-protocol-v2")]
             Rules::TestV2 => test_v2::apply_transaction(records, overlay, tx, ctx, index),
         }
@@ -183,9 +192,10 @@ mod tests {
         assert_eq!(Rules::for_version(ProtocolVersion::new(1)), Ok(Rules::V1));
         assert_eq!(Rules::for_version(ProtocolVersion::new(2)), Ok(Rules::V2));
         assert_eq!(Rules::for_version(ProtocolVersion::new(3)), Ok(Rules::V3));
-        let error = Rules::for_version(ProtocolVersion::new(5)).unwrap_err();
+        assert_eq!(Rules::for_version(ProtocolVersion::new(4)), Ok(Rules::V4));
+        let error = Rules::for_version(ProtocolVersion::new(6)).unwrap_err();
         assert_eq!(error.code(), ErrorCode::ProtocolVersionUnsupported);
-        assert!(error.detail().contains("protocol version 5"));
+        assert!(error.detail().contains("protocol version 6"));
     }
 
     #[test]
@@ -203,5 +213,9 @@ mod tests {
         assert!(Rules::V3.tx_type_active(TxType::new(67)));
         assert!(Rules::V3.tx_type_active(TxType::new(68)));
         assert!(Rules::V3.tx_type_active(TxType::new(64)));
+        assert_eq!(Rules::for_version(Rules::V4.version()), Ok(Rules::V4));
+        assert!(Rules::V4.has_validator_epochs());
+        assert!(Rules::V4.tx_type_active(TxType::new(69)));
+        assert!(Rules::V4.tx_type_active(TxType::CONTRACT_CALL));
     }
 }

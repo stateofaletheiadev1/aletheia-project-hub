@@ -6,6 +6,7 @@
 //!             | constants list<Constant> (≤ 4096) | types list<TypeDef> (≤ 4096)
 //!             | functions list<FunctionDef> (≤ 256) | storage list<StorageSlot> (≤ 256)
 //!             | errors list<ErrorDef> (≤ 256) | events list<EventDef> (≤ 256)
+//!             | [format 2: calls list<CallSig> (≤ 256)]
 //!             | code bytes (≤ 256 KiB, whole instructions)
 //! code_hash   = BLAKE3 in key-derivation mode, context "ALETHEIA/ARNO-CODE/v1", over body
 //! ```
@@ -14,11 +15,20 @@
 //! every chain. Names (contract, functions, fields, errors, events) are indices of text
 //! constants. Every number is little-endian ACE; there are no timestamps or paths, so the
 //! bytes depend only on the source and the compiler version.
+//!
+//! Format 2 (ADR-079, protocol version 4) adds the `calls` table that `XCALL` and `XTRY` name.
+//! A format-1 package has no such table and its body, so its code hash, is exactly what it was.
 
 use aletheia_core::{AceDecode, AceEncode, AceReader, AceWriter, AletheiaError, ErrorCode, Hash32};
 
 pub const MAGIC: [u8; 4] = *b"ARNO";
+/// The original format (ADR-046). Protocol versions 1 to 3 accept only this one.
 pub const FORMAT_VERSION: u16 = 1;
+/// Format 1 plus contract-to-contract calls (ADR-079), accepted from protocol version 4.
+pub const FORMAT_VERSION_2: u16 = 2;
+/// The newest format this VM reads.
+pub const LATEST_FORMAT: u16 = FORMAT_VERSION_2;
+pub const MAX_CALLS: u32 = 256;
 pub const MAX_CONSTANTS: u32 = 4096;
 pub const MAX_TYPES: u32 = 4096;
 pub const MAX_FUNCTIONS: u32 = 256;
@@ -407,8 +417,60 @@ impl AceDecode for EventDef {
     }
 }
 
+/// A routine of another contract that this package calls (format 2, ADR-079): its name and
+/// the types of the arguments the caller passes (after any leading `Signer`, which the node
+/// fills with the caller's address) and of the result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallSig {
+    pub name: u16,
+    /// Whether the routine's first parameter is a `Signer` (not passed by the caller).
+    pub signer: bool,
+    pub params: Vec<u16>,
+    pub returns: Option<u16>,
+}
+
+impl AceEncode for CallSig {
+    fn encode(&self, out: &mut AceWriter) {
+        out.u16(self.name);
+        out.bool(self.signer);
+        out.u32(u32::try_from(self.params.len()).unwrap_or(u32::MAX));
+        for ty in &self.params {
+            out.u16(*ty);
+        }
+        match self.returns {
+            Some(ty) => {
+                out.u8(1);
+                out.u16(ty);
+            }
+            None => out.u8(0),
+        }
+    }
+}
+
+impl AceDecode for CallSig {
+    fn decode(input: &mut AceReader<'_>) -> Result<CallSig, AletheiaError> {
+        let name = input.u16()?;
+        let signer = input.bool()?;
+        let n = count(input, MAX_PARAMS, "call parameters")?;
+        let params = (0..n).map(|_| input.u16()).collect::<Result<_, _>>()?;
+        let returns = match input.u8()? {
+            0 => None,
+            1 => Some(input.u16()?),
+            other => return Err(malformed(format!("result marker {other} is not 0 or 1"))),
+        };
+        Ok(CallSig {
+            name,
+            signer,
+            params,
+            returns,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Package {
+    /// The package format: [`FORMAT_VERSION`] or [`FORMAT_VERSION_2`].
+    pub format: u16,
     /// `(major << 8) | minor` of the Arno language version.
     pub arno_version: u16,
     pub compiler: String,
@@ -420,6 +482,8 @@ pub struct Package {
     pub storage: Vec<StorageSlot>,
     pub errors: Vec<ErrorDef>,
     pub events: Vec<EventDef>,
+    /// Format 2 only; always empty in format 1.
+    pub calls: Vec<CallSig>,
     pub code: Vec<u8>,
 }
 
@@ -435,6 +499,9 @@ impl Package {
         out.list(&self.storage);
         out.list(&self.errors);
         out.list(&self.events);
+        if self.format >= FORMAT_VERSION_2 {
+            out.list(&self.calls);
+        }
         out.bytes(&self.code);
         out.into_bytes()
     }
@@ -450,7 +517,7 @@ impl Package {
         let body = self.body();
         let mut out = AceWriter::new();
         out.fixed(&MAGIC);
-        out.u16(FORMAT_VERSION);
+        out.u16(self.format);
         out.u16(self.arno_version);
         self.code_hash().encode(&mut out);
         out.fixed(&body);
@@ -467,9 +534,9 @@ impl Package {
             ));
         }
         let format = input.u16()?;
-        if format != FORMAT_VERSION {
+        if format != FORMAT_VERSION && format != FORMAT_VERSION_2 {
             return Err(malformed(format!(
-                "package format {format} is not supported (this VM reads format {FORMAT_VERSION})"
+                "package format {format} is not supported (this VM reads formats {FORMAT_VERSION} and {FORMAT_VERSION_2})"
             )));
         }
         let arno_version = input.u16()?;
@@ -479,6 +546,7 @@ impl Package {
             .map_err(|_| malformed("the compiler id is not UTF-8".to_owned()))?
             .to_owned();
         let package = Package {
+            format,
             arno_version,
             compiler,
             source_hash: Hash32::decode(&mut input)?,
@@ -489,6 +557,11 @@ impl Package {
             storage: input.list(MAX_STORAGE)?,
             errors: input.list(MAX_ERRORS)?,
             events: input.list(MAX_EVENTS)?,
+            calls: if format >= FORMAT_VERSION_2 {
+                input.list(MAX_CALLS)?
+            } else {
+                Vec::new()
+            },
             code: input.bytes(MAX_CODE_BYTES)?.to_vec(),
         };
         input.finish()?;

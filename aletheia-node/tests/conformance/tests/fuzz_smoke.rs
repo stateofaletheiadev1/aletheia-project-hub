@@ -47,6 +47,7 @@ proptest! {
         fuzz::stateless_validation(&data);
         fuzz::p2p_frames(&data);
         fuzz::arnobc_verify(&data);
+        fuzz::worker_frames(&data);
         fuzz::consensus_message(&data);
         fuzz::finality_proof(&data);
         fuzz::p2p_hello(&data);

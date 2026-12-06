@@ -257,6 +257,8 @@ fn invoke(
             epoch: ctx.epoch.get(),
             protocol_time_ms: ctx.protocol_time_ms,
             tx_id: verified.tx_id().hash().into_bytes(),
+            chain_id: verified.transaction().body.chain_id.get(),
+            contract: contract.to_bytes(),
         },
         event_names: package
             .events
@@ -280,6 +282,7 @@ fn invoke(
         values,
         &mut host,
         meter.remaining(),
+        0,
     );
     let produced = core::mem::take(&mut host.events);
     match result {

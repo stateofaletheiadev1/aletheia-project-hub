@@ -11,7 +11,10 @@ use aletheia_vm::{Failure, Host, Outcome, Package, Value};
 
 pub trait ContractRunner: Send + Sync {
     /// Runs `function` of a verified package. `package_bytes` are the package's encoding,
-    /// for runners that hand it to another process.
+    /// for runners that hand it to another process. `tx_memory` is the memory the
+    /// transaction has already used: zero for a top-level call, the caller's total for a
+    /// contract called by another (ADR-079).
+    #[allow(clippy::too_many_arguments, reason = "one call's full context")]
     fn run(
         &self,
         package: &Package,
@@ -20,6 +23,7 @@ pub trait ContractRunner: Send + Sync {
         args: Vec<Value>,
         host: &mut dyn Host,
         eu_limit: u64,
+        tx_memory: u64,
     ) -> Result<Outcome, Failure>;
 }
 
@@ -36,9 +40,10 @@ impl ContractRunner for InProcess {
         args: Vec<Value>,
         host: &mut dyn Host,
         eu_limit: u64,
+        tx_memory: u64,
     ) -> Result<Outcome, Failure> {
         host.begin_attempt();
-        let result = aletheia_vm::run(package, function, args, host, eu_limit);
+        let result = aletheia_vm::run_with(package, function, args, host, eu_limit, tx_memory);
         host.commit_attempt();
         result
     }

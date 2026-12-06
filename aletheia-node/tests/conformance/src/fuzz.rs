@@ -179,10 +179,16 @@ pub fn arno_compile(data: &[u8]) {
     };
     let file = aletheia_arno::SourceFile::new("fuzz.arno", text);
     if let Ok(bytes) = aletheia_arno::compile(&file) {
+        let package = aletheia_vm::verify_bytes_with(&bytes, aletheia_vm::package::LATEST_FORMAT);
         assert!(
-            aletheia_vm::verify_bytes(&bytes).is_ok(),
+            package.is_ok(),
             "the compiler produced a package the verifier refuses"
         );
+        // Format 1 whenever nothing needs format 2 (ADR-079), so 0.1 contracts deploy on
+        // every protocol version.
+        if package.is_ok_and(|p| p.format == aletheia_vm::package::FORMAT_VERSION) {
+            assert!(aletheia_vm::verify_bytes(&bytes).is_ok());
+        }
         assert_eq!(
             aletheia_arno::compile(&file).ok(),
             Some(bytes),
@@ -191,15 +197,46 @@ pub fn arno_compile(data: &[u8]) {
     }
 }
 
-/// The package decoder and verifier: anything accepted is canonical.
+/// The package decoder and verifier at both levels: anything accepted is canonical, and
+/// whatever protocol versions 1 to 3 accept, version 4 accepts too.
 pub fn arnobc_verify(data: &[u8]) {
-    if let Ok(package) = aletheia_vm::verify_bytes(data) {
+    let latest = aletheia_vm::verify_bytes_with(data, aletheia_vm::package::LATEST_FORMAT);
+    if let Ok(package) = &latest {
         assert_eq!(
             package.to_bytes(),
             data,
             "accepted package bytes are not canonical"
         );
     }
+    if let Ok(package) = aletheia_vm::verify_bytes(data) {
+        assert_eq!(package.format, aletheia_vm::package::FORMAT_VERSION);
+        assert!(
+            latest.is_ok(),
+            "format 1 accepted but not at the latest level"
+        );
+    }
+}
+
+/// The executor protocol, decoded by the node from a sandboxed worker it does not trust
+/// (Section 28.1): never a panic, and anything accepted re-encodes to the same bytes.
+pub fn worker_frames(data: &[u8]) {
+    use aletheia_core::{AceDecode, AceEncode, AceReader};
+    use aletheia_vm::wire::{Execute, HostReply, WorkerMessage};
+    fn canonical<T: AceDecode + AceEncode>(data: &[u8]) {
+        let mut input = AceReader::new(data);
+        if let Ok(message) = T::decode(&mut input)
+            && input.finish().is_ok()
+        {
+            assert_eq!(
+                message.to_ace_bytes(),
+                data,
+                "accepted frame is not canonical"
+            );
+        }
+    }
+    canonical::<WorkerMessage>(data);
+    canonical::<HostReply>(data);
+    canonical::<Execute>(data);
 }
 
 /// The interpreter: compiled contracts' parameterless routines either return or stop with a
@@ -250,6 +287,8 @@ impl aletheia_vm::Host for NullHost {
             epoch: 0,
             protocol_time_ms: 0,
             tx_id: [0; 32],
+            chain_id: 7770,
+            contract: [0x22; 20],
         }
     }
     fn storage_contains(&mut self, slot: u16, key: &[u8]) -> Result<bool, aletheia_vm::Trap> {
@@ -282,5 +321,19 @@ impl aletheia_vm::Host for NullHost {
     }
     fn verify_ed25519(&self, _: &[u8; 32], _: &[u8; 32], _: &[u8; 64]) -> bool {
         false
+    }
+    /// No other contract exists here: every call finds nothing to run.
+    fn call_contract(
+        &mut self,
+        request: aletheia_vm::CallRequest,
+    ) -> Result<aletheia_vm::CallReturn, aletheia_vm::CallFailure> {
+        Err(aletheia_vm::CallFailure {
+            trap: aletheia_vm::Trap::Host(aletheia_core::ErrorCode::VmCallTargetUnknown),
+            eu_used: 0,
+            tx_memory: request.tx_memory,
+        })
+    }
+    fn code_hash_of(&mut self, _: &[u8; 20]) -> Result<Option<[u8; 32]>, aletheia_vm::Trap> {
+        Ok(None)
     }
 }

@@ -3,8 +3,12 @@
 //!
 //! ```text
 //! frame = u32 length (LE, ≤ MAX_FRAME) | ACE message
-//! node → worker   Execute { package, function, args, eu_limit, chain }   then HostReply…
+//! node → worker   Execute { package, function, args, eu_limit, chain, tx_memory }
+//!                 then HostReply…
 //! worker → node   HostCall…   then Done { result }
+//!
+//! A `Call` (ADR-079) is a host request like any other: the node runs the callee, in another
+//! worker, while this one waits for the `Called` reply.
 //! ```
 //!
 //! Every host interaction is a round trip: the worker computes, the node owns state. The node
@@ -15,7 +19,7 @@ use std::io::{Read, Write};
 
 use aletheia_core::{AceDecode, AceEncode, AceReader, AceWriter, AletheiaError, ErrorCode};
 
-use crate::interp::ChainInfo;
+use crate::interp::{CallFailure, CallRequest, CallReturn, ChainInfo};
 use crate::trap::Trap;
 use crate::value::ADDRESS_BYTES;
 use crate::value::Value;
@@ -256,6 +260,8 @@ pub struct Execute {
     pub args: Vec<Value>,
     pub eu_limit: u64,
     pub chain: ChainInfo,
+    /// Memory the transaction used before this call (non-zero for callees, ADR-079).
+    pub tx_memory: u64,
 }
 
 impl AceEncode for Execute {
@@ -272,6 +278,9 @@ impl AceEncode for Execute {
         out.u64(self.chain.epoch);
         out.u64(self.chain.protocol_time_ms);
         out.fixed(&self.chain.tx_id);
+        out.u32(self.chain.chain_id);
+        out.fixed(&self.chain.contract);
+        out.u64(self.tx_memory);
     }
 }
 
@@ -297,7 +306,10 @@ impl AceDecode for Execute {
                 epoch: input.u64()?,
                 protocol_time_ms: input.u64()?,
                 tx_id: input.array()?,
+                chain_id: input.u32()?,
+                contract: input.array()?,
             },
+            tx_memory: input.u64()?,
         })
     }
 }
@@ -327,7 +339,58 @@ pub enum WorkerMessage {
         event: u16,
         data: Vec<u8>,
     },
-    Done(Result<(Option<Value>, u64), (Trap, u64)>),
+    /// Run another contract (ADR-079).
+    Call(CallRequest),
+    /// The code hash at an address (ADR-079).
+    CodeHash {
+        address: [u8; ADDRESS_BYTES],
+    },
+    /// The end of the call: the result or trap, EU used and the transaction's memory total.
+    Done(Finished),
+}
+
+/// A finished call as the worker reports it: `(result, EU used, transaction memory)` on
+/// success, `(trap, EU used, transaction memory)` on failure.
+pub type Finished = Result<(Option<Value>, u64, u64), (Trap, u64, u64)>;
+
+fn encode_call(request: &CallRequest, out: &mut AceWriter) {
+    out.fixed(&request.target);
+    out.bytes(request.routine.as_bytes());
+    out.fixed(&request.signature);
+    out.bytes(&request.args);
+    match request.coins {
+        None => out.u8(0),
+        Some((asset, amount)) => {
+            out.u8(1);
+            out.u32(asset);
+            out.u128(amount);
+        }
+    }
+    out.u64(request.eu_limit);
+    out.u64(request.tx_memory);
+}
+
+fn decode_call(input: &mut AceReader<'_>) -> Result<CallRequest, AletheiaError> {
+    let target = input.array()?;
+    let routine = core::str::from_utf8(input.bytes(MAX_BYTES)?)
+        .map_err(|_| bad("routine name"))?
+        .to_owned();
+    let signature = input.array()?;
+    let args = input.bytes(MAX_BYTES)?.to_vec();
+    let coins = match input.u8()? {
+        0 => None,
+        1 => Some((input.u32()?, input.u128()?)),
+        _ => return Err(bad("coins marker")),
+    };
+    Ok(CallRequest {
+        target,
+        routine,
+        signature,
+        args,
+        coins,
+        eu_limit: input.u64()?,
+        tx_memory: input.u64()?,
+    })
 }
 
 impl AceEncode for WorkerMessage {
@@ -368,17 +431,27 @@ impl AceEncode for WorkerMessage {
             WorkerMessage::Done(result) => {
                 out.u8(7);
                 match result {
-                    Ok((value, eu)) => {
+                    Ok((value, eu, memory)) => {
                         out.u8(0);
                         encode_option_value(value.as_ref(), out);
                         out.u64(*eu);
+                        out.u64(*memory);
                     }
-                    Err((trap, eu)) => {
+                    Err((trap, eu, memory)) => {
                         out.u8(1);
                         encode_trap(trap, out);
                         out.u64(*eu);
+                        out.u64(*memory);
                     }
                 }
+            }
+            WorkerMessage::Call(request) => {
+                out.u8(8);
+                encode_call(request, out);
+            }
+            WorkerMessage::CodeHash { address } => {
+                out.u8(9);
+                out.fixed(address);
             }
         }
     }
@@ -415,9 +488,17 @@ impl AceDecode for WorkerMessage {
                 data: input.bytes(MAX_BYTES)?.to_vec(),
             },
             7 => match input.u8()? {
-                0 => WorkerMessage::Done(Ok((decode_option_value(input)?, input.u64()?))),
-                1 => WorkerMessage::Done(Err((decode_trap(input)?, input.u64()?))),
+                0 => WorkerMessage::Done(Ok((
+                    decode_option_value(input)?,
+                    input.u64()?,
+                    input.u64()?,
+                ))),
+                1 => WorkerMessage::Done(Err((decode_trap(input)?, input.u64()?, input.u64()?))),
                 _ => return Err(bad("result marker")),
+            },
+            8 => WorkerMessage::Call(decode_call(input)?),
+            9 => WorkerMessage::CodeHash {
+                address: input.array()?,
             },
             _ => return Err(bad("unknown worker message")),
         })
@@ -431,6 +512,10 @@ pub enum HostReply {
     Bytes(Option<Vec<u8>>),
     Unit,
     Refused(Trap),
+    /// The callee's outcome (ADR-079).
+    Called(Result<CallReturn, CallFailure>),
+    /// A code hash, or none.
+    Hash(Option<[u8; 32]>),
 }
 
 impl AceEncode for HostReply {
@@ -455,6 +540,36 @@ impl AceEncode for HostReply {
                 out.u8(4);
                 encode_trap(trap, out);
             }
+            HostReply::Called(Ok(done)) => {
+                out.u8(5);
+                out.u8(0);
+                match &done.returned {
+                    None => out.u8(0),
+                    Some(bytes) => {
+                        out.u8(1);
+                        out.bytes(bytes);
+                    }
+                }
+                out.u64(done.eu_used);
+                out.u64(done.tx_memory);
+            }
+            HostReply::Called(Err(failed)) => {
+                out.u8(5);
+                out.u8(1);
+                encode_trap(&failed.trap, out);
+                out.u64(failed.eu_used);
+                out.u64(failed.tx_memory);
+            }
+            HostReply::Hash(hash) => {
+                out.u8(6);
+                match hash {
+                    None => out.u8(0),
+                    Some(h) => {
+                        out.u8(1);
+                        out.fixed(h);
+                    }
+                }
+            }
         }
     }
 }
@@ -470,6 +585,31 @@ impl AceDecode for HostReply {
             }),
             3 => HostReply::Unit,
             4 => HostReply::Refused(decode_trap(input)?),
+            5 => HostReply::Called(match input.u8()? {
+                0 => {
+                    let returned = match input.u8()? {
+                        0 => None,
+                        1 => Some(input.bytes(MAX_BYTES)?.to_vec()),
+                        _ => return Err(bad("result marker")),
+                    };
+                    Ok(CallReturn {
+                        returned,
+                        eu_used: input.u64()?,
+                        tx_memory: input.u64()?,
+                    })
+                }
+                1 => Err(CallFailure {
+                    trap: decode_trap(input)?,
+                    eu_used: input.u64()?,
+                    tx_memory: input.u64()?,
+                }),
+                _ => return Err(bad("call outcome marker")),
+            }),
+            6 => HostReply::Hash(match input.u8()? {
+                0 => None,
+                1 => Some(input.array()?),
+                _ => return Err(bad("hash marker")),
+            }),
             _ => return Err(bad("unknown host reply")),
         })
     }

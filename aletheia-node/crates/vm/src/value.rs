@@ -317,6 +317,7 @@ mod tests {
     #[test]
     fn zero_sizes_match_the_size_of_the_zero_values_they_describe() {
         let package = Package {
+            format: crate::package::FORMAT_VERSION,
             arno_version: 1,
             compiler: String::new(),
             source_hash: Hash32::ZERO,
@@ -345,6 +346,7 @@ mod tests {
             storage: Vec::new(),
             errors: Vec::new(),
             events: Vec::new(),
+            calls: Vec::new(),
             code: Vec::new(),
         };
         let sizes = zero_sizes(&package);

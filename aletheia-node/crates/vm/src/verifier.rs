@@ -13,7 +13,9 @@
 //! - lost or duplicated coins: on every path each coins register is filled before use and
 //!   emptied exactly once, two paths meeting must agree, and nothing is left at a return;
 //! - effects beyond the declared mask, including those of called functions;
-//! - recursion and call chains deeper than [`MAX_CALL_DEPTH`].
+//! - recursion and call chains deeper than [`MAX_CALL_DEPTH`];
+//! - a package format newer than the protocol accepts, and format-2 opcodes or host functions
+//!   in a format-1 package; call signatures that cannot cross between contracts (ADR-079).
 //!
 //! Registers start at their type's zero value (coins registers start empty), so a read before
 //! a write is defined and deterministic.
@@ -26,7 +28,8 @@ use crate::opcode::{HostFn, Instr, Op};
 use crate::package::{
     Constant, EFFECT_CALLS_CONTRACTS, EFFECT_CHANGES_STORAGE, EFFECT_EMITS_EVENTS,
     EFFECT_RECEIVES_COINS, EFFECT_SENDS_COINS, FLAG_CONSTRUCTOR, FLAG_ENTRY, FLAG_REENTRANT,
-    FLAG_VIEW, FunctionDef, MAX_PARAMS, MAX_TEXT_CONSTANT, Package, TypeDef,
+    FLAG_VIEW, FORMAT_VERSION, FunctionDef, LATEST_FORMAT, MAX_PARAMS, MAX_TEXT_CONSTANT, Package,
+    TypeDef,
 };
 use crate::value::ADDRESS_BYTES;
 
@@ -41,6 +44,8 @@ fn reject(detail: String) -> AletheiaError {
 
 struct Verifier<'a> {
     package: &'a Package,
+    /// The newest package format the deploying protocol version accepts.
+    max_format: u16,
 }
 
 /// The coins registers that hold coins at one point.
@@ -214,6 +219,24 @@ impl Verifier<'_> {
                 }
             }
         }
+        for (index, sig) in p.calls.iter().enumerate() {
+            self.text(sig.name, "call")?;
+            let bad = |detail: &str| Err(reject(format!("call signature {index}: {detail}")));
+            if u32::try_from(sig.params.len()).map_or(true, |n| n > MAX_PARAMS) {
+                return bad("too many parameters");
+            }
+            let coins = sig
+                .params
+                .iter()
+                .filter(|ty| self.ty(**ty).is_some_and(TypeDef::is_coins))
+                .count();
+            if coins > 1 {
+                return bad("more than one Coins parameter");
+            }
+            if crate::signature::of_call(p, sig).is_err() {
+                return bad("a parameter or result type cannot cross between contracts");
+            }
+        }
         // Function code must tile `code` exactly, in order.
         let mut cursor = 0u32;
         let mut constructors = 0usize;
@@ -315,17 +338,35 @@ impl Verifier<'_> {
                 let word: [u8; 4] = word
                     .try_into()
                     .map_err(|_| reject("partial instruction".to_owned()))?;
-                Instr::decode(word).ok_or_else(|| {
+                let instr = Instr::decode(word).ok_or_else(|| {
                     reject(format!(
                         "instruction {pc}: unknown opcode {:#04x}",
                         word.get(3).copied().unwrap_or(0)
                     ))
-                })
+                })?;
+                if instr.op.min_format() > self.package.format {
+                    return Err(reject(format!(
+                        "instruction {pc}: {} needs package format {}",
+                        instr.op.mnemonic(),
+                        instr.op.min_format()
+                    )));
+                }
+                Ok(instr)
             })
             .collect()
     }
 
     fn verify(&self) -> Result<(), AletheiaError> {
+        let format = self.package.format;
+        if format < FORMAT_VERSION || format > self.max_format {
+            return Err(reject(format!(
+                "package format {format} is not accepted here (formats {FORMAT_VERSION} to {})",
+                self.max_format
+            )));
+        }
+        if format == FORMAT_VERSION && !self.package.calls.is_empty() {
+            return Err(reject("a format-1 package has no call table".to_owned()));
+        }
         self.tables()?;
         let mut calls: Vec<BTreeSet<u8>> = Vec::new();
         let mut code = Vec::new();
@@ -508,7 +549,8 @@ impl FunctionCheck<'_> {
             | Op::VEmpty
             | Op::Transfer
             | Op::Emit => None,
-            Op::Call => returns.then_some(instr.c),
+            Op::Call | Op::XCall => returns.then_some(instr.c),
+            Op::XTry => Some(instr.c),
             _ => Some(instr.a),
         }
     }
@@ -695,6 +737,49 @@ impl FunctionCheck<'_> {
                     )?;
                 }
                 return Ok(Some(b));
+            }
+            Op::XCall | Op::XTry => {
+                let trying = instr.op == Op::XTry;
+                let sig = self
+                    .v
+                    .package
+                    .calls
+                    .get(usize::from(b))
+                    .ok_or_else(|| reject(format!("call signature {b} does not exist")))?;
+                self.need(
+                    matches!(self.reg(a)?.1, TypeDef::Address),
+                    "the call target is an address",
+                )?;
+                let mut coins = false;
+                for (k, want) in (1u8..).zip(&sig.params) {
+                    let (ty, def) = self.reg(self.reg_plus(a, k)?)?;
+                    self.need(
+                        self.v.same(ty, *want),
+                        "an argument's type does not match the call signature",
+                    )?;
+                    coins |= def.is_coins();
+                }
+                self.need(!(trying && coins), "XTRY cannot pass coins")?;
+                let (result, result_def) = self.reg(c)?;
+                match (sig.returns, trying) {
+                    (Some(ret), false) => self.need(
+                        self.v.same(result, ret),
+                        "the result register's type does not match the call signature",
+                    )?,
+                    (Some(ret), true) => self.need(
+                        matches!(result_def, TypeDef::Optional { elem } if self.v.same(*elem, ret)),
+                        "XTRY's result register is an optional of the routine's result",
+                    )?,
+                    (None, true) => self.need(
+                        matches!(result_def, TypeDef::Bool),
+                        "XTRY of a routine without a result gives a Boolean",
+                    )?,
+                    (None, false) => {}
+                }
+                self.need_effect(EFFECT_CALLS_CONTRACTS, "a contract call")?;
+                if coins {
+                    self.need_effect(EFFECT_SENDS_COINS, "a contract call passing coins")?;
+                }
             }
             Op::Ret => {
                 let ret = self.f.returns.ok_or_else(|| {
@@ -957,6 +1042,10 @@ impl FunctionCheck<'_> {
             Op::Host => {
                 let host = HostFn::from_id(bx)
                     .ok_or_else(|| reject(format!("host function {bx} does not exist")))?;
+                self.need(
+                    host.min_format() <= self.v.package.format,
+                    "the host function needs a newer package format",
+                )?;
                 let result = self.reg(a)?.1;
                 let arg = |k: u8| -> Result<&TypeDef, AletheiaError> {
                     Ok(self.reg(self.reg_plus(a, k)?)?.1)
@@ -967,6 +1056,13 @@ impl FunctionCheck<'_> {
                     HostFn::ChainEpoch => matches!(result, TypeDef::Epoch),
                     HostFn::ChainProtocolTime => matches!(result, TypeDef::U64),
                     HostFn::ChainTxId => matches!(result, TypeDef::Hash),
+                    HostFn::ChainId => matches!(result, TypeDef::U32),
+                    HostFn::ContractAddress => matches!(result, TypeDef::Address),
+                    HostFn::CodeHashOf => {
+                        matches!(result, TypeDef::Optional { elem }
+                            if matches!(self.v.ty(*elem), Some(TypeDef::Hash)))
+                            && matches!(arg(1)?, TypeDef::Address)
+                    }
                     HostFn::Blake3 => {
                         matches!(result, TypeDef::Hash)
                             && matches!(
@@ -1099,6 +1195,16 @@ impl FunctionCheck<'_> {
                         }
                     }
                 }
+                Op::XCall => {
+                    if let Some(sig) = self.v.package.calls.get(usize::from(instr.b)) {
+                        for k in (1u8..).take(sig.params.len()) {
+                            let r = self.reg_plus(instr.a, k)?;
+                            if coins.contains(&r) {
+                                take(&mut next, r, "XCALL passes")?;
+                            }
+                        }
+                    }
+                }
                 Op::Ret => {
                     if coins.contains(&instr.a) {
                         take(&mut next, instr.a, "RET returns")?;
@@ -1144,13 +1250,21 @@ impl FunctionCheck<'_> {
     }
 
     fn call_returns(&self, instr: Instr) -> bool {
-        instr.op == Op::Call
-            && self
+        match instr.op {
+            Op::Call => self
                 .v
                 .package
                 .functions
                 .get(usize::from(instr.b))
-                .is_some_and(|f| f.returns.is_some())
+                .is_some_and(|f| f.returns.is_some()),
+            Op::XCall => self
+                .v
+                .package
+                .calls
+                .get(usize::from(instr.b))
+                .is_some_and(|s| s.returns.is_some()),
+            _ => false,
+        }
     }
 
     fn run(&self) -> Result<BTreeSet<u8>, AletheiaError> {
@@ -1212,14 +1326,30 @@ fn int_fits(def: &TypeDef, value: u128) -> bool {
     }
 }
 
-/// Verifies a decoded package. `Ok` means it is safe to store and run.
+/// Verifies a decoded package as protocol versions 1 to 3 do: format 1 only. `Ok` means it
+/// is safe to store and run.
 pub fn verify(package: &Package) -> Result<(), AletheiaError> {
-    Verifier { package }.verify()
+    verify_with(package, FORMAT_VERSION)
 }
 
-/// Decodes and verifies package bytes, as deployment does.
+/// Verifies a package for a protocol version that accepts formats up to `max_format`
+/// ([`FORMAT_VERSION`] before version 4, [`LATEST_FORMAT`] from it; ADR-079).
+pub fn verify_with(package: &Package, max_format: u16) -> Result<(), AletheiaError> {
+    Verifier {
+        package,
+        max_format: max_format.min(LATEST_FORMAT),
+    }
+    .verify()
+}
+
+/// Decodes and verifies package bytes as protocol versions 1 to 3 deploy them.
 pub fn verify_bytes(bytes: &[u8]) -> Result<Package, AletheiaError> {
+    verify_bytes_with(bytes, FORMAT_VERSION)
+}
+
+/// Decodes and verifies package bytes for formats up to `max_format`.
+pub fn verify_bytes_with(bytes: &[u8], max_format: u16) -> Result<Package, AletheiaError> {
     let package = Package::from_bytes(bytes)?;
-    verify(&package)?;
+    verify_with(&package, max_format)?;
     Ok(package)
 }

@@ -29,6 +29,8 @@ impl Host for MockHost {
             epoch: 0,
             protocol_time_ms: 1_000,
             tx_id: [7; 32],
+            chain_id: 7770,
+            contract: [0x22; 20],
         }
     }
     fn storage_contains(&mut self, slot: u16, key: &[u8]) -> Result<bool, Trap> {

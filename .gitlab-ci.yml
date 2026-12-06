@@ -88,10 +88,10 @@ node:fuzz-vm:
     - cd aletheia-node/fuzz
     - cargo install cargo-fuzz --locked
   script:
-    - for target in vm_run arnobc_verify arno_compile; do
+    - for target in vm_run arnobc_verify arno_compile worker_frames; do
         cargo +nightly fuzz run "$target" -- -max_total_time="$FUZZ_SECONDS" > "$target.log" 2>&1 &
       done;
-      wait -n && wait -n && wait -n
+      wait -n && wait -n && wait -n && wait -n
   artifacts:
     when: always
     paths:

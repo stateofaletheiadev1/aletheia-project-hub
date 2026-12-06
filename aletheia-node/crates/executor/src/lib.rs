@@ -24,6 +24,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use aletheia_execution::runner::ContractRunner;
+use aletheia_vm::cost::MAX_TX_MEMORY;
 use aletheia_vm::wire::{Execute, HostReply, WorkerMessage, read_frame, write_frame};
 use aletheia_vm::{Failure, Host, Outcome, Package, Trap, Value};
 
@@ -180,7 +181,7 @@ impl ProcessRunner {
         host: &mut dyn Host,
     ) -> Result<Result<Outcome, Failure>, WorkerFailed> {
         let now = Instant::now();
-        let deadline = now.checked_add(self.config.timeout).unwrap_or(now);
+        let mut deadline = now.checked_add(self.config.timeout).unwrap_or(now);
         write_frame(&mut worker.stdin, request)
             .map_err(|_| WorkerFailed("cannot send the call"))?;
         loop {
@@ -193,18 +194,43 @@ impl ProcessRunner {
                 Err(RecvTimeoutError::Timeout) => return Err(WorkerFailed("the worker timed out")),
             };
             let reply = match message {
-                WorkerMessage::Done(Ok((returned, eu_used))) => {
+                WorkerMessage::Done(Ok((returned, eu_used, tx_memory))) => {
                     if eu_used > request.eu_limit {
                         return Err(WorkerFailed("the worker reported more EU than allowed"));
                     }
-                    return Ok(Ok(Outcome { returned, eu_used }));
+                    if tx_memory < request.tx_memory || tx_memory > MAX_TX_MEMORY {
+                        return Err(WorkerFailed("the worker reported impossible memory use"));
+                    }
+                    return Ok(Ok(Outcome {
+                        returned,
+                        eu_used,
+                        tx_memory,
+                    }));
                 }
-                WorkerMessage::Done(Err((trap, eu_used))) => {
+                WorkerMessage::Done(Err((trap, eu_used, tx_memory))) => {
                     if eu_used > request.eu_limit || matches!(trap, Trap::Internal(_)) {
                         return Err(WorkerFailed("the worker failed internally"));
                     }
-                    return Ok(Err(Failure { trap, eu_used }));
+                    if tx_memory < request.tx_memory {
+                        return Err(WorkerFailed("the worker reported impossible memory use"));
+                    }
+                    return Ok(Err(Failure {
+                        trap,
+                        eu_used,
+                        tx_memory,
+                    }));
                 }
+                WorkerMessage::Call(call) => {
+                    // The callee runs in another worker; its time is not this worker's.
+                    let started = Instant::now();
+                    let result = host.call_contract(call);
+                    deadline = deadline.checked_add(started.elapsed()).unwrap_or(deadline);
+                    HostReply::Called(result)
+                }
+                WorkerMessage::CodeHash { address } => match host.code_hash_of(&address) {
+                    Ok(hash) => HostReply::Hash(hash),
+                    Err(trap) => HostReply::Refused(trap),
+                },
                 WorkerMessage::Contains { slot, key } => match host.storage_contains(slot, &key) {
                     Ok(v) => HostReply::Bool(v),
                     Err(trap) => HostReply::Refused(trap),
@@ -245,6 +271,7 @@ impl ContractRunner for ProcessRunner {
         args: Vec<Value>,
         host: &mut dyn Host,
         eu_limit: u64,
+        tx_memory: u64,
     ) -> Result<Outcome, Failure> {
         let request = Execute {
             package: package_bytes.to_vec(),
@@ -252,6 +279,7 @@ impl ContractRunner for ProcessRunner {
             args,
             eu_limit,
             chain: host.chain(),
+            tx_memory,
         };
         let mut reason = "the contract executor failed twice on the same call";
         for _ in 0..2 {
@@ -278,6 +306,7 @@ impl ContractRunner for ProcessRunner {
         Err(Failure {
             trap: Trap::Internal(reason),
             eu_used: 0,
+            tx_memory,
         })
     }
 }

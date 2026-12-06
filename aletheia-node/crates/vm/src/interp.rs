@@ -15,6 +15,7 @@ use aletheia_monetary::{Rounding, mul_div};
 use crate::cost;
 use crate::opcode::{HostFn, Instr, Op};
 use crate::package::{Constant, Package, TypeDef};
+use crate::signature;
 use crate::trap::Trap;
 use crate::value::ADDRESS_BYTES;
 use crate::value::{self, Value, from_wide, zero};
@@ -27,6 +28,44 @@ pub struct ChainInfo {
     pub epoch: u64,
     pub protocol_time_ms: u64,
     pub tx_id: [u8; 32],
+    /// The chain id (format-2 `Chain.id`, ADR-079).
+    pub chain_id: u32,
+    /// The running contract (format-2 `Chain.contract`).
+    pub contract: [u8; ADDRESS_BYTES],
+}
+
+/// A call to another contract, as the caller's VM hands it to the node (ADR-079).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallRequest {
+    pub target: [u8; ADDRESS_BYTES],
+    pub routine: String,
+    /// [`signature::of_call`] of the caller's declaration.
+    pub signature: [u8; 32],
+    /// The arguments after any `Signer`, canonical encoding, coins excluded.
+    pub args: Vec<u8>,
+    /// Coins handed to the callee's `Coins` parameter: asset and amount.
+    pub coins: Option<(u32, u128)>,
+    /// The caller's remaining EU: the most the callee (and its code load) may use.
+    pub eu_limit: u64,
+    /// Memory the transaction has used so far.
+    pub tx_memory: u64,
+}
+
+/// A callee that returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallReturn {
+    /// The result in the callee's canonical encoding, if the routine returns one.
+    pub returned: Option<Vec<u8>>,
+    pub eu_used: u64,
+    pub tx_memory: u64,
+}
+
+/// A callee that failed; its effects are already undone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallFailure {
+    pub trap: Trap,
+    pub eu_used: u64,
+    pub tx_memory: u64,
 }
 
 /// The node's side of a contract call: storage, coins and events of the called contract.
@@ -41,6 +80,20 @@ pub trait Host {
     fn transfer(&mut self, asset: u32, amount: u128, to: &[u8; ADDRESS_BYTES]) -> Result<(), Trap>;
     fn emit(&mut self, event: u16, data: Vec<u8>) -> Result<(), Trap>;
     fn verify_ed25519(&self, key: &[u8; 32], digest: &[u8; 32], signature: &[u8; 64]) -> bool;
+    /// Runs another contract's routine (format 2, ADR-079). Hosts that serve only format-1
+    /// packages never see this; the default refuses as a VM bug would.
+    fn call_contract(&mut self, request: CallRequest) -> Result<CallReturn, CallFailure> {
+        Err(CallFailure {
+            trap: Trap::Internal("this host cannot call contracts"),
+            eu_used: 0,
+            tx_memory: request.tx_memory,
+        })
+    }
+    /// The code hash of the contract at `address`, if one is deployed there (format 2).
+    fn code_hash_of(&mut self, address: &[u8; ADDRESS_BYTES]) -> Result<Option<[u8; 32]>, Trap> {
+        let _ = address;
+        Err(Trap::Internal("this host cannot read code hashes"))
+    }
 
     /// An executor is about to (re)run the call: everything until `commit_attempt` or
     /// `abandon_attempt` belongs to this attempt.
@@ -56,6 +109,8 @@ pub trait Host {
 pub struct Outcome {
     pub returned: Option<Value>,
     pub eu_used: u64,
+    /// The transaction's memory total after the call (ADR-079: one budget per transaction).
+    pub tx_memory: u64,
 }
 
 /// How a failed call ended, and the EU it used.
@@ -63,6 +118,7 @@ pub struct Outcome {
 pub struct Failure {
     pub trap: Trap,
     pub eu_used: u64,
+    pub tx_memory: u64,
 }
 
 struct Machine<'a, H: Host + ?Sized> {
@@ -324,6 +380,94 @@ impl<H: Host + ?Sized> Machine<'_, H> {
             if let Some(result) = self.step(&mut frame, instr, &mut pc, depth)? {
                 return Ok(result);
             }
+        }
+    }
+
+    /// `XCALL` / `XTRY` (ADR-079): encode the arguments, let the node run the callee on the
+    /// remaining EU, then charge what it used and decode its result by our own declaration.
+    fn call_contract(&mut self, frame: &mut Frame, i: Instr) -> Result<(), Trap> {
+        let package = self.package;
+        let trying = i.op == Op::XTry;
+        self.charge(cost::CONTRACT_CALL)?;
+        let sig = package
+            .calls
+            .get(usize::from(i.b))
+            .ok_or(internal("call signature out of range"))?;
+        let Value::Address(target) = *self.get(frame, i.a)? else {
+            return Err(internal("XCALL needs a target address"));
+        };
+        let mut out = AceWriter::new();
+        let mut coins = None;
+        for (k, ty) in (1u8..).zip(&sig.params) {
+            let r = i.a.checked_add(k).ok_or(internal("register"))?;
+            if self.ty(*ty)?.is_coins() {
+                let Value::Coins { asset, amount } = self.take(frame, r)? else {
+                    return Err(internal("XCALL coins argument is empty"));
+                };
+                coins = Some((asset, amount));
+            } else {
+                value::encode(package, *ty, self.get(frame, r)?, &mut out)?;
+            }
+        }
+        let args = out.into_bytes();
+        // The encoded arguments are a copy the callee will hold: count them as memory.
+        self.allocate(frame, u64::try_from(args.len()).unwrap_or(u64::MAX))?;
+        let routine = package
+            .text(sig.name)
+            .ok_or(internal("call signature name"))?
+            .to_owned();
+        let signature = signature::of_call(package, sig)
+            .map_err(|_| internal("unverified call signature"))?
+            .into_bytes();
+        let request = CallRequest {
+            target,
+            routine,
+            signature,
+            args,
+            coins,
+            eu_limit: self.eu_limit.saturating_sub(self.eu_used),
+            tx_memory: self.tx_memory,
+        };
+        let (result, eu_used, tx_memory) = match self.host.call_contract(request) {
+            Ok(done) => (Ok(done.returned), done.eu_used, done.tx_memory),
+            Err(failed) => (Err(failed.trap), failed.eu_used, failed.tx_memory),
+        };
+        self.charge(eu_used)?;
+        self.tx_memory = self.tx_memory.max(tx_memory);
+        if self.tx_memory > cost::MAX_TX_MEMORY {
+            return Err(Trap::MemoryLimit);
+        }
+        let value = match result {
+            Ok(returned) => match (sig.returns, returned) {
+                (Some(ty), Some(bytes)) => {
+                    Some(value::from_bytes(package, ty, &bytes).map_err(|_| {
+                        Trap::Host(aletheia_core::ErrorCode::VmCallSignatureMismatch)
+                    })?)
+                }
+                (None, None) => None,
+                _ => {
+                    return Err(Trap::Host(
+                        aletheia_core::ErrorCode::VmCallSignatureMismatch,
+                    ));
+                }
+            },
+            // Never caught: the transaction ends as it would without the call.
+            Err(trap @ (Trap::OutOfEu | Trap::Internal(_))) => return Err(trap),
+            Err(_) if trying => {
+                let nothing = if sig.returns.is_some() {
+                    Value::Optional(None)
+                } else {
+                    Value::Bool(false)
+                };
+                return self.set(frame, i.c, nothing);
+            }
+            Err(_) => return Err(Trap::Host(aletheia_core::ErrorCode::VmCallFailed)),
+        };
+        match (value, trying) {
+            (Some(v), false) => self.set(frame, i.c, v),
+            (Some(v), true) => self.set(frame, i.c, Value::Optional(Some(Box::new(v)))),
+            (None, true) => self.set(frame, i.c, Value::Bool(true)),
+            (None, false) => Ok(()),
         }
     }
 
@@ -771,6 +915,7 @@ impl<H: Host + ?Sized> Machine<'_, H> {
                 self.charge(cost::EVENT.saturating_add(len.saturating_mul(cost::EVENT_BYTE)))?;
                 self.host.emit(u16::from(b), data)?;
             }
+            Op::XCall | Op::XTry => self.call_contract(frame, i)?,
             Op::Host => {
                 let host = HostFn::from_id(bx).ok_or(internal("unknown host function"))?;
                 let arg = |k: u8| -> Result<&Value, Trap> {
@@ -783,6 +928,16 @@ impl<H: Host + ?Sized> Machine<'_, H> {
                     HostFn::ChainEpoch => Value::Epoch(chain.epoch),
                     HostFn::ChainProtocolTime => Value::U64(chain.protocol_time_ms),
                     HostFn::ChainTxId => Value::Hash(chain.tx_id),
+                    HostFn::ChainId => Value::U32(chain.chain_id),
+                    HostFn::ContractAddress => Value::Address(chain.contract),
+                    HostFn::CodeHashOf => {
+                        let Value::Address(address) = *arg(1)? else {
+                            return Err(internal("CodeHashOf needs an address"));
+                        };
+                        self.charge(cost::STORAGE_READ)?;
+                        let found = self.host.code_hash_of(&address)?;
+                        Value::Optional(found.map(|h| Box::new(Value::Hash(h))))
+                    }
                     HostFn::Blake3 => {
                         let bytes = match arg(1)? {
                             Value::Text(b) | Value::Bytes(b) => b.clone(),
@@ -831,6 +986,18 @@ pub fn run<H: Host + ?Sized>(
     host: &mut H,
     eu_limit: u64,
 ) -> Result<Outcome, Failure> {
+    run_with(package, function, args, host, eu_limit, 0)
+}
+
+/// [`run`] for a callee (ADR-079): the transaction has already used `tx_memory` bytes.
+pub fn run_with<H: Host + ?Sized>(
+    package: &Package,
+    function: u8,
+    args: Vec<Value>,
+    host: &mut H,
+    eu_limit: u64,
+    tx_memory: u64,
+) -> Result<Outcome, Failure> {
     let mut code = Vec::with_capacity(package.functions.len());
     for f in &package.functions {
         let start = usize::try_from(f.code_offset).unwrap_or(usize::MAX);
@@ -847,6 +1014,7 @@ pub fn run<H: Host + ?Sized>(
                 return Err(Failure {
                     trap: internal("the package was not verified"),
                     eu_used: 0,
+                    tx_memory,
                 });
             }
         }
@@ -858,16 +1026,18 @@ pub fn run<H: Host + ?Sized>(
         host,
         eu_used: 0,
         eu_limit,
-        tx_memory: 0,
+        tx_memory,
     };
     match machine.call(function, args, 0) {
         Ok(returned) => Ok(Outcome {
             returned,
             eu_used: machine.eu_used,
+            tx_memory: machine.tx_memory,
         }),
         Err(trap) => Err(Failure {
             trap,
             eu_used: machine.eu_used,
+            tx_memory: machine.tx_memory,
         }),
     }
 }

@@ -8,7 +8,7 @@
 
 use std::io::{Read, Write};
 
-use crate::interp::{ChainInfo, Host, run};
+use crate::interp::{CallFailure, CallRequest, CallReturn, ChainInfo, Host, run_with};
 use crate::trap::Trap;
 use crate::value::ADDRESS_BYTES;
 use crate::wire::{Execute, HostReply, WorkerMessage, read_frame, write_frame};
@@ -87,6 +87,31 @@ impl<R: Read, W: Write> Host for PipeHost<'_, R, W> {
         }
     }
 
+    fn call_contract(&mut self, request: CallRequest) -> Result<CallReturn, CallFailure> {
+        let tx_memory = request.tx_memory;
+        let lost = || CallFailure {
+            trap: LINK_LOST,
+            eu_used: 0,
+            tx_memory,
+        };
+        match self.ask(WorkerMessage::Call(request)) {
+            Ok(HostReply::Called(outcome)) => outcome,
+            Ok(_) => Err(lost()),
+            Err(trap) => Err(CallFailure {
+                trap,
+                eu_used: 0,
+                tx_memory,
+            }),
+        }
+    }
+
+    fn code_hash_of(&mut self, address: &[u8; ADDRESS_BYTES]) -> Result<Option<[u8; 32]>, Trap> {
+        match self.ask(WorkerMessage::CodeHash { address: *address })? {
+            HostReply::Hash(hash) => Ok(hash),
+            _ => Err(LINK_LOST),
+        }
+    }
+
     fn verify_ed25519(&self, key: &[u8; 32], digest: &[u8; 32], signature: &[u8; 64]) -> bool {
         // Pure and deterministic (strict verification), so computed here, not asked for.
         aletheia_crypto::Ed25519PublicKey::from_bytes(key)
@@ -103,25 +128,32 @@ impl<R: Read, W: Write> Host for PipeHost<'_, R, W> {
 /// Serves calls until the node closes the pipe. Returns when the stream ends or breaks.
 pub fn serve<R: Read, W: Write>(reader: &mut R, writer: &mut W) -> std::io::Result<()> {
     while let Some(request) = read_frame::<_, Execute>(reader)? {
-        let result = match crate::package::Package::from_bytes(&request.package)
-            .and_then(|p| crate::verifier::verify(&p).map(|()| p))
-        {
-            Err(_) => Err((Trap::Internal("the node sent an unverifiable package"), 0)),
+        // The node checked the format against the protocol at deployment; here only that the
+        // package is one this VM can run safely.
+        let result = match crate::package::Package::from_bytes(&request.package).and_then(|p| {
+            crate::verifier::verify_with(&p, crate::package::LATEST_FORMAT).map(|()| p)
+        }) {
+            Err(_) => Err((
+                Trap::Internal("the node sent an unverifiable package"),
+                0,
+                request.tx_memory,
+            )),
             Ok(package) => {
                 let mut host = PipeHost {
                     reader,
                     writer,
                     chain: request.chain,
                 };
-                match run(
+                match run_with(
                     &package,
                     request.function,
                     request.args,
                     &mut host,
                     request.eu_limit,
+                    request.tx_memory,
                 ) {
-                    Ok(outcome) => Ok((outcome.returned, outcome.eu_used)),
-                    Err(failure) => Err((failure.trap, failure.eu_used)),
+                    Ok(outcome) => Ok((outcome.returned, outcome.eu_used, outcome.tx_memory)),
+                    Err(failure) => Err((failure.trap, failure.eu_used, failure.tx_memory)),
                 }
             }
         };

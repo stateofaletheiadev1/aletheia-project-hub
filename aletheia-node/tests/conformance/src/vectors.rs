@@ -434,6 +434,8 @@ const VECTOR_CHAIN: aletheia_vm::ChainInfo = aletheia_vm::ChainInfo {
     epoch: 1,
     protocol_time_ms: 1_767_225_600_000,
     tx_id: [0x11; 32],
+    chain_id: 7770,
+    contract: [0x22; 20],
 };
 
 impl aletheia_vm::Host for VectorHost {

@@ -38,6 +38,8 @@ impl Host for MockHost {
             epoch: 0,
             protocol_time_ms: 5,
             tx_id: [1; 32],
+            chain_id: 7770,
+            contract: [0x22; 20],
         }
     }
     fn storage_contains(&mut self, slot: u16, key: &[u8]) -> Result<bool, Trap> {
@@ -149,7 +151,7 @@ fn lifecycle(run: &dyn ContractRunner) -> (Vec<CallResult>, State) {
     let mut host = MockHost::default();
     let mut results = Vec::new();
     for (name, args) in calls {
-        let result = run.run(&p, &bytes, index(&p, name), args, &mut host, 1_000_000);
+        let result = run.run(&p, &bytes, index(&p, name), args, &mut host, 1_000_000, 0);
         results.push(
             result
                 .map(|o| (o.returned, o.eu_used))
@@ -199,7 +201,7 @@ fn a_hanging_worker_ends_in_a_fail_stop_after_one_retry() {
     let (p, bytes) = escrow();
     let mut host = MockHost::default();
     let failure = stuck
-        .run(&p, &bytes, index(&p, "status"), vec![], &mut host, 1_000)
+        .run(&p, &bytes, index(&p, "status"), vec![], &mut host, 1_000, 0)
         .unwrap_err();
     assert!(matches!(failure.trap, Trap::Internal(_)), "{failure:?}");
     assert_eq!(failure.trap.code(), aletheia_core::ErrorCode::VmInternal);
@@ -214,7 +216,7 @@ fn a_worker_speaking_nonsense_is_never_believed() {
     let (p, bytes) = escrow();
     let mut host = MockHost::default();
     let failure = liar
-        .run(&p, &bytes, index(&p, "status"), vec![], &mut host, 1_000)
+        .run(&p, &bytes, index(&p, "status"), vec![], &mut host, 1_000, 0)
         .unwrap_err();
     assert!(matches!(failure.trap, Trap::Internal(_)), "{failure:?}");
 }

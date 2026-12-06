@@ -60,6 +60,7 @@ fn package(functions: Vec<(FunctionDef, Vec<Instr>)>) -> Package {
         defs.push(f);
     }
     Package {
+        format: aletheia_vm::package::FORMAT_VERSION,
         arno_version: 0x0001,
         compiler: "test".to_owned(),
         source_hash: Hash32::ZERO,
@@ -94,6 +95,7 @@ fn package(functions: Vec<(FunctionDef, Vec<Instr>)>) -> Package {
             message: 4,
         }],
         events: Vec::new(),
+        calls: Vec::new(),
         code: all,
     }
 }

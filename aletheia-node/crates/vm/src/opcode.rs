@@ -166,6 +166,21 @@ opcodes! {
     // Events and host calls.
     Emit = 0x70, "EMIT";             // event B with fields R[A..A+C)
     Host = 0x71, "HOST";             // host function Bx: result R[A], arguments R[A+1..]
+
+    // Format 2 (ADR-079): calls to other contracts. R[A] is the target address, R[A+1..]
+    // the arguments of call signature B; the result goes to R[C].
+    XCall = 0x72, "XCALL";           // a failed callee fails the caller (VM_CALL_FAILED)
+    XTry = 0x73, "XTRY";             // a failed callee is undone; R[C] := Nothing / false
+}
+
+impl Op {
+    /// The first package format that may contain this opcode.
+    pub const fn min_format(self) -> u16 {
+        match self {
+            Op::XCall | Op::XTry => crate::package::FORMAT_VERSION_2,
+            _ => crate::package::FORMAT_VERSION,
+        }
+    }
 }
 
 /// Host functions (`HOST A Bx`), with their argument count. The table is versioned with the
@@ -177,19 +192,28 @@ pub enum HostFn {
     ChainEpoch,
     ChainProtocolTime,
     ChainTxId,
+    /// Format 2 (ADR-079): the chain id (`UInt32`).
+    ChainId,
+    /// Format 2: the address of the running contract.
+    ContractAddress,
     Blake3,
     VerifyEd25519,
+    /// Format 2: the code hash of the contract at an address, or `Nothing`.
+    CodeHashOf,
 }
 
 impl HostFn {
-    pub const ALL: [HostFn; 7] = [
+    pub const ALL: [HostFn; 10] = [
         HostFn::ChainHeight,
         HostFn::ChainSlot,
         HostFn::ChainEpoch,
         HostFn::ChainProtocolTime,
         HostFn::ChainTxId,
+        HostFn::ChainId,
+        HostFn::ContractAddress,
         HostFn::Blake3,
         HostFn::VerifyEd25519,
+        HostFn::CodeHashOf,
     ];
 
     pub const fn id(self) -> u16 {
@@ -199,8 +223,21 @@ impl HostFn {
             HostFn::ChainEpoch => 3,
             HostFn::ChainProtocolTime => 4,
             HostFn::ChainTxId => 5,
+            HostFn::ChainId => 6,
+            HostFn::ContractAddress => 7,
             HostFn::Blake3 => 16,
             HostFn::VerifyEd25519 => 17,
+            HostFn::CodeHashOf => 18,
+        }
+    }
+
+    /// The first package format that may use this host function.
+    pub const fn min_format(self) -> u16 {
+        match self {
+            HostFn::ChainId | HostFn::ContractAddress | HostFn::CodeHashOf => {
+                crate::package::FORMAT_VERSION_2
+            }
+            _ => crate::package::FORMAT_VERSION,
         }
     }
 
@@ -214,8 +251,10 @@ impl HostFn {
             | HostFn::ChainSlot
             | HostFn::ChainEpoch
             | HostFn::ChainProtocolTime
-            | HostFn::ChainTxId => 0,
-            HostFn::Blake3 => 1,
+            | HostFn::ChainTxId
+            | HostFn::ChainId
+            | HostFn::ContractAddress => 0,
+            HostFn::Blake3 | HostFn::CodeHashOf => 1,
             HostFn::VerifyEd25519 => 3,
         }
     }

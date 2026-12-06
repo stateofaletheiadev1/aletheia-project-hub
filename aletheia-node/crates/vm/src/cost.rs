@@ -30,6 +30,12 @@ pub const BLAKE3_PER_64_BYTES: u64 = 1;
 pub const ED25519_VERIFY: u64 = 3_000;
 /// A coins transfer out of a contract, priced like a native transfer.
 pub const TRANSFER: u64 = 2_000;
+/// A call to another contract (`XCALL`, `XTRY`; ADR-079), before the callee's own costs.
+pub const CONTRACT_CALL: u64 = 2_500;
+/// Loading a callee's code: a storage read plus this per code byte.
+pub const CODE_LOAD_BYTE: u64 = 1;
+/// Contracts on one call stack, the transaction's own included (ADR-079).
+pub const MAX_CONTRACT_DEPTH: u32 = 8;
 
 /// A call frame's registers up to this many bytes are covered by the call's base cost; beyond
 /// it, building the frame (zero values and argument copies) costs memory like any other value.

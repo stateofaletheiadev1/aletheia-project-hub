@@ -1014,6 +1014,41 @@ class = "reject"
 message = "A contract tried to store a value larger than 16 KiB under one key."
 
 [[code]]
+code = 13114
+name = "VM_CALL_TARGET_UNKNOWN"
+variant = "VmCallTargetUnknown"
+class = "reject"
+message = "A contract called an address with no contract, or a routine the contract does not have (ADR-079)."
+
+[[code]]
+code = 13115
+name = "VM_CALL_SIGNATURE_MISMATCH"
+variant = "VmCallSignatureMismatch"
+class = "reject"
+message = "A contract called a routine whose parameter or return types differ from the ones it declared (ADR-079)."
+
+[[code]]
+code = 13116
+name = "VM_CALL_DEPTH_EXCEEDED"
+variant = "VmCallDepthExceeded"
+class = "reject"
+message = "A contract call would put more than 8 contracts on the call stack (ADR-079)."
+
+[[code]]
+code = 13117
+name = "VM_REENTRANCY_REFUSED"
+variant = "VmReentrancyRefused"
+class = "reject"
+message = "A contract already on the call stack was called again through a routine not marked reentrant (ADR-079)."
+
+[[code]]
+code = 13118
+name = "VM_CALL_FAILED"
+variant = "VmCallFailed"
+class = "reject"
+message = "A called contract failed and the caller did not use try; the receipt names the callee and its error (ADR-079)."
+
+[[code]]
 code = 14001
 name = "REG_NOT_AUTHORIZED"
 variant = "RegNotAuthorized"

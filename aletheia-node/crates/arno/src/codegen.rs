@@ -1022,6 +1022,7 @@ pub fn generate(
             code.extend(bytes);
         }
         Ok(Package {
+            format: aletheia_vm::package::FORMAT_VERSION,
             arno_version: (program.version.0 << 8) | program.version.1,
             compiler: compiler.to_owned(),
             source_hash,
@@ -1032,6 +1033,7 @@ pub fn generate(
             storage,
             errors,
             events,
+            calls: Vec::new(),
             code,
         })
     };
