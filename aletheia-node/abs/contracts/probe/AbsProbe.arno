@@ -1,0 +1,62 @@
+// AbsProbe: the Phase 0 platform probe of the Aletheia Blockchain Standards (ABS).
+// It holds no value and grants no authority. It exists to prove, on a real node, the
+// capabilities every ABS contract relies on: caller identity, checked 128-bit arithmetic,
+// map storage, a per-contract event sequence, block context, BLAKE3 and refusal with revert.
+contract AbsProbe {
+    version 0.1;
+    uses Auth, Chain, Crypto;
+
+    error ZeroAmount "The amount must be above zero.";
+
+    event Noted(UInt64 seq, Address actor, UInt128 amount, UInt128 total, Height at);
+
+    private Address deployer;
+    private Height opened;
+    private UInt64 seq;
+    private UInt128 total;
+    private Map of Address to UInt128 totals;
+
+    constructor(Signer caller) changes storage {
+        deployer = caller.address;
+        opened = Chain.height;
+        seq = 0;
+        total = 0;
+    }
+
+    // Adds an amount to the caller's running total. Overflow aborts the call and reverts it.
+    public function note(Signer caller, UInt128 amount)
+        changes storage, emits events
+    {
+        require amount > 0 otherwise ZeroAmount;
+        UInt128 mine = 0;
+        Optional of UInt128 before = totals.get(caller.address);
+        if before.isSome {
+            mine = before.value;
+        }
+        totals.put(caller.address, mine + amount);
+        total = total + amount;
+        seq = seq + 1;
+        emit Noted(seq, caller.address, amount, total, Chain.height);
+    }
+
+    public view function totalOf(Address who) returns UInt128 {
+        Optional of UInt128 found = totals.get(who);
+        if found.isSome {
+            return found.value;
+        }
+        return 0;
+    }
+
+    public view function grandTotal() returns UInt128 {
+        return total;
+    }
+
+    public view function sequence() returns UInt64 {
+        return seq;
+    }
+
+    // The transaction id hashed with BLAKE3: proves the hash host function and txId on chain.
+    public view function digestOfTx() returns Hash {
+        return blake3(Chain.txId);
+    }
+}

@@ -12,12 +12,14 @@
 //!   tx show <alt:T…>   receipt <alt:T…>   block show <height | alt:B…>
 //!   validator set | register | withdraw | exit            (protocol version 2, ADR-069)
 //!   gov propose <action> | vote | execute                  (Council)
+//!   contract deploy | call | show                          (Arno contracts)
 //! ```
 //!
 //! Every command checks that the node is on the expected network when `--network` is given.
 //! Secrets are never printed; the password is read without echo, or from the file named by
 //! `ALETHEIA_PASSWORD_FILE` for automation.
 
+mod contract;
 mod registry;
 
 use std::io::Write;
@@ -116,6 +118,11 @@ enum Command {
     Gov {
         #[command(subcommand)]
         action: registry::GovCommand,
+    },
+    /// Arno contracts: deploy a package, call a routine, show a deployed contract.
+    Contract {
+        #[command(subcommand)]
+        action: contract::ContractCommand,
     },
     /// RPC API keys for node operators (ADR-066). Works offline; talks to no node.
     ApiKey {
@@ -585,6 +592,9 @@ async fn run(cli: Cli) -> Result<(), WalletError> {
         }
         Command::Gov { action } => {
             registry::gov(&rpc, expected, json_out, action).await?;
+        }
+        Command::Contract { action } => {
+            contract::contract(&rpc, expected, json_out, action).await?;
         }
         Command::ApiKey {
             action:

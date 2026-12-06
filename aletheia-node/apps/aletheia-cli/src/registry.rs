@@ -241,7 +241,7 @@ pub(crate) enum ProposeAction {
     },
 }
 
-fn hex<const N: usize>(what: &str, text: &str) -> Result<[u8; N], WalletError> {
+pub(crate) fn hex<const N: usize>(what: &str, text: &str) -> Result<[u8; N], WalletError> {
     base16::decode_fixed::<N>(text.trim()).map_err(|e| {
         fail(format!(
             "{what}: {} ({N} bytes of hex expected)",
@@ -302,7 +302,7 @@ fn confirm(json_out: bool, yes: bool, what: &str) -> impl FnOnce(&Preview) -> bo
 }
 
 /// Sends one payload; returns the nonce it used and what the node reported.
-async fn submit(
+pub(crate) async fn submit(
     rpc: &HttpRpc,
     account: &Account,
     fees: &Fees,
@@ -330,7 +330,7 @@ async fn submit(
 }
 
 /// Prints a transaction as the node reported it.
-fn report(json_out: bool, shown: &Value) {
+pub(crate) fn report(json_out: bool, shown: &Value) {
     if json_out {
         out(&serde_json::to_string_pretty(shown).unwrap_or_default());
     } else if shown.get("status").and_then(Value::as_str) == Some("SUBMITTED") {
@@ -346,7 +346,7 @@ fn report(json_out: bool, shown: &Value) {
 /// A finalized transaction whose payload failed is an error for the caller: the fee was
 /// charged and nothing else happened (the simulation passed, but the chain moved on before
 /// inclusion, e.g. past a deadline).
-fn failed_on_chain(shown: &Value) -> Result<(), WalletError> {
+pub(crate) fn failed_on_chain(shown: &Value) -> Result<(), WalletError> {
     let status = s(shown, &["receipt", "status"]);
     if status.is_empty() || status == "SUCCESS" {
         return Ok(());

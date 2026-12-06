@@ -50,6 +50,7 @@ dependencies = [
 name = "aletheia-cli"
 version = "0.1.0"
 dependencies = [
+ "aletheia-arno",
  "aletheia-core",
  "aletheia-crypto",
  "aletheia-execution",
@@ -57,6 +58,7 @@ dependencies = [
  "aletheia-rpc",
  "aletheia-storage",
  "aletheia-test-harness",
+ "aletheia-vm",
  "aletheia-wallet",
  "blake3",
  "clap",
