@@ -191,7 +191,7 @@ struct FnGen<'a> {
     /// Free temporaries by type index.
     free: BTreeMap<u16, Vec<u8>>,
     /// Consecutive argument blocks, reused per callee / event / host function.
-    blocks: BTreeMap<(u8, u16), u8>,
+    blocks: BTreeMap<(u8, u16, Vec<u16>), u8>,
     /// Loop counters. The verifier lets nothing but constant loads and `LOOP` write a
     /// counter register anywhere in the function, so counters never share the general pool.
     counters: Vec<u8>,
@@ -267,18 +267,26 @@ impl FnGen<'_> {
     }
 
     /// `count` consecutive registers of the given types, reused per `key`.
+    /// A run of registers typed `types`, shared by every use with the same key and the same
+    /// types. The types are part of the key: one host function can take arguments of
+    /// different types (`blake3` of a `Text max 4` and of a `Text max 16`), and a register
+    /// keeps the type it was created with.
     fn block(&mut self, key: (u8, u16), types: &[Ty]) -> Gen<u8> {
-        if let Some(start) = self.blocks.get(&key) {
+        let mut indices = Vec::with_capacity(types.len());
+        for ty in types {
+            indices.push(self.tables.ty(self.program, ty)?);
+        }
+        let full = (key.0, key.1, indices);
+        if let Some(start) = self.blocks.get(&full) {
             return Ok(*start);
         }
         let mut start = None;
-        for ty in types {
-            let index = self.tables.ty(self.program, ty)?;
-            let r = self.new_register(index)?;
+        for index in &full.2 {
+            let r = self.new_register(*index)?;
             start.get_or_insert(r);
         }
         let start = start.ok_or(Failed)?;
-        self.blocks.insert(key, start);
+        self.blocks.insert(full, start);
         Ok(start)
     }
 

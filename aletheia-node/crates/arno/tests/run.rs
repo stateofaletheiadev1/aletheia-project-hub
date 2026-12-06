@@ -411,6 +411,41 @@ fn hash_of_a_record_matches_the_off_chain_digest() {
     assert_eq!(got, Some(Value::Hash(expected)));
 }
 
+/// One host function, arguments of different types in one routine: `blake3` of texts of three
+/// bounds. Each call gets registers of its own argument type; sharing one block used to emit a
+/// MOV between differently typed registers, which the verifier refused (an internal error).
+#[test]
+fn blake3_of_texts_of_different_bounds_in_one_routine() {
+    let p = package(
+        "contract Roles {
+            version 0.2;
+            uses Crypto;
+            public view function check(Text max 16 code) returns Hash {
+                Hash a = blake3(\"abs.role.x\");
+                Hash b = blake3(code);
+                if a is b {
+                    return blake3(\"same\");
+                }
+                return b;
+            }
+        }",
+    );
+    let mut host = MockHost::default();
+    for (code, expected) in [("other", "other"), ("abs.role.x", "same")] {
+        let got = call(
+            &p,
+            &mut host,
+            "check",
+            vec![Value::Text(code.as_bytes().to_vec())],
+        )
+        .unwrap();
+        assert_eq!(
+            got,
+            Some(Value::Hash(*blake3::hash(expected.as_bytes()).as_bytes()))
+        );
+    }
+}
+
 #[test]
 fn runs_are_deterministic() {
     let p = example("tests/arno/ok/features.arno");
