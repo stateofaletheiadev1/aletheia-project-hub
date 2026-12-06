@@ -22,6 +22,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "aletheia-abs"
+version = "0.1.0"
+dependencies = [
+ "aletheia-arno",
+ "aletheia-core",
+ "aletheia-crypto",
+ "aletheia-execution",
+ "aletheia-test-harness",
+ "aletheia-vm",
+ "blake3",
+ "proptest",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "aletheia-arno"
 version = "0.1.0"
 dependencies = [

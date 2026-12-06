@@ -1,0 +1,176 @@
+# The ABS error code registry (ABS Part 5.5): the single source for contract error
+# declarations, the SDK and docs/abs/errors.md. Codes are decimal and stable within a major
+# version. An Arno contract declares an error as
+#     error <name> "ABS <code>: <message>";
+# and `aletheia-abs` checks every compiled ABS contract against this file.
+#
+# owner: "generic" (1 to 99), "authority" (100 to 199), or "abs-NNN" (NNN * 1000 to
+# NNN * 1000 + 999).
+
+[[error]]
+code = 1
+name = "Unauthorized"
+owner = "generic"
+meaning = "The caller lacks the permission the function requires."
+
+[[error]]
+code = 2
+name = "InvalidInput"
+owner = "generic"
+meaning = "An argument is out of range, empty where it must not be, or malformed."
+
+[[error]]
+code = 3
+name = "ZeroAddress"
+owner = "generic"
+meaning = "The zero address was given as an owner, recipient or authority."
+
+[[error]]
+code = 4
+name = "ZeroAmount"
+owner = "generic"
+meaning = "An amount that must be positive is zero."
+
+[[error]]
+code = 5
+name = "Overflow"
+owner = "generic"
+meaning = "A result would exceed its type."
+
+[[error]]
+code = 6
+name = "Underflow"
+owner = "generic"
+meaning = "A result would fall below zero."
+
+[[error]]
+code = 7
+name = "Paused"
+owner = "generic"
+meaning = "The function group is paused."
+
+[[error]]
+code = 8
+name = "Reentrancy"
+owner = "generic"
+meaning = "The contract was entered again while a call was in progress."
+
+[[error]]
+code = 9
+name = "NotFound"
+owner = "generic"
+meaning = "The referenced record does not exist."
+
+[[error]]
+code = 10
+name = "AlreadyExists"
+owner = "generic"
+meaning = "The record, approval or entry already exists."
+
+[[error]]
+code = 11
+name = "InvalidState"
+owner = "generic"
+meaning = "The record's state does not allow this transition."
+
+[[error]]
+code = 12
+name = "Expired"
+owner = "generic"
+meaning = "A deadline or validity window has passed."
+
+[[error]]
+code = 13
+name = "NotYetValid"
+owner = "generic"
+meaning = "A validity window has not started."
+
+[[error]]
+code = 14
+name = "LimitExceeded"
+owner = "generic"
+meaning = "A configured limit would be exceeded."
+
+[[error]]
+code = 15
+name = "InvalidSignature"
+owner = "generic"
+meaning = "A signature does not verify over the expected digest."
+
+[[error]]
+code = 16
+name = "Replay"
+owner = "generic"
+meaning = "The reference, nonce or action has already been used."
+
+[[error]]
+code = 17
+name = "InsufficientBalance"
+owner = "generic"
+meaning = "The balance is below the amount."
+
+[[error]]
+code = 18
+name = "InsufficientAllowance"
+owner = "generic"
+meaning = "The allowance is below the amount."
+
+[[error]]
+code = 19
+name = "BoundExceeded"
+owner = "generic"
+meaning = "A bounded list or text would exceed its bound."
+
+[[error]]
+code = 20
+name = "Unsupported"
+owner = "generic"
+meaning = "The operation or interface is not supported."
+
+[[error]]
+code = 100
+name = "RoleMissing"
+owner = "authority"
+meaning = "The caller does not hold the role the function requires."
+
+[[error]]
+code = 101
+name = "DelegationExpired"
+owner = "authority"
+meaning = "The delegation the caller relies on has expired."
+
+[[error]]
+code = 102
+name = "ThresholdNotMet"
+owner = "authority"
+meaning = "Fewer approvals than the threshold."
+
+[[error]]
+code = 103
+name = "TimelockActive"
+owner = "authority"
+meaning = "The timelock delay has not passed."
+
+[[error]]
+code = 14001
+name = "ShortCodeTaken"
+owner = "abs-014"
+meaning = "Another institution, current or dissolved, has this short code."
+
+[[error]]
+code = 14002
+name = "ParentNotActive"
+owner = "abs-014"
+meaning = "The parent institution is not active."
+
+[[error]]
+code = 14003
+name = "RotationPending"
+owner = "abs-014"
+meaning = "The institution already has a key rotation pending."
+
+[[error]]
+code = 14004
+name = "LastKeyAdministrator"
+owner = "abs-014"
+meaning = "The change would leave fewer key administrators than the rotation threshold."

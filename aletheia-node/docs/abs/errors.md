@@ -1,0 +1,46 @@
+# ABS error codes
+
+Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not this one. A contract declares an error as `error <Name> "ABS <code>: <message>";`. A call it refuses ends with receipt code `VM_CONTRACT_ABORTED` (or `VM_CALL_FAILED` through a caller), and the receipt's return data names the aborting contract and the error's index in its package (ADR-081). Codes are stable within a major version.
+
+## Generic
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 1 | `Unauthorized` | The caller lacks the permission the function requires. |
+| 2 | `InvalidInput` | An argument is out of range, empty where it must not be, or malformed. |
+| 3 | `ZeroAddress` | The zero address was given as an owner, recipient or authority. |
+| 4 | `ZeroAmount` | An amount that must be positive is zero. |
+| 5 | `Overflow` | A result would exceed its type. |
+| 6 | `Underflow` | A result would fall below zero. |
+| 7 | `Paused` | The function group is paused. |
+| 8 | `Reentrancy` | The contract was entered again while a call was in progress. |
+| 9 | `NotFound` | The referenced record does not exist. |
+| 10 | `AlreadyExists` | The record, approval or entry already exists. |
+| 11 | `InvalidState` | The record's state does not allow this transition. |
+| 12 | `Expired` | A deadline or validity window has passed. |
+| 13 | `NotYetValid` | A validity window has not started. |
+| 14 | `LimitExceeded` | A configured limit would be exceeded. |
+| 15 | `InvalidSignature` | A signature does not verify over the expected digest. |
+| 16 | `Replay` | The reference, nonce or action has already been used. |
+| 17 | `InsufficientBalance` | The balance is below the amount. |
+| 18 | `InsufficientAllowance` | The allowance is below the amount. |
+| 19 | `BoundExceeded` | A bounded list or text would exceed its bound. |
+| 20 | `Unsupported` | The operation or interface is not supported. |
+
+## Authority modules
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 100 | `RoleMissing` | The caller does not hold the role the function requires. |
+| 101 | `DelegationExpired` | The delegation the caller relies on has expired. |
+| 102 | `ThresholdNotMet` | Fewer approvals than the threshold. |
+| 103 | `TimelockActive` | The timelock delay has not passed. |
+
+## ABS-014
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 14001 | `ShortCodeTaken` | Another institution, current or dissolved, has this short code. |
+| 14002 | `ParentNotActive` | The parent institution is not active. |
+| 14003 | `RotationPending` | The institution already has a key rotation pending. |
+| 14004 | `LastKeyAdministrator` | The change would leave fewer key administrators than the rotation threshold. |

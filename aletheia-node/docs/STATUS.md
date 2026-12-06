@@ -139,12 +139,19 @@ partly written; see the end of this file.
 | Module | APS | Specified | Implemented | Tested | Fuzzed | Documented | Benchmarked |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Lexer, parser, diagnostics (`arno/lexer.rs`, `parser.rs`, `diagnostics.rs`); Java/Solidity-shaped syntax with English operators | 25.6, 25.7, 26 | yes (+ `docs/arno/grammar.ebnf`, ADR-049, ADR-054, E-27, E-32) | yes | reference contracts, recovery, property | `arno_compile` | rustdoc | no |
-| Names, types, coins, effects, bounds, recursion (`check.rs`, `linear.rs`, `effects.rs`) | 25 | yes (+ E-25) | yes | `tests/arno/diagnostics` (25 golden files), clean contracts, property | `arno_compile` | rustdoc | no |
+| Names, types, coins, effects, bounds, recursion (`check.rs`, `linear.rs`, `effects.rs`) | 25 | yes (+ E-25) | yes | `tests/arno/diagnostics` (26 golden files), clean contracts, property | `arno_compile` | rustdoc | no |
 | Code generation and packaging (`codegen.rs`) | 26, 27 | yes | yes | reference packages verified, byte-identical, golden hashes, 400 random well-typed programs | `arno_compile` | rustdoc | no |
 | Bytecode format and verifier (`vm/opcode.rs`, `package.rs`, `verifier.rs`) | 27, APS-0014 | yes (+ ADR-046) | yes | one test per rule, property | `arnobc_verify` | rustdoc | no |
 | `arno` command: check, compile, inspect | 26 | yes | yes | by hand | n/a | usage text | n/a |
 | Arno 0.2 (ADR-079): `interface`, handles `Name(address)`, `handle.f(...)`, `try handle.f(...)`, `handle.address`, `Chain.id`, `Chain.contract`, `codeHashOf`, `hashOf` (ADR-080); package format 2 only when used, so 0.1 contracts keep their bytes | 25, 26, 27 | yes (+ `docs/arno/grammar.ebnf`, ADR-079, ADR-080) | yes | seven diagnostics files (A1114, A2014, A3005, A5031, A5032, A6017, A6018), `hashOf` against the off-chain digest in `crates/arno/tests/run.rs`, golden hashes unchanged, end to end in `tests/harness/tests/contract_calls.rs` | `arno_compile` (with a 0.2 seed) | rustdoc | no |
 | SSA IR with CSE, `arno fmt`, `arno-test` | 26 | yes | **no**: code is generated from the checked tree with fixed registers; formatter and test runner not yet built | no | no | no | no |
+
+## Aletheia Blockchain Standards (ABS, in progress)
+
+| Item | Spec | Spec'd | Implemented | Tests | Fuzz | Docs | Deployed |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Shared conventions, error registry, InterfaceIds (`abs/kit`, `abs/registry/errors.toml`) | `docs/abs/architecture.md` | yes | yes | registry rules, convention checker cases, every contract built twice and checked (`abs/kit/tests/contracts.rs`); `docs/abs/errors.md` generated | no | rustdoc | n/a |
+| ABS-014 Institutional Registry (`Abs014InstitutionalRegistry.arno`) | `docs/abs/standards/ABS-014.md` | yes (Draft) | yes | C01-C17 on a version-4 devnet: approvals, replay, expiry, epochs, registration, representatives, status machine, key rotation, permissions, seeded invariant run, cost bounds (`abs/kit/tests/abs014.rs`) | no | spec | no (needs version 4) |
 
 ## Phase 11: Aletheia Payment Network, on-chain (in progress)
 

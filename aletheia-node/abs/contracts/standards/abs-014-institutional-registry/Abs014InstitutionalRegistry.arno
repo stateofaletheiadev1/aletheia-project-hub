@@ -1,0 +1,846 @@
+// Abs014InstitutionalRegistry: ABS-014, the register of the State's institutions
+// (docs/abs/standards/ABS-014.md).
+//
+// It records which ministries, courts, regulators and agencies exist, who may act for each of
+// them, in which role and for how long, and which public keys each one signs with. It holds no
+// coins and grants no power outside itself: other contracts ask it questions.
+//
+// Registrars act together. A change runs only after enough registrars have approved its exact
+// contents (the action hash), within the approval window, once. An institution rotates its own
+// keys through its key administrators, after a delay during which the registrars can stop it.
+// Every change cites its legal basis and is appended to a hash-chained history.
+contract Abs014InstitutionalRegistry {
+    version 0.2;
+    uses Auth, Chain, Crypto;
+
+    constant Standard = 14;
+    // Versions are packed major * 2^32 + minor * 2^16 + patch (docs/abs/architecture.md).
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+
+    constant MaxRegistrars = 16;
+    constant MaxRepresentatives = 32;
+    constant MaxKeys = 8;
+    // Floors under the deployment's own settings, in blocks.
+    constant MinKeyDelay = 10;
+    constant MinApprovalWindow = 10;
+
+    // History action codes (docs/abs/standards/ABS-014.md, storage layout).
+    constant DidRegister = 1;
+    constant DidAddRepresentative = 2;
+    constant DidRemoveRepresentative = 3;
+    constant DidSuspend = 4;
+    constant DidReinstate = 5;
+    constant DidDissolve = 6;
+    constant DidRotateKeys = 7;
+    constant DidReplaceRegistrars = 8;
+    constant DidCancelRotation = 9;
+
+    enum InstitutionClass {
+        Ministry, Department, Regulator, Court, MonetaryAuthority, Agency, Legislature,
+        ElectionAuthority, AccreditedBody
+    }
+
+    enum Status { Active, Suspended, Dissolved }
+
+    // Off-chain content: the digest is authoritative, the URI only says where to look.
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    record Representative {
+        Address account;
+        Hash role;
+        UInt64 validFromHeight;
+        // Exclusive; Nothing means until removed.
+        Optional of UInt64 validToHeight;
+    }
+
+    record Institution {
+        Hash id;
+        Text max 128 legalName;
+        Text max 16 shortCode;
+        InstitutionClass category;
+        Optional of Hash parent;
+        Reference establishingAct;
+        List of Bytes[32] max MaxKeys keys;
+        // Key administrators who must approve a key rotation.
+        UInt8 rotationThreshold;
+        List of Representative max MaxRepresentatives representatives;
+        Status status;
+        UInt64 registeredHeight;
+    }
+
+    // What the registrars approve, one record per kind of change.
+    record Registration {
+        Text max 128 legalName;
+        Text max 16 shortCode;
+        InstitutionClass category;
+        Optional of Hash parent;
+        Reference establishingAct;
+        List of Bytes[32] max MaxKeys keys;
+        UInt8 rotationThreshold;
+        List of Representative max MaxRepresentatives representatives;
+    }
+
+    record RepresentativeChange {
+        Hash institution;
+        Representative representative;
+        Reference basis;
+    }
+
+    record RepresentativeRemoval {
+        Hash institution;
+        Address account;
+        Hash role;
+        Reference basis;
+    }
+
+    record StatusChange {
+        Hash institution;
+        Reference basis;
+    }
+
+    record RegistrarChange {
+        List of Address max MaxRegistrars registrars;
+        UInt8 threshold;
+        Reference basis;
+    }
+
+    // The action hash binds the kind of change, this chain, this contract, the registrar set
+    // in force, the change's contents and a caller-chosen reference that makes it single-use.
+    record Action {
+        Text max 48 kind;
+        UInt32 chain;
+        Address registry;
+        UInt64 registrarEpoch;
+        Hash params;
+        Hash reference;
+    }
+
+    record Approval {
+        UInt8 count;
+        UInt64 firstHeight;
+    }
+
+    record ApprovalKey {
+        Hash action;
+        Address registrar;
+    }
+
+    record IdSeed {
+        Text max 48 tag;
+        UInt32 chain;
+        Address registry;
+        Text max 16 shortCode;
+    }
+
+    record Rotation {
+        List of Bytes[32] max MaxKeys keys;
+        UInt8 rotationThreshold;
+        Reference basis;
+        List of Address max MaxRepresentatives approvers;
+        UInt64 executableHeight;
+    }
+
+    record Entry {
+        UInt64 seq;
+        UInt64 height;
+        Address actor;
+        UInt16 action;
+        Hash subject;
+        Hash basis;
+        Hash previous;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot hold a role.";
+    error NotFound "ABS 9: No such institution, approval or rotation.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The institution's status does not allow this.";
+    error Expired "ABS 12: The approvals for this action have expired.";
+    error Replay "ABS 16: This action has already been carried out.";
+    error BoundExceeded "ABS 19: A list would exceed its bound.";
+    error RoleMissing "ABS 100: The caller does not hold the required role.";
+    error ThresholdNotMet "ABS 102: Not enough approvals.";
+    error TimelockActive "ABS 103: The delay has not passed yet.";
+    error ShortCodeTaken "ABS 14001: Another institution has this short code.";
+    error ParentNotActive "ABS 14002: The parent institution is not active.";
+    error RotationPending "ABS 14003: A key rotation is already pending.";
+    error LastKeyAdministrator "ABS 14004: The institution would keep too few key administrators.";
+
+    event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 approvals);
+    event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 approvals);
+    event InstitutionRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Text max 16 shortCode, InstitutionClass category, Hash basis);
+    event RepresentativeAdded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address account, Hash role, Hash basis);
+    event RepresentativeRemoved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address account, Hash role, Hash basis);
+    event StatusChanged(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Status previous, Status current, Hash basis);
+    event KeysProposed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt64 executableHeight, Hash basis);
+    event KeysApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 approvals);
+    event KeysRotated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 keyCount, Hash basis);
+    event KeysCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Hash basis);
+    event RegistrarsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt64 registrarEpoch, UInt8 threshold, Hash basis);
+
+    private List of Address max MaxRegistrars registrars;
+    private UInt8 threshold;
+    private UInt64 epoch;
+    private UInt64 approvalWindow;
+    private UInt64 keyDelay;
+    private Map of Hash to Institution institutions;
+    // blake3(short code) to institution id; codes stay reserved after dissolution.
+    private Map of Hash to Hash shortCodes;
+    private Map of Hash to Approval approvals;
+    // hashOf(ApprovalKey) for each registrar's standing approval.
+    private Map of Hash to Boolean approvedBy;
+    private Map of Hash to Boolean executed;
+    private Map of Hash to Rotation rotations;
+    private Map of UInt64 to Entry history;
+    private UInt64 historyLength;
+    private Hash historyHead;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    // The genesis registrar set, its threshold, how long approvals stay valid and how long a
+    // key rotation waits, all in blocks. These are the deployment record's settings.
+    constructor(Signer caller, List of Address max MaxRegistrars genesisRegistrars,
+        UInt8 genesisThreshold, UInt64 window, UInt64 delay) changes storage
+    {
+        checkRegistrarSet(genesisRegistrars, genesisThreshold);
+        require window >= MinApprovalWindow otherwise InvalidInput;
+        require delay >= MinKeyDelay otherwise InvalidInput;
+        registrars = genesisRegistrars;
+        threshold = genesisThreshold;
+        epoch = 1;
+        approvalWindow = window;
+        keyDelay = delay;
+        historyLength = 0;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("actionHash(Text max 48,Hash,Hash)->Hash");
+        own.add("addRepresentative(Signer,RepresentativeChange,Hash)");
+        own.add("approvalOf(Hash)->Approval");
+        own.add("approvalWindowBlocks()->UInt64");
+        own.add("approve(Signer,Hash)");
+        own.add("approveKeys(Signer,Hash)");
+        own.add("cancelKeys(Signer,Hash,Reference)");
+        own.add("cancelKeysByRegistrars(Signer,StatusChange,Hash)");
+        own.add("dissolve(Signer,StatusChange,Hash)");
+        own.add("executeKeys(Signer,Hash)");
+        own.add("get(Hash)->Institution");
+        own.add("historyEntry(UInt64)->Entry");
+        own.add("historyHeadHash()->Hash");
+        own.add("historySize()->UInt64");
+        own.add("institutionId(Text max 16)->Hash");
+        own.add("isExecuted(Hash)->Boolean");
+        own.add("isRegistered(Hash)->Boolean");
+        own.add("isRegistrar(Address)->Boolean");
+        own.add("isRepresentative(Hash,Address,Hash)->Boolean");
+        own.add("keyDelayBlocks()->UInt64");
+        own.add("pendingRotation(Hash)->Optional of Rotation");
+        own.add("proposeKeys(Signer,Hash,List of Bytes[32] max 8,UInt8,Reference)");
+        own.add("register(Signer,Registration,Hash)");
+        own.add("registrarEpoch()->UInt64");
+        own.add("registrarSet()->List of Address max 16");
+        own.add("registrarThreshold()->UInt8");
+        own.add("reinstate(Signer,StatusChange,Hash)");
+        own.add("removeRepresentative(Signer,RepresentativeRemoval,Hash)");
+        own.add("replaceRegistrars(Signer,RegistrarChange,Hash)");
+        own.add("revokeApproval(Signer,Hash)");
+        own.add("suspend(Signer,StatusChange,Hash)");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Registrar approvals ----
+
+    // The hash registrars approve for a change of `kind` with contents `params`, made single-use
+    // by `reference`. Off-chain tools compute the same value (docs/abs/architecture.md).
+    public view function actionHash(Text max 48 kind, Hash params, Hash reference) returns Hash {
+        Action action;
+        action.kind = kind;
+        action.chain = Chain.id;
+        action.registry = Chain.contract;
+        action.registrarEpoch = epoch;
+        action.params = params;
+        action.reference = reference;
+        return hashOf(action);
+    }
+
+    public function approve(Signer caller, Hash action) changes storage, emits events {
+        require isRegistrar(caller.address) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, caller.address);
+        require not approvedBy.contains(key) otherwise AlreadyExists;
+        Approval standing;
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            standing = found.value;
+            require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+                otherwise Expired;
+        } else {
+            standing.count = 0;
+            standing.firstHeight = UInt64(Chain.height);
+        }
+        standing.count = standing.count + 1;
+        approvals.put(action, standing);
+        approvedBy.put(key, true);
+        emit ActionApproved(Standard, ImplVersion, action, caller.address, nextSeq(),
+            standing.count);
+    }
+
+    public function revokeApproval(Signer caller, Hash action) changes storage, emits events {
+        require isRegistrar(caller.address) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, caller.address);
+        require approvedBy.contains(key) otherwise NotFound;
+        Approval standing = approvals.get(action).value;
+        standing.count = standing.count - 1;
+        approvedBy.remove(key);
+        if standing.count is 0 {
+            approvals.remove(action);
+        } else {
+            approvals.put(action, standing);
+        }
+        emit ApprovalRevoked(Standard, ImplVersion, action, caller.address, nextSeq(),
+            standing.count);
+    }
+
+    // ---- Registrar changes ----
+
+    public function register(Signer caller, Registration r, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs014.register", hashOf(r), reference);
+        require r.legalName.length > 0 otherwise InvalidInput;
+        require r.shortCode.length > 0 otherwise InvalidInput;
+        require r.establishingAct.uri.length > 0 otherwise InvalidInput;
+        Hash id = institutionId(r.shortCode);
+        require not shortCodes.contains(blake3(r.shortCode)) otherwise ShortCodeTaken;
+        if r.parent.isSome {
+            Optional of Institution parent = institutions.get(r.parent.value);
+            require parent.isSome otherwise NotFound;
+            Institution above = parent.value;
+            require above.status is Active otherwise ParentNotActive;
+        }
+        checkKeys(r.keys);
+
+        Institution created;
+        created.id = id;
+        created.legalName = r.legalName;
+        created.shortCode = r.shortCode;
+        created.category = r.category;
+        created.parent = r.parent;
+        created.establishingAct = r.establishingAct;
+        created.keys = r.keys;
+        created.rotationThreshold = r.rotationThreshold;
+        created.status = Active;
+        created.registeredHeight = UInt64(Chain.height);
+        for each person in r.representatives {
+            checkRepresentative(person);
+            require not holds(created, person.account, person.role) otherwise AlreadyExists;
+            created.representatives.add(person);
+        }
+        checkRotationThreshold(created, created.rotationThreshold);
+
+        institutions.put(id, created);
+        shortCodes.put(blake3(r.shortCode), id);
+        append(caller.address, DidRegister, id, r.establishingAct.digest);
+        emit InstitutionRegistered(Standard, ImplVersion, id, caller.address, nextSeq(),
+            r.shortCode, r.category, r.establishingAct.digest);
+    }
+
+    public function addRepresentative(Signer caller, RepresentativeChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs014.addRepresentative", hashOf(c), reference);
+        Institution target = load(c.institution);
+        require target.status is not Dissolved otherwise InvalidState;
+        checkRepresentative(c.representative);
+        require not holds(target, c.representative.account, c.representative.role)
+            otherwise AlreadyExists;
+        require target.representatives.length < MaxRepresentatives otherwise BoundExceeded;
+        target.representatives.add(c.representative);
+        institutions.put(target.id, target);
+        append(caller.address, DidAddRepresentative, target.id, c.basis.digest);
+        emit RepresentativeAdded(Standard, ImplVersion, target.id, caller.address, nextSeq(),
+            c.representative.account, c.representative.role, c.basis.digest);
+    }
+
+    public function removeRepresentative(Signer caller, RepresentativeRemoval c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs014.removeRepresentative", hashOf(c), reference);
+        Institution target = load(c.institution);
+        require target.status is not Dissolved otherwise InvalidState;
+        require holds(target, c.account, c.role) otherwise NotFound;
+        List of Representative max MaxRepresentatives kept;
+        for each person in target.representatives {
+            if not (person.account is c.account and person.role is c.role) {
+                kept.add(person);
+            }
+        }
+        target.representatives = kept;
+        // The last key administrators cannot be removed without replacements.
+        checkRotationThreshold(target, target.rotationThreshold);
+        institutions.put(target.id, target);
+        append(caller.address, DidRemoveRepresentative, target.id, c.basis.digest);
+        emit RepresentativeRemoved(Standard, ImplVersion, target.id, caller.address, nextSeq(),
+            c.account, c.role, c.basis.digest);
+    }
+
+    public function suspend(Signer caller, StatusChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs014.suspend", hashOf(c), reference);
+        Institution target = load(c.institution);
+        require target.status is Active otherwise InvalidState;
+        moveTo(caller.address, target, Suspended, DidSuspend, c.basis.digest);
+    }
+
+    public function reinstate(Signer caller, StatusChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs014.reinstate", hashOf(c), reference);
+        Institution target = load(c.institution);
+        require target.status is Suspended otherwise InvalidState;
+        moveTo(caller.address, target, Active, DidReinstate, c.basis.digest);
+    }
+
+    // Final: a dissolved institution never changes again and keeps its short code.
+    public function dissolve(Signer caller, StatusChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs014.dissolve", hashOf(c), reference);
+        Institution target = load(c.institution);
+        require target.status is not Dissolved otherwise InvalidState;
+        rotations.remove(target.id);
+        moveTo(caller.address, target, Dissolved, DidDissolve, c.basis.digest);
+    }
+
+    // Replaces the registrar set. Approvals given under the old set no longer count, because
+    // the registrar epoch is part of every action hash.
+    public function replaceRegistrars(Signer caller, RegistrarChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs014.replaceRegistrars", hashOf(c), reference);
+        checkRegistrarSet(c.registrars, c.threshold);
+        registrars = c.registrars;
+        threshold = c.threshold;
+        epoch = epoch + 1;
+        Hash none;
+        append(caller.address, DidReplaceRegistrars, none, c.basis.digest);
+        emit RegistrarsReplaced(Standard, ImplVersion, none, caller.address, nextSeq(), epoch,
+            c.threshold, c.basis.digest);
+    }
+
+    // ---- Key rotation by the institution ----
+
+    public function proposeKeys(Signer caller, Hash id, List of Bytes[32] max MaxKeys keys,
+        UInt8 rotationThreshold, Reference basis) changes storage, emits events
+    {
+        Institution target = load(id);
+        require target.status is Active otherwise InvalidState;
+        require isKeyAdministrator(target, caller.address) otherwise RoleMissing;
+        require not rotations.contains(id) otherwise RotationPending;
+        require basis.uri.length > 0 otherwise InvalidInput;
+        checkKeys(keys);
+        checkRotationThreshold(target, rotationThreshold);
+        Rotation pending;
+        pending.keys = keys;
+        pending.rotationThreshold = rotationThreshold;
+        pending.basis = basis;
+        pending.approvers.add(caller.address);
+        pending.executableHeight = UInt64(Chain.height) + keyDelay;
+        rotations.put(id, pending);
+        emit KeysProposed(Standard, ImplVersion, id, caller.address, nextSeq(),
+            pending.executableHeight, basis.digest);
+    }
+
+    public function approveKeys(Signer caller, Hash id) changes storage, emits events {
+        Institution target = load(id);
+        require target.status is Active otherwise InvalidState;
+        require isKeyAdministrator(target, caller.address) otherwise RoleMissing;
+        Optional of Rotation found = rotations.get(id);
+        require found.isSome otherwise NotFound;
+        Rotation pending = found.value;
+        for each approver in pending.approvers {
+            require approver is not caller.address otherwise AlreadyExists;
+        }
+        pending.approvers.add(caller.address);
+        rotations.put(id, pending);
+        emit KeysApproved(Standard, ImplVersion, id, caller.address, nextSeq(),
+            UInt8(pending.approvers.length));
+    }
+
+    public function executeKeys(Signer caller, Hash id) changes storage, emits events {
+        Institution target = load(id);
+        require target.status is Active otherwise InvalidState;
+        require isKeyAdministrator(target, caller.address) otherwise RoleMissing;
+        Optional of Rotation found = rotations.get(id);
+        require found.isSome otherwise NotFound;
+        Rotation pending = found.value;
+        require UInt64(Chain.height) >= pending.executableHeight otherwise TimelockActive;
+        // Only approvers who still administer the keys count.
+        UInt64 standing = 0;
+        for each approver in pending.approvers {
+            if isKeyAdministrator(target, approver) {
+                standing = standing + 1;
+            }
+        }
+        require standing >= UInt64(target.rotationThreshold) otherwise ThresholdNotMet;
+        checkRotationThreshold(target, pending.rotationThreshold);
+        target.keys = pending.keys;
+        target.rotationThreshold = pending.rotationThreshold;
+        institutions.put(id, target);
+        rotations.remove(id);
+        append(caller.address, DidRotateKeys, id, pending.basis.digest);
+        emit KeysRotated(Standard, ImplVersion, id, caller.address, nextSeq(),
+            UInt8(pending.keys.length), pending.basis.digest);
+    }
+
+    // A key administrator withdraws a pending rotation.
+    public function cancelKeys(Signer caller, Hash id, Reference basis)
+        changes storage, emits events
+    {
+        Institution target = load(id);
+        require isKeyAdministrator(target, caller.address) otherwise RoleMissing;
+        require rotations.contains(id) otherwise NotFound;
+        rotations.remove(id);
+        append(caller.address, DidCancelRotation, id, basis.digest);
+        emit KeysCancelled(Standard, ImplVersion, id, caller.address, nextSeq(), basis.digest);
+    }
+
+    // The registrars stop a pending rotation, for example one proposed with a stolen key.
+    public function cancelKeysByRegistrars(Signer caller, StatusChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs014.cancelKeys", hashOf(c), reference);
+        require rotations.contains(c.institution) otherwise NotFound;
+        rotations.remove(c.institution);
+        append(caller.address, DidCancelRotation, c.institution, c.basis.digest);
+        emit KeysCancelled(Standard, ImplVersion, c.institution, caller.address, nextSeq(),
+            c.basis.digest);
+    }
+
+    // ---- Reads ----
+
+    public view function get(Hash id) returns Institution {
+        return load(id);
+    }
+
+    public view function isRegistered(Hash id) returns Boolean {
+        return institutions.contains(id);
+    }
+
+    // The id an institution with this short code has, or will have once registered.
+    public view function institutionId(Text max 16 shortCode) returns Hash {
+        IdSeed seed;
+        seed.tag = "abs014.institution";
+        seed.chain = Chain.id;
+        seed.registry = Chain.contract;
+        seed.shortCode = shortCode;
+        return hashOf(seed);
+    }
+
+    // True only while the institution is active and the representation is in force.
+    public view function isRepresentative(Hash id, Address account, Hash role)
+        returns Boolean
+    {
+        Optional of Institution found = institutions.get(id);
+        if not found.isSome {
+            return false;
+        }
+        Institution target = found.value;
+        if target.status is not Active {
+            return false;
+        }
+        for each person in target.representatives {
+            if person.account is account and person.role is role and inForce(person) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public view function isRegistrar(Address account) returns Boolean {
+        for each registrar in registrars {
+            if registrar is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public view function registrarSet() returns List of Address max MaxRegistrars {
+        return registrars;
+    }
+
+    public view function registrarThreshold() returns UInt8 {
+        return threshold;
+    }
+
+    public view function registrarEpoch() returns UInt64 {
+        return epoch;
+    }
+
+    public view function approvalWindowBlocks() returns UInt64 {
+        return approvalWindow;
+    }
+
+    public view function keyDelayBlocks() returns UInt64 {
+        return keyDelay;
+    }
+
+    public view function approvalOf(Hash action) returns Approval {
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            return found.value;
+        }
+        Approval none;
+        return none;
+    }
+
+    public view function isExecuted(Hash action) returns Boolean {
+        return executed.contains(action);
+    }
+
+    public view function pendingRotation(Hash id) returns Optional of Rotation {
+        return rotations.get(id);
+    }
+
+    public view function historySize() returns UInt64 {
+        return historyLength;
+    }
+
+    public view function historyEntry(UInt64 seq) returns Entry {
+        Optional of Entry found = history.get(seq);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    public view function historyHeadHash() returns Hash {
+        return historyHead;
+    }
+
+    // ---- Internals ----
+
+    // Consumes the registrars' approval of this exact change, or fails.
+    private function authorise(Address caller, Text max 48 kind, Hash params, Hash reference)
+        changes storage
+    {
+        require isRegistrar(caller) otherwise Unauthorized;
+        Hash action = actionHash(kind, params, reference);
+        require not executed.contains(action) otherwise Replay;
+        Optional of Approval found = approvals.get(action);
+        require found.isSome otherwise ThresholdNotMet;
+        Approval standing = found.value;
+        require standing.count >= threshold otherwise ThresholdNotMet;
+        require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+            otherwise Expired;
+        executed.put(action, true);
+        approvals.remove(action);
+    }
+
+    private function approvalKey(Hash action, Address registrar) returns Hash {
+        ApprovalKey key;
+        key.action = action;
+        key.registrar = registrar;
+        return hashOf(key);
+    }
+
+    private function load(Hash id) returns Institution {
+        Optional of Institution found = institutions.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function moveTo(Address actor, Institution target, Status next, UInt16 action,
+        Hash basis) changes storage, emits events
+    {
+        Status previous = target.status;
+        target.status = next;
+        institutions.put(target.id, target);
+        append(actor, action, target.id, basis);
+        emit StatusChanged(Standard, ImplVersion, target.id, actor, nextSeq(), previous, next,
+            basis);
+    }
+
+    // Appends to the hash-chained history: each entry names the hash of the one before.
+    private function append(Address actor, UInt16 action, Hash subject, Hash basis)
+        changes storage
+    {
+        Entry entry;
+        entry.seq = historyLength + 1;
+        entry.height = UInt64(Chain.height);
+        entry.actor = actor;
+        entry.action = action;
+        entry.subject = subject;
+        entry.basis = basis;
+        entry.previous = historyHead;
+        history.put(entry.seq, entry);
+        historyLength = entry.seq;
+        historyHead = hashOf(entry);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function keyAdministratorRole() returns Hash {
+        return blake3("abs.role.institution.keys");
+    }
+
+    private function inForce(Representative person) returns Boolean {
+        UInt64 now = UInt64(Chain.height);
+        if now < person.validFromHeight {
+            return false;
+        }
+        if person.validToHeight.isSome and now >= person.validToHeight.value {
+            return false;
+        }
+        return true;
+    }
+
+    private function holds(Institution target, Address account, Hash role) returns Boolean {
+        for each person in target.representatives {
+            if person.account is account and person.role is role {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function isKeyAdministrator(Institution target, Address account) returns Boolean {
+        Hash role = keyAdministratorRole();
+        for each person in target.representatives {
+            if person.account is account and person.role is role and inForce(person) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // A rotation threshold is at least one and never above the number of key administrators
+    // the institution can still call on (in force now or later).
+    private function checkRotationThreshold(Institution target, UInt8 wanted) {
+        require wanted >= 1 otherwise InvalidInput;
+        Hash role = keyAdministratorRole();
+        UInt64 now = UInt64(Chain.height);
+        UInt64 count = 0;
+        for each person in target.representatives {
+            if person.role is role {
+                if not person.validToHeight.isSome or person.validToHeight.value > now {
+                    count = count + 1;
+                }
+            }
+        }
+        require count >= UInt64(wanted) otherwise LastKeyAdministrator;
+    }
+
+    private function checkRepresentative(Representative person) {
+        Address zero;
+        require person.account is not zero otherwise ZeroAddress;
+        if person.validToHeight.isSome {
+            require person.validToHeight.value > person.validFromHeight otherwise InvalidInput;
+        }
+    }
+
+    private function checkKeys(List of Bytes[32] max MaxKeys keys) {
+        require keys.length > 0 otherwise InvalidInput;
+        Bytes[32] zero;
+        UInt64 i = 0;
+        for each key in keys {
+            i = i + 1;
+            require key is not zero otherwise InvalidInput;
+            UInt64 j = 0;
+            for each other in keys {
+                j = j + 1;
+                if j > i {
+                    require key is not other otherwise AlreadyExists;
+                }
+            }
+        }
+    }
+
+    private function checkRegistrarSet(List of Address max MaxRegistrars set, UInt8 m) {
+        require set.length > 0 otherwise InvalidInput;
+        require m >= 1 otherwise InvalidInput;
+        require UInt64(m) <= set.length otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each registrar in set {
+            i = i + 1;
+            require registrar is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in set {
+                j = j + 1;
+                if j > i {
+                    require registrar is not other otherwise AlreadyExists;
+                }
+            }
+        }
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}
