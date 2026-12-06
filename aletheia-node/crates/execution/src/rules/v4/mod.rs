@@ -21,6 +21,8 @@ pub fn tx_type_active(tx_type: TxType) -> bool {
     v3::tx_type_active(tx_type)
 }
 
+/// Version 4's payloads without the receipt result: the test-only version runs through here.
+#[cfg(feature = "test-protocol-v2")]
 pub(crate) fn run_payload(
     records: &Records,
     overlay: &mut StateOverlay<'_>,
