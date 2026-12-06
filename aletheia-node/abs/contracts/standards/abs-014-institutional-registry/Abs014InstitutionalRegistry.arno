@@ -263,6 +263,7 @@ contract Abs014InstitutionalRegistry {
         own.add("dissolve(Signer,StatusChange,Hash)");
         own.add("executeKeys(Signer,Hash)");
         own.add("get(Hash)->Institution");
+        own.add("hasKey(Hash,Bytes[32])->Boolean");
         own.add("historyEntry(UInt64)->Entry");
         own.add("historyHeadHash()->Hash");
         own.add("historySize()->UInt64");
@@ -577,6 +578,25 @@ contract Abs014InstitutionalRegistry {
 
     public view function get(Hash id) returns Institution {
         return load(id);
+    }
+
+    // True only while the institution is active and the key is one of its current keys.
+    // Other contracts check an issuer's signing key with this when they record a signature.
+    public view function hasKey(Hash id, Bytes[32] key) returns Boolean {
+        Optional of Institution found = institutions.get(id);
+        if not found.isSome {
+            return false;
+        }
+        Institution target = found.value;
+        if target.status is not Active {
+            return false;
+        }
+        for each held in target.keys {
+            if held is key {
+                return true;
+            }
+        }
+        return false;
     }
 
     public view function isRegistered(Hash id) returns Boolean {

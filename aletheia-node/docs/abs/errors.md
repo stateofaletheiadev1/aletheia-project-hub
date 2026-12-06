@@ -36,6 +36,14 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 102 | `ThresholdNotMet` | Fewer approvals than the threshold. |
 | 103 | `TimelockActive` | The timelock delay has not passed. |
 
+## ABS-013
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 13001 | `CommitmentReused` | The subject commitment is already used by another credential; commitments are salted per credential. |
+| 13002 | `IssuerNotAllowed` | The institution is not an issuer of this credential type. |
+| 13003 | `IssuerKeyUnknown` | The signing key is not a current key of the issuing institution in ABS-014. |
+
 ## ABS-014
 
 | Code | Name | Meaning |

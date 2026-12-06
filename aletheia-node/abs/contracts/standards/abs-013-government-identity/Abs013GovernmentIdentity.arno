@@ -1,0 +1,680 @@
+// Abs013GovernmentIdentity: ABS-013, the status register of government credentials
+// (docs/abs/standards/ABS-013.md).
+//
+// A credential (an identity card, a licence, a residence permit) lives off chain with its
+// holder. The chain keeps only what a verifier needs to trust it without asking the issuer:
+// that it was issued, by which institution, of which type, until when, whether it is still in
+// force, and a salted commitment to its subject. Never a name, a date of birth, a document
+// number, a biometric or an address.
+//
+// Issuing takes two things together: a representative of an ABS-014 institution holding the
+// issuer role, and that institution's current signing key over the credential's claim. The
+// governors decide, by M-of-N approval, which institutions may issue which credential types,
+// and can revoke any credential, for example when its issuer has been dissolved or its key
+// compromised. Revocation is final.
+contract Abs013GovernmentIdentity {
+    version 0.2;
+    uses Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 13;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+
+    constant MaxGovernors = 16;
+    constant MaxIssuers = 16;
+    constant MinApprovalWindow = 10;
+    // Revocation and suspension reasons, ABS-013 section "Reason codes".
+    constant MaxReason = 6;
+
+    // The ABS-014 routines this contract calls.
+    interface InstitutionRegistry {
+        function isRegistered(Hash id) returns Boolean;
+        function isRepresentative(Hash id, Address account, Hash role) returns Boolean;
+        function hasKey(Hash id, Bytes[32] key) returns Boolean;
+    }
+
+    enum CredentialState {
+        Active,
+        Suspended,
+        Revoked
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    record CredentialType {
+        Hash id;
+        Text max 48 code;
+        // ABS-014 institutions that may issue it.
+        List of Hash max MaxIssuers issuers;
+        Reference schema;
+        UInt64 maxValidityMs;
+        // False once retired: no new credentials; existing ones keep their status.
+        Boolean issuing;
+        UInt64 definedHeight;
+    }
+
+    record TypeDefinition {
+        Text max 48 code;
+        List of Hash max MaxIssuers issuers;
+        Reference schema;
+        UInt64 maxValidityMs;
+        Boolean issuing;
+        Reference basis;
+    }
+
+    record CredentialStatus {
+        Hash credentialId;
+        Hash issuer;
+        // Salted per credential: two credentials of one person do not share it.
+        Hash subjectCommitment;
+        Hash credentialType;
+        // The digest of the type's schema when the credential was issued.
+        Hash schema;
+        UInt64 issuedAtMs;
+        UInt64 expiresAtMs;
+        CredentialState status;
+        // The issuer key that signed the claim, checked against ABS-014 at issuance.
+        Bytes[32] issuerKey;
+        // The latest suspension or revocation reason; 0 while never suspended or revoked.
+        UInt16 reasonCode;
+        UInt64 changedAtMs;
+    }
+
+    record Issuance {
+        Hash credentialId;
+        Hash issuer;
+        Hash subjectCommitment;
+        Hash credentialType;
+        UInt64 expiresAtMs;
+        Bytes[32] issuerKey;
+        Bytes[64] signature;
+    }
+
+    // What the issuer signs and the holder carries.
+    record Claim {
+        Text max 32 kind;
+        UInt32 chain;
+        Address register;
+        Hash credentialId;
+        Hash issuer;
+        Hash subjectCommitment;
+        Hash credentialType;
+        Hash schema;
+        UInt64 expiresAtMs;
+    }
+
+    record Revocation {
+        Hash credential;
+        UInt16 reasonCode;
+        Reference basis;
+    }
+
+    record GovernorChange {
+        List of Address max MaxGovernors governors;
+        UInt8 threshold;
+        Reference basis;
+    }
+
+    record Action {
+        Text max 48 kind;
+        UInt32 chain;
+        Address register;
+        UInt64 governorEpoch;
+        Hash params;
+        Hash reference;
+    }
+
+    record Approval {
+        UInt8 count;
+        UInt64 firstHeight;
+    }
+
+    record ApprovalKey {
+        Hash action;
+        Address governor;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot hold a role.";
+    error NotFound "ABS 9: No such credential, credential type, institution or approval.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The credential's status does not allow this.";
+    error Expired "ABS 12: The credential or the approvals have expired.";
+    error InvalidSignature "ABS 15: The issuer's signature does not verify over the claim.";
+    error Replay "ABS 16: This action has already been carried out.";
+    error RoleMissing "ABS 100: The caller is not an issuer of this institution.";
+    error ThresholdNotMet "ABS 102: Not enough approvals.";
+    error CommitmentReused "ABS 13001: This subject commitment is already in use.";
+    error IssuerNotAllowed "ABS 13002: The institution may not issue this credential type.";
+    error IssuerKeyUnknown "ABS 13003: The key is not a current key of the issuing institution.";
+
+    event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 approvals);
+    event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 approvals);
+    event TypeDefined(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Text max 48 code, Boolean issuing, Hash basis);
+    event CredentialIssued(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash issuer, Hash credentialType, UInt64 expiresAtMs);
+    event CredentialStatusChanged(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, CredentialState previous, CredentialState current, UInt16 reasonCode,
+        Hash basis);
+    event GovernorsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis);
+
+    private List of Address max MaxGovernors governors;
+    private UInt8 threshold;
+    private UInt64 epoch;
+    private UInt64 approvalWindow;
+    private Address institutions;
+    private Map of Hash to CredentialType types;
+    private Map of Hash to CredentialStatus credentials;
+    // Every subject commitment ever used; never removed.
+    private Map of Hash to Boolean commitments;
+    private Map of Hash to Approval approvals;
+    private Map of Hash to Boolean approvedBy;
+    private Map of Hash to Boolean executed;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    // The genesis governor set and threshold, the approval window in blocks, and the ABS-014
+    // registry issuers are checked against.
+    constructor(Signer caller, List of Address max MaxGovernors genesisGovernors,
+        UInt8 genesisThreshold, UInt64 window, Address registryAddress) changes storage
+    {
+        checkGovernorSet(genesisGovernors, genesisThreshold);
+        require window >= MinApprovalWindow otherwise InvalidInput;
+        Address zero;
+        require registryAddress is not zero otherwise ZeroAddress;
+        governors = genesisGovernors;
+        threshold = genesisThreshold;
+        epoch = 1;
+        approvalWindow = window;
+        institutions = registryAddress;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("actionHash(Text max 48,Hash,Hash)->Hash");
+        own.add("approvalOf(Hash)->Approval");
+        own.add("approvalWindowBlocks()->UInt64");
+        own.add("approve(Signer,Hash)");
+        own.add("claimHash(Hash)->Hash");
+        own.add("credentialType(Hash)->CredentialType");
+        own.add("defineType(Signer,TypeDefinition,Hash)");
+        own.add("governorEpoch()->UInt64");
+        own.add("governorSet()->List of Address max 16");
+        own.add("governorThreshold()->UInt8");
+        own.add("institutionRegistry()->Address");
+        own.add("isCommitmentUsed(Hash)->Boolean");
+        own.add("isCurrent(Hash)->Boolean");
+        own.add("isExecuted(Hash)->Boolean");
+        own.add("isGovernor(Address)->Boolean");
+        own.add("issueCredential(Signer,Issuance)");
+        own.add("issuerRole()->Hash");
+        own.add("reinstate(Signer,Hash)");
+        own.add("replaceGovernors(Signer,GovernorChange,Hash)");
+        own.add("revoke(Signer,Hash,UInt16)");
+        own.add("revokeApproval(Signer,Hash)");
+        own.add("revokeByGovernors(Signer,Revocation,Hash)");
+        own.add("status(Hash)->CredentialStatus");
+        own.add("suspend(Signer,Hash,UInt16)");
+        own.add("verify(Hash,Hash,Bytes[64])->Boolean");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Governor approvals (architecture section 8) ----
+
+    public view function actionHash(Text max 48 kind, Hash params, Hash reference) returns Hash {
+        Action action;
+        action.kind = kind;
+        action.chain = Chain.id;
+        action.register = Chain.contract;
+        action.governorEpoch = epoch;
+        action.params = params;
+        action.reference = reference;
+        return hashOf(action);
+    }
+
+    public function approve(Signer caller, Hash action) changes storage, emits events {
+        require isGovernor(caller.address) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, caller.address);
+        require not approvedBy.contains(key) otherwise AlreadyExists;
+        Approval standing;
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            standing = found.value;
+            require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+                otherwise Expired;
+        } else {
+            standing.count = 0;
+            standing.firstHeight = UInt64(Chain.height);
+        }
+        standing.count = standing.count + 1;
+        approvals.put(action, standing);
+        approvedBy.put(key, true);
+        emit ActionApproved(Standard, ImplVersion, action, caller.address, nextSeq(),
+            standing.count);
+    }
+
+    public function revokeApproval(Signer caller, Hash action) changes storage, emits events {
+        require isGovernor(caller.address) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, caller.address);
+        require approvedBy.contains(key) otherwise NotFound;
+        Approval standing = approvals.get(action).value;
+        standing.count = standing.count - 1;
+        approvedBy.remove(key);
+        if standing.count is 0 {
+            approvals.remove(action);
+        } else {
+            approvals.put(action, standing);
+        }
+        emit ApprovalRevoked(Standard, ImplVersion, action, caller.address, nextSeq(),
+            standing.count);
+    }
+
+    // ---- Credential types and governance (governors) ----
+
+    // Creates or replaces a credential type. The id is blake3 of the code, like ABS-014 roles.
+    public function defineType(Signer caller, TypeDefinition d, Hash reference)
+        changes storage, emits events, calls contracts
+    {
+        authorise(caller.address, "abs013.defineType", hashOf(d), reference);
+        require d.code.length > 0 otherwise InvalidInput;
+        require d.schema.uri.length > 0 otherwise InvalidInput;
+        require d.basis.uri.length > 0 otherwise InvalidInput;
+        require d.maxValidityMs > 0 otherwise InvalidInput;
+        require d.issuers.length > 0 otherwise InvalidInput;
+        UInt64 i = 0;
+        for each issuer in d.issuers {
+            i = i + 1;
+            Boolean known = InstitutionRegistry(institutions).isRegistered(issuer);
+            require known otherwise NotFound;
+            UInt64 j = 0;
+            for each other in d.issuers {
+                j = j + 1;
+                if j > i {
+                    require issuer is not other otherwise AlreadyExists;
+                }
+            }
+        }
+        CredentialType t;
+        t.id = blake3(d.code);
+        t.code = d.code;
+        t.issuers = d.issuers;
+        t.schema = d.schema;
+        t.maxValidityMs = d.maxValidityMs;
+        t.issuing = d.issuing;
+        t.definedHeight = UInt64(Chain.height);
+        types.put(t.id, t);
+        emit TypeDefined(Standard, ImplVersion, t.id, caller.address, nextSeq(), d.code,
+            d.issuing, d.basis.digest);
+    }
+
+    // Revokes any credential, for example one whose issuer was dissolved or whose issuer key
+    // was compromised.
+    public function revokeByGovernors(Signer caller, Revocation v, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs013.revoke", hashOf(v), reference);
+        require v.basis.uri.length > 0 otherwise InvalidInput;
+        checkReason(v.reasonCode);
+        CredentialStatus c = load(v.credential);
+        require c.status is not Revoked otherwise InvalidState;
+        change(c, Revoked, v.reasonCode, caller.address, v.basis.digest);
+    }
+
+    public function replaceGovernors(Signer caller, GovernorChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs013.replaceGovernors", hashOf(c), reference);
+        checkGovernorSet(c.governors, c.threshold);
+        governors = c.governors;
+        threshold = c.threshold;
+        epoch = epoch + 1;
+        Hash none;
+        emit GovernorsReplaced(Standard, ImplVersion, none, caller.address, nextSeq(), epoch,
+            c.threshold, c.basis.digest);
+    }
+
+    // ---- Credentials (issuers) ----
+
+    public function issueCredential(Signer caller, Issuance s)
+        changes storage, emits events, calls contracts
+    {
+        Optional of CredentialType found = types.get(s.credentialType);
+        require found.isSome otherwise NotFound;
+        CredentialType t = found.value;
+        require t.issuing otherwise InvalidState;
+        require allowed(t, s.issuer) otherwise IssuerNotAllowed;
+        InstitutionRegistry registry = InstitutionRegistry(institutions);
+        Boolean representative = registry.isRepresentative(s.issuer, caller.address,
+            issuerRole());
+        require representative otherwise RoleMissing;
+        Hash zero;
+        require s.credentialId is not zero otherwise InvalidInput;
+        require s.subjectCommitment is not zero otherwise InvalidInput;
+        require not credentials.contains(s.credentialId) otherwise AlreadyExists;
+        require not commitments.contains(s.subjectCommitment) otherwise CommitmentReused;
+        UInt64 now = Chain.protocolTime;
+        require s.expiresAtMs > now otherwise InvalidInput;
+        require s.expiresAtMs - now <= t.maxValidityMs otherwise InvalidInput;
+        Boolean current = registry.hasKey(s.issuer, s.issuerKey);
+        require current otherwise IssuerKeyUnknown;
+        Claim claim;
+        claim.kind = "abs013.credential";
+        claim.chain = Chain.id;
+        claim.register = Chain.contract;
+        claim.credentialId = s.credentialId;
+        claim.issuer = s.issuer;
+        claim.subjectCommitment = s.subjectCommitment;
+        claim.credentialType = s.credentialType;
+        claim.schema = t.schema.digest;
+        claim.expiresAtMs = s.expiresAtMs;
+        require verifyEd25519(s.issuerKey, hashOf(claim), s.signature)
+            otherwise InvalidSignature;
+        CredentialStatus c;
+        c.credentialId = s.credentialId;
+        c.issuer = s.issuer;
+        c.subjectCommitment = s.subjectCommitment;
+        c.credentialType = s.credentialType;
+        c.schema = t.schema.digest;
+        c.issuedAtMs = now;
+        c.expiresAtMs = s.expiresAtMs;
+        c.status = Active;
+        c.issuerKey = s.issuerKey;
+        c.reasonCode = 0;
+        c.changedAtMs = now;
+        credentials.put(c.credentialId, c);
+        commitments.put(c.subjectCommitment, true);
+        emit CredentialIssued(Standard, ImplVersion, c.credentialId, caller.address, nextSeq(),
+            c.issuer, c.credentialType, c.expiresAtMs);
+    }
+
+    public function suspend(Signer caller, Hash id, UInt16 reasonCode)
+        changes storage, emits events, calls contracts
+    {
+        CredentialStatus c = issuerOnly(caller.address, id);
+        checkReason(reasonCode);
+        require c.status is Active otherwise InvalidState;
+        Hash none;
+        change(c, Suspended, reasonCode, caller.address, none);
+    }
+
+    public function reinstate(Signer caller, Hash id)
+        changes storage, emits events, calls contracts
+    {
+        CredentialStatus c = issuerOnly(caller.address, id);
+        require c.status is Suspended otherwise InvalidState;
+        require Chain.protocolTime < c.expiresAtMs otherwise Expired;
+        Hash none;
+        change(c, Active, 0, caller.address, none);
+    }
+
+    // Final: a revoked credential never returns.
+    public function revoke(Signer caller, Hash id, UInt16 reasonCode)
+        changes storage, emits events, calls contracts
+    {
+        CredentialStatus c = issuerOnly(caller.address, id);
+        checkReason(reasonCode);
+        require c.status is not Revoked otherwise InvalidState;
+        Hash none;
+        change(c, Revoked, reasonCode, caller.address, none);
+    }
+
+    // ---- Reads ----
+
+    public view function status(Hash id) returns CredentialStatus {
+        return load(id);
+    }
+
+    // Active and not yet expired.
+    public view function isCurrent(Hash id) returns Boolean {
+        Optional of CredentialStatus found = credentials.get(id);
+        if not found.isSome {
+            return false;
+        }
+        CredentialStatus c = found.value;
+        return c.status is Active and Chain.protocolTime < c.expiresAtMs;
+    }
+
+    // True only if the credential is current, belongs to this subject commitment, and the
+    // signature is the issuer's over its claim: what a verifier checks against the credential
+    // the holder presents.
+    public view function verify(Hash id, Hash subjectCommitment, Bytes[64] signature)
+        returns Boolean
+    {
+        if not isCurrent(id) {
+            return false;
+        }
+        CredentialStatus c = credentials.get(id).value;
+        if c.subjectCommitment is not subjectCommitment {
+            return false;
+        }
+        return verifyEd25519(c.issuerKey, claimOf(c), signature);
+    }
+
+    // The digest the issuer signed for this credential.
+    public view function claimHash(Hash id) returns Hash {
+        return claimOf(load(id));
+    }
+
+    public view function credentialType(Hash id) returns CredentialType {
+        Optional of CredentialType found = types.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    public view function isCommitmentUsed(Hash commitment) returns Boolean {
+        return commitments.contains(commitment);
+    }
+
+    // The ABS-014 role an institution's representative needs to issue, suspend, reinstate
+    // and revoke.
+    public view function issuerRole() returns Hash {
+        return blake3("abs.role.identity.issuer");
+    }
+
+    public view function isGovernor(Address account) returns Boolean {
+        for each governor in governors {
+            if governor is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public view function governorSet() returns List of Address max MaxGovernors {
+        return governors;
+    }
+
+    public view function governorThreshold() returns UInt8 {
+        return threshold;
+    }
+
+    public view function governorEpoch() returns UInt64 {
+        return epoch;
+    }
+
+    public view function approvalWindowBlocks() returns UInt64 {
+        return approvalWindow;
+    }
+
+    public view function institutionRegistry() returns Address {
+        return institutions;
+    }
+
+    public view function approvalOf(Hash action) returns Approval {
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            return found.value;
+        }
+        Approval none;
+        return none;
+    }
+
+    public view function isExecuted(Hash action) returns Boolean {
+        return executed.contains(action);
+    }
+
+    // ---- Internals ----
+
+    // The credential, if the caller represents its issuer with the issuer role now.
+    private function issuerOnly(Address caller, Hash id) returns CredentialStatus
+        calls contracts
+    {
+        CredentialStatus c = load(id);
+        Boolean representative = InstitutionRegistry(institutions).isRepresentative(c.issuer,
+            caller, issuerRole());
+        require representative otherwise RoleMissing;
+        return c;
+    }
+
+    private function change(CredentialStatus c, CredentialState next, UInt16 reasonCode,
+        Address actor, Hash basis) changes storage, emits events
+    {
+        CredentialState previous = c.status;
+        c.status = next;
+        c.reasonCode = reasonCode;
+        c.changedAtMs = Chain.protocolTime;
+        credentials.put(c.credentialId, c);
+        emit CredentialStatusChanged(Standard, ImplVersion, c.credentialId, actor, nextSeq(),
+            previous, next, reasonCode, basis);
+    }
+
+    private function claimOf(CredentialStatus c) returns Hash {
+        Claim claim;
+        claim.kind = "abs013.credential";
+        claim.chain = Chain.id;
+        claim.register = Chain.contract;
+        claim.credentialId = c.credentialId;
+        claim.issuer = c.issuer;
+        claim.subjectCommitment = c.subjectCommitment;
+        claim.credentialType = c.credentialType;
+        claim.schema = c.schema;
+        claim.expiresAtMs = c.expiresAtMs;
+        return hashOf(claim);
+    }
+
+    private function allowed(CredentialType t, Hash issuer) returns Boolean {
+        for each candidate in t.issuers {
+            if candidate is issuer {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function checkReason(UInt16 reasonCode) {
+        require reasonCode >= 1 otherwise InvalidInput;
+        require reasonCode <= MaxReason otherwise InvalidInput;
+    }
+
+    private function authorise(Address caller, Text max 48 kind, Hash params, Hash reference)
+        changes storage
+    {
+        require isGovernor(caller) otherwise Unauthorized;
+        Hash action = actionHash(kind, params, reference);
+        require not executed.contains(action) otherwise Replay;
+        Optional of Approval found = approvals.get(action);
+        require found.isSome otherwise ThresholdNotMet;
+        Approval standing = found.value;
+        require standing.count >= threshold otherwise ThresholdNotMet;
+        require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+            otherwise Expired;
+        executed.put(action, true);
+        approvals.remove(action);
+    }
+
+    private function approvalKey(Hash action, Address governor) returns Hash {
+        ApprovalKey key;
+        key.action = action;
+        key.governor = governor;
+        return hashOf(key);
+    }
+
+    private function load(Hash id) returns CredentialStatus {
+        Optional of CredentialStatus found = credentials.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function checkGovernorSet(List of Address max MaxGovernors set, UInt8 m) {
+        require set.length > 0 otherwise InvalidInput;
+        require m >= 1 otherwise InvalidInput;
+        require UInt64(m) <= set.length otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each governor in set {
+            i = i + 1;
+            require governor is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in set {
+                j = j + 1;
+                if j > i {
+                    require governor is not other otherwise AlreadyExists;
+                }
+            }
+        }
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

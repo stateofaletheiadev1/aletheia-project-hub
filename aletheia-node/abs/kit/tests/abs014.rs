@@ -407,6 +407,10 @@ impl World {
         self.view_bool("isRepresentative", cat(&[id, &self.addr(who), role]))
     }
 
+    fn has_key(&self, id: &[u8; 32], key: &[u8; 32]) -> bool {
+        self.view_bool("hasKey", cat(&[id, key]))
+    }
+
     fn history_head(&self) -> [u8; 32] {
         self.view_hash("historyHeadHash", Vec::new())
     }
@@ -919,6 +923,8 @@ fn c11_status_transitions_follow_the_allow_list_and_dissolution_is_final() {
 
     let r = step(&mut w, "abs014.reinstate", 20);
     w.refused(&r, "InvalidState");
+    assert!(w.has_key(&id, &[7; 32]) && w.has_key(&id, &[8; 32]));
+    assert!(!w.has_key(&id, &[9; 32]) && !w.has_key(&[1; 32], &[7; 32]));
     let r = step(&mut w, "abs014.suspend", 21);
     assert_eq!(r.status, ReceiptStatus::Success, "{r:?}");
     assert_eq!(w.status(&id), SUSPENDED);
@@ -926,12 +932,17 @@ fn c11_status_transitions_follow_the_allow_list_and_dissolution_is_final() {
         !w.is_rep(&id, ADMIN_A, &key_role()),
         "suspended: no one represents it"
     );
+    assert!(
+        !w.has_key(&id, &[7; 32]),
+        "suspended: its keys do not count"
+    );
     let r = step(&mut w, "abs014.suspend", 22);
     w.refused(&r, "InvalidState");
     let r = step(&mut w, "abs014.reinstate", 23);
     assert_eq!(r.status, ReceiptStatus::Success, "{r:?}");
     assert_eq!(w.status(&id), ACTIVE);
     assert!(w.is_rep(&id, ADMIN_A, &key_role()));
+    assert!(w.has_key(&id, &[7; 32]));
 
     let r = step(&mut w, "abs014.dissolve", 24);
     assert_eq!(r.status, ReceiptStatus::Success, "{r:?}");
@@ -967,6 +978,7 @@ fn c11_status_transitions_follow_the_allow_list_and_dissolution_is_final() {
     let r = w.register(&again);
     w.refused(&r, "ShortCodeTaken");
     assert!(!w.is_rep(&id, ADMIN_A, &key_role()));
+    assert!(!w.has_key(&id, &[7; 32]));
 }
 
 // ---------------------------------------------------------------- key rotation

@@ -152,6 +152,24 @@ owner = "authority"
 meaning = "The timelock delay has not passed."
 
 [[error]]
+code = 13001
+name = "CommitmentReused"
+owner = "abs-013"
+meaning = "The subject commitment is already used by another credential; commitments are salted per credential."
+
+[[error]]
+code = 13002
+name = "IssuerNotAllowed"
+owner = "abs-013"
+meaning = "The institution is not an issuer of this credential type."
+
+[[error]]
+code = 13003
+name = "IssuerKeyUnknown"
+owner = "abs-013"
+meaning = "The signing key is not a current key of the issuing institution in ABS-014."
+
+[[error]]
 code = 14001
 name = "ShortCodeTaken"
 owner = "abs-014"
