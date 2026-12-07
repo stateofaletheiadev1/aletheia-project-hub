@@ -1,0 +1,987 @@
+// Abs001FungibleAsset: ABS-001, a fungible asset with exact accounting
+// (docs/abs/standards/ABS-001.md).
+//
+// Balances move only by transfer, by issuance, by destruction and by migration to a successor;
+// no routine sets a balance, the supply or an allowance to a chosen value. The supply is the
+// exact sum of the balances and never exceeds the cap. Allowances change by compare-and-set,
+// so a spender cannot spend an old allowance and a new one.
+//
+// Two separate sets hold power, each by M-of-N approval (architecture section 8), and no
+// address is in both: the issuers hold the issuance capability (issue, and destroy where the
+// deployment allows it); the governors administer (replace either set, renounce issuance, and
+// retire the asset to a successor after a delay any one governor can stop). A deployment with
+// no issuers has a fixed supply; one with no governors can never change hands or retire.
+contract Abs001FungibleAsset {
+    version 0.2;
+    uses Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 1;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    constant MaxMembers = 16;
+    constant MaxAllocations = 16;
+    constant MaxClaims = 16;
+    constant MaxDecimals = 18;
+    constant MinApprovalWindow = 10;
+    constant MinRetirementDelayMs = 604800000;
+    constant MaxRetirementDelayMs = 2592000000;
+    constant GovernorSet = 1;
+    constant IssuerSet = 2;
+    // 2^127 - 1. The VM loads integer constants through a signed 128-bit value, so 2^128 - 1
+    // is computed from it (unlimited) rather than written as a literal.
+    constant HalfRange = 170141183460469231731687303715884105727;
+
+    // What this contract asks of its predecessor and of a successor; both are ABS-001 assets.
+    interface Peer {
+        function absInfo() returns AbsInfo;
+        function predecessorOf() returns Optional of Address;
+        function retiredTo() returns Optional of Address;
+        function balanceOf(Address holder) returns UInt128;
+        function totalSupply() returns UInt128;
+        function maxSupply() returns Optional of UInt128;
+        function release(Signer caller, Address holder, UInt128 amount);
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    // Fixed at deployment.
+    record Settings {
+        Text max 64 assetName;
+        Text max 16 assetSymbol;
+        UInt8 assetDecimals;
+        // Nothing: no cap.
+        Optional of UInt128 cap;
+        Boolean rejectSelfTransfer;
+        // An allowance of 2^128 - 1 is not spent down.
+        Boolean allowUnlimited;
+        // Holders may destroy their own units.
+        Boolean holderDestroy;
+        // The issuers may destroy units of any holder, with a basis, by M-of-N.
+        Boolean authorityDestroy;
+    }
+
+    record Roles {
+        List of Address max MaxMembers governors;
+        UInt8 governorThreshold;
+        List of Address max MaxMembers issuers;
+        UInt8 issuerThreshold;
+        UInt64 approvalWindow;
+        UInt64 retirementDelayMs;
+    }
+
+    record Allocation {
+        Address holder;
+        UInt128 amount;
+    }
+
+    record Issuance {
+        Address recipient;
+        UInt128 amount;
+        Hash ref;
+        Reference basis;
+    }
+
+    record Destruction {
+        Address holder;
+        UInt128 amount;
+        Hash ref;
+        Reference basis;
+    }
+
+    record MemberChange {
+        List of Address max MaxMembers members;
+        UInt8 threshold;
+        Reference basis;
+    }
+
+    record Renunciation {
+        Reference basis;
+    }
+
+    record Retirement {
+        Address successor;
+        Hash codeHash;
+        Reference basis;
+    }
+
+    record PendingRetirement {
+        Address successor;
+        Hash codeHash;
+        UInt64 readyAtMs;
+        Hash basis;
+    }
+
+    record AllowanceKey {
+        Address holder;
+        Address spender;
+    }
+
+    record RefKey {
+        Address actor;
+        Hash ref;
+    }
+
+    record Action {
+        Text max 48 kind;
+        UInt32 chain;
+        Address asset;
+        UInt8 set;
+        UInt64 setEpoch;
+        Hash params;
+        Hash reference;
+    }
+
+    record Approval {
+        UInt8 count;
+        UInt64 firstHeight;
+    }
+
+    record ApprovalKey {
+        Hash action;
+        Address member;
+    }
+
+    record SetAction {
+        UInt8 set;
+        Hash action;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot hold units or a role.";
+    error ZeroAmount "ABS 4: The amount must be positive.";
+    error Overflow "ABS 5: The supply would exceed 2^128 - 1.";
+    error NotFound "ABS 9: No such approval or retirement.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The asset's state does not allow this.";
+    error Expired "ABS 12: The approvals have expired.";
+    error Replay "ABS 16: This reference or action has already been used.";
+    error InsufficientBalance "ABS 17: The holder does not hold enough.";
+    error InsufficientAllowance "ABS 18: The allowance does not cover the amount.";
+    error ThresholdNotMet "ABS 102: Not enough approvals.";
+    error TimelockActive "ABS 103: The retirement delay has not run yet.";
+    error AllowanceChanged "ABS 1001: The allowance is not the value the caller expected.";
+    error SupplyCapExceeded "ABS 1002: The supply would exceed the asset's cap.";
+    error AssetRetired "ABS 1003: The asset has been retired recipient its successor.";
+    error IssuanceDisabled "ABS 1004: The asset has no issuance capability.";
+    error DestructionDisabled "ABS 1005: The asset does not allow this destruction.";
+    error SelfTransfer "ABS 1006: The asset refuses transfers recipient the sender.";
+    error SuccessorUnverified "ABS 1007: The successor is not an ABS-001 asset with the code named that succeeds this one.";
+
+    event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 set, UInt8 approvals);
+    event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 set, UInt8 approvals);
+    event Transferred(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address from, Address recipient, UInt128 amount);
+    event Approved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address holder, Address spender, UInt128 previous, UInt128 amount);
+    event Issued(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address recipient, UInt128 amount, Hash basis);
+    event Destroyed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address holder, UInt128 amount, Boolean byAuthority, Hash basis);
+    event MembersReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 set, UInt64 setEpoch, UInt8 threshold, Hash basis);
+    event IssuanceRenounced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash basis);
+    event RetirementScheduled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address successor, Hash codeHash, UInt64 readyAtMs, Hash basis);
+    event RetirementCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address successor);
+    event Retired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address successor, UInt128 supply);
+    event Released(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address holder, UInt128 amount);
+    event Migrated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address holder, UInt128 amount);
+    event PredecessorRetired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address predecessor);
+
+    private Settings settings;
+    private UInt128 supply;
+    private Map of Address to UInt128 balances;
+    private Map of Hash to UInt128 allowances;
+    // References used by each actor; never removed.
+    private Map of Hash to Boolean usedRefs;
+    private List of Address max MaxMembers governors;
+    private UInt8 governorThreshold;
+    private UInt64 governorEpoch;
+    private List of Address max MaxMembers issuers;
+    private UInt8 issuerThreshold;
+    private UInt64 issuerEpoch;
+    private UInt64 approvalWindow;
+    private UInt64 retirementDelayMs;
+    private Map of Hash to Approval approvals;
+    private Map of Hash to Boolean approvedBy;
+    private Map of Hash to Boolean executed;
+    private Optional of PendingRetirement pendingRetirement;
+    private Optional of Address successor;
+    private Optional of Address predecessor;
+    private Boolean predecessorRetired;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    // create_asset: the fixed settings, the two sets, the initial holders, and, for a successor,
+    // the asset it succeeds.
+    constructor(Signer caller, Settings s, Roles r,
+        List of Allocation max MaxAllocations initial, Optional of Address predecessorAsset)
+        changes storage, emits events
+    {
+        require s.assetName.length > 0 otherwise InvalidInput;
+        require s.assetSymbol.length > 0 otherwise InvalidInput;
+        require s.assetDecimals <= MaxDecimals otherwise InvalidInput;
+        if s.cap.isSome {
+            require s.cap.value > 0 otherwise InvalidInput;
+        }
+        checkSet(r.governors, r.governorThreshold);
+        checkSet(r.issuers, r.issuerThreshold);
+        checkDisjoint(r.governors, r.issuers);
+        if s.authorityDestroy {
+            require r.issuers.length > 0 otherwise InvalidInput;
+        }
+        require r.approvalWindow >= MinApprovalWindow otherwise InvalidInput;
+        require r.retirementDelayMs >= MinRetirementDelayMs otherwise InvalidInput;
+        require r.retirementDelayMs <= MaxRetirementDelayMs otherwise InvalidInput;
+        Address zero;
+        if predecessorAsset.isSome {
+            require predecessorAsset.value is not zero otherwise ZeroAddress;
+        }
+        settings = s;
+        supply = 0;
+        governors = r.governors;
+        governorThreshold = r.governorThreshold;
+        governorEpoch = 1;
+        issuers = r.issuers;
+        issuerThreshold = r.issuerThreshold;
+        issuerEpoch = 1;
+        approvalWindow = r.approvalWindow;
+        retirementDelayMs = r.retirementDelayMs;
+        pendingRetirement = Nothing;
+        successor = Nothing;
+        predecessor = predecessorAsset;
+        predecessorRetired = false;
+        eventSeq = 0;
+        Hash none;
+        for each a in initial {
+            require a.amount > 0 otherwise ZeroAmount;
+            credit(a.holder, a.amount);
+            emit Issued(Standard, ImplVersion, none, caller.address, nextSeq(), a.holder,
+                a.amount, none);
+        }
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("actionHash(Text max 48,UInt8,Hash,Hash)->Hash");
+        own.add("allowance(Address,Address)->UInt128");
+        own.add("approvalOf(UInt8,Hash)->Approval");
+        own.add("approve(Signer,Hash)");
+        own.add("approveSpender(Signer,Address,UInt128,UInt128)");
+        own.add("assetSettings()->Settings");
+        own.add("balanceOf(Address)->UInt128");
+        own.add("cancelRetirement(Signer)");
+        own.add("claim(Signer,List of Address max 16)");
+        own.add("completeRetirement(Signer)");
+        own.add("confirmPredecessorRetired(Signer)");
+        own.add("decimals()->UInt8");
+        own.add("destroy(Signer,UInt128,Hash)");
+        own.add("destroyByAuthority(Signer,Destruction,Hash)");
+        own.add("governorSet()->List of Address max 16");
+        own.add("isExecuted(Hash)->Boolean");
+        own.add("isRefUsed(Address,Hash)->Boolean");
+        own.add("issue(Signer,Issuance,Hash)");
+        own.add("issuerSet()->List of Address max 16");
+        own.add("maxSupply()->Optional of UInt128");
+        own.add("migrationComplete(Address)->Boolean");
+        own.add("name()->Text max 64");
+        own.add("pendingRetirementOf()->Optional of PendingRetirement");
+        own.add("predecessorOf()->Optional of Address");
+        own.add("release(Signer,Address,UInt128)");
+        own.add("renounceIssuance(Signer,Renunciation,Hash)");
+        own.add("replaceGovernors(Signer,MemberChange,Hash)");
+        own.add("replaceIssuers(Signer,MemberChange,Hash)");
+        own.add("retiredTo()->Optional of Address");
+        own.add("revokeApproval(Signer,Hash)");
+        own.add("scheduleRetirement(Signer,Retirement,Hash)");
+        own.add("setEpochOf(UInt8)->UInt64");
+        own.add("setThresholdOf(UInt8)->UInt8");
+        own.add("storageLayout()->UInt64");
+        own.add("symbol()->Text max 16");
+        own.add("totalSupply()->UInt128");
+        own.add("transferFrom(Signer,Address,Address,UInt128,Hash)");
+        own.add("transferTo(Signer,Address,UInt128,Hash)");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Holders ----
+
+    // `ref`, if not zero, is the caller's own reference for the transfer; each is used once.
+    public function transferTo(Signer caller, Address recipient, UInt128 amount, Hash ref)
+        changes storage, emits events
+    {
+        requireLive();
+        useRef(caller.address, ref);
+        shift(caller.address, recipient, amount, ref, caller.address);
+    }
+
+    // Spends exactly `amount` of the holder's allowance to the caller, unless the allowance is
+    // unlimited and the deployment allows that.
+    public function transferFrom(Signer caller, Address holder, Address recipient, UInt128 amount,
+        Hash ref) changes storage, emits events
+    {
+        requireLive();
+        useRef(caller.address, ref);
+        Hash key = allowanceKey(holder, caller.address);
+        UInt128 allowed = allowance(holder, caller.address);
+        require allowed >= amount otherwise InsufficientAllowance;
+        if not (settings.allowUnlimited and allowed is unlimited()) {
+            UInt128 left = allowed - amount;
+            if left is 0 {
+                allowances.remove(key);
+            } else {
+                allowances.put(key, left);
+            }
+        }
+        shift(holder, recipient, amount, ref, caller.address);
+    }
+
+    // Compare-and-set: the allowance changes only if it is still `current`.
+    public function approveSpender(Signer caller, Address spender, UInt128 current,
+        UInt128 amount) changes storage, emits events
+    {
+        requireLive();
+        Address zero;
+        require spender is not zero otherwise ZeroAddress;
+        require spender is not caller.address otherwise InvalidInput;
+        if amount is unlimited() {
+            require settings.allowUnlimited otherwise InvalidInput;
+        }
+        UInt128 previous = allowance(caller.address, spender);
+        require previous is current otherwise AllowanceChanged;
+        Hash key = allowanceKey(caller.address, spender);
+        if amount is 0 {
+            allowances.remove(key);
+        } else {
+            allowances.put(key, amount);
+        }
+        Hash none;
+        emit Approved(Standard, ImplVersion, none, caller.address, nextSeq(), caller.address,
+            spender, previous, amount);
+    }
+
+    public function destroy(Signer caller, UInt128 amount, Hash ref)
+        changes storage, emits events
+    {
+        requireLive();
+        require settings.holderDestroy otherwise DestructionDisabled;
+        useRef(caller.address, ref);
+        debit(caller.address, amount);
+        Hash none;
+        emit Destroyed(Standard, ImplVersion, ref, caller.address, nextSeq(), caller.address,
+            amount, false, none);
+    }
+
+    // ---- Approvals (architecture section 8) ----
+
+    // The sets are disjoint, so an approval counts in the one set the caller belongs to.
+    public view function actionHash(Text max 48 kind, UInt8 set, Hash params, Hash reference)
+        returns Hash
+    {
+        Action action;
+        action.kind = kind;
+        action.chain = Chain.id;
+        action.asset = Chain.contract;
+        action.set = set;
+        action.setEpoch = setEpochOf(set);
+        action.params = params;
+        action.reference = reference;
+        return hashOf(action);
+    }
+
+    public function approve(Signer caller, Hash action) changes storage, emits events {
+        UInt8 set = setOfMember(caller.address);
+        require not executed.contains(action) otherwise Replay;
+        Hash k = approvalKey(action, caller.address);
+        require not approvedBy.contains(k) otherwise AlreadyExists;
+        Hash slot = setAction(set, action);
+        Approval standing;
+        Optional of Approval found = approvals.get(slot);
+        if found.isSome {
+            standing = found.value;
+            require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+                otherwise Expired;
+        } else {
+            standing.count = 0;
+            standing.firstHeight = UInt64(Chain.height);
+        }
+        standing.count = standing.count + 1;
+        approvals.put(slot, standing);
+        approvedBy.put(k, true);
+        emit ActionApproved(Standard, ImplVersion, action, caller.address, nextSeq(), set,
+            standing.count);
+    }
+
+    public function revokeApproval(Signer caller, Hash action) changes storage, emits events {
+        UInt8 set = setOfMember(caller.address);
+        require not executed.contains(action) otherwise Replay;
+        Hash k = approvalKey(action, caller.address);
+        require approvedBy.contains(k) otherwise NotFound;
+        Hash slot = setAction(set, action);
+        Approval standing = approvals.get(slot).value;
+        standing.count = standing.count - 1;
+        approvedBy.remove(k);
+        if standing.count is 0 {
+            approvals.remove(slot);
+        } else {
+            approvals.put(slot, standing);
+        }
+        emit ApprovalRevoked(Standard, ImplVersion, action, caller.address, nextSeq(), set,
+            standing.count);
+    }
+
+    // ---- Issuers ----
+
+    public function issue(Signer caller, Issuance i, Hash reference)
+        changes storage, emits events
+    {
+        requireLive();
+        require issuers.length > 0 otherwise IssuanceDisabled;
+        authorise(caller.address, IssuerSet, "abs001.issue", hashOf(i), reference);
+        require i.amount > 0 otherwise ZeroAmount;
+        require i.basis.uri.length > 0 otherwise InvalidInput;
+        credit(i.recipient, i.amount);
+        emit Issued(Standard, ImplVersion, i.ref, caller.address, nextSeq(), i.recipient, i.amount,
+            i.basis.digest);
+    }
+
+    public function destroyByAuthority(Signer caller, Destruction d, Hash reference)
+        changes storage, emits events
+    {
+        requireLive();
+        require settings.authorityDestroy and issuers.length > 0 otherwise DestructionDisabled;
+        authorise(caller.address, IssuerSet, "abs001.destroy", hashOf(d), reference);
+        require d.basis.uri.length > 0 otherwise InvalidInput;
+        debit(d.holder, d.amount);
+        emit Destroyed(Standard, ImplVersion, d.ref, caller.address, nextSeq(), d.holder,
+            d.amount, true, d.basis.digest);
+    }
+
+    // ---- Governors ----
+
+    public function replaceGovernors(Signer caller, MemberChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, GovernorSet, "abs001.replaceGovernors", hashOf(c), reference);
+        require c.members.length > 0 otherwise InvalidInput;
+        checkSet(c.members, c.threshold);
+        checkDisjoint(c.members, issuers);
+        governors = c.members;
+        governorThreshold = c.threshold;
+        governorEpoch = governorEpoch + 1;
+        Hash none;
+        emit MembersReplaced(Standard, ImplVersion, none, caller.address, nextSeq(), GovernorSet,
+            governorEpoch, c.threshold, c.basis.digest);
+    }
+
+    // Issuance, once renounced, cannot come back: replacing an empty issuer set is refused.
+    public function replaceIssuers(Signer caller, MemberChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, GovernorSet, "abs001.replaceIssuers", hashOf(c), reference);
+        require issuers.length > 0 otherwise IssuanceDisabled;
+        require c.members.length > 0 otherwise InvalidInput;
+        checkSet(c.members, c.threshold);
+        checkDisjoint(governors, c.members);
+        issuers = c.members;
+        issuerThreshold = c.threshold;
+        issuerEpoch = issuerEpoch + 1;
+        Hash none;
+        emit MembersReplaced(Standard, ImplVersion, none, caller.address, nextSeq(), IssuerSet,
+            issuerEpoch, c.threshold, c.basis.digest);
+    }
+
+    // Fixes the supply for good.
+    public function renounceIssuance(Signer caller, Renunciation n, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, GovernorSet, "abs001.renounceIssuance", hashOf(n), reference);
+        require issuers.length > 0 otherwise IssuanceDisabled;
+        require n.basis.uri.length > 0 otherwise InvalidInput;
+        List of Address max MaxMembers none;
+        issuers = none;
+        issuerThreshold = 0;
+        issuerEpoch = issuerEpoch + 1;
+        Hash zero;
+        emit IssuanceRenounced(Standard, ImplVersion, zero, caller.address, nextSeq(),
+            n.basis.digest);
+    }
+
+    // ---- Retirement to a successor (the predecessor side) ----
+
+    // Opens the delay after which the asset stops and its holders move to `successor`.
+    public function scheduleRetirement(Signer caller, Retirement t, Hash reference)
+        changes storage, emits events, calls contracts
+    {
+        requireLive();
+        authorise(caller.address, GovernorSet, "abs001.retire", hashOf(t), reference);
+        require not pendingRetirement.isSome otherwise InvalidState;
+        require t.basis.uri.length > 0 otherwise InvalidInput;
+        checkSuccessor(t.successor, t.codeHash);
+        PendingRetirement p;
+        p.successor = t.successor;
+        p.codeHash = t.codeHash;
+        p.readyAtMs = Chain.protocolTime + retirementDelayMs;
+        p.basis = t.basis.digest;
+        pendingRetirement = some(p);
+        Hash none;
+        emit RetirementScheduled(Standard, ImplVersion, none, caller.address, nextSeq(),
+            t.successor, t.codeHash, p.readyAtMs, p.basis);
+    }
+
+    // Any one governor can stop a scheduled retirement.
+    public function cancelRetirement(Signer caller) changes storage, emits events {
+        require isIn(governors, caller.address) otherwise Unauthorized;
+        require pendingRetirement.isSome otherwise NotFound;
+        PendingRetirement p = pendingRetirement.value;
+        Address s = p.successor;
+        pendingRetirement = Nothing;
+        Hash none;
+        emit RetirementCancelled(Standard, ImplVersion, none, caller.address, nextSeq(), s);
+    }
+
+    // Anyone, once the delay has run; the successor is checked again.
+    public function completeRetirement(Signer caller)
+        changes storage, emits events, calls contracts
+    {
+        requireLive();
+        require pendingRetirement.isSome otherwise NotFound;
+        PendingRetirement p = pendingRetirement.value;
+        require Chain.protocolTime >= p.readyAtMs otherwise TimelockActive;
+        checkSuccessor(p.successor, p.codeHash);
+        successor = some(p.successor);
+        pendingRetirement = Nothing;
+        Hash none;
+        emit Retired(Standard, ImplVersion, none, caller.address, nextSeq(), p.successor, supply);
+    }
+
+    // Called by the successor only: gives up a holder's whole balance, `amount`, which the
+    // successor credits to the same holder.
+    public function release(Signer caller, Address holder, UInt128 amount)
+        changes storage, emits events
+    {
+        require successor.isSome otherwise InvalidState;
+        Address next = successor.value;
+        require caller.address is next otherwise Unauthorized;
+        require amount > 0 otherwise ZeroAmount;
+        require balanceOf(holder) is amount otherwise InvalidInput;
+        balances.remove(holder);
+        supply = supply - amount;
+        Hash none;
+        emit Released(Standard, ImplVersion, none, caller.address, nextSeq(), holder, amount);
+    }
+
+    // ---- Migration from a predecessor (the successor side) ----
+
+    // Anyone, for up to 16 holders: each holder's balance at the predecessor moves here, to
+    // the same holder.
+    public function claim(Signer caller, List of Address max MaxClaims holders)
+        changes storage, emits events, calls contracts
+    {
+        requireLive();
+        require predecessor.isSome otherwise InvalidState;
+        require holders.length > 0 otherwise InvalidInput;
+        Address from = predecessor.value;
+        for each holder in holders {
+            UInt128 amount = Peer(from).balanceOf(holder);
+            if amount > 0 {
+                Peer(from).release(holder, amount);
+                credit(holder, amount);
+                Hash none;
+                emit Migrated(Standard, ImplVersion, none, caller.address, nextSeq(), holder,
+                    amount);
+            }
+        }
+    }
+
+    // Anyone: records that the predecessor has retired to this asset (ABS-028 reads it).
+    public function confirmPredecessorRetired(Signer caller)
+        changes storage, emits events, calls contracts
+    {
+        require predecessor.isSome otherwise InvalidState;
+        require not predecessorRetired otherwise AlreadyExists;
+        Address from = predecessor.value;
+        Optional of Address target = Peer(from).retiredTo();
+        require target.isSome otherwise InvalidState;
+        require target.value is Chain.contract otherwise InvalidState;
+        predecessorRetired = true;
+        Hash none;
+        emit PredecessorRetired(Standard, ImplVersion, none, caller.address, nextSeq(), from);
+    }
+
+    // ---- Reads ----
+
+    public view function name() returns Text max 64 {
+        return settings.assetName;
+    }
+
+    public view function symbol() returns Text max 16 {
+        return settings.assetSymbol;
+    }
+
+    public view function decimals() returns UInt8 {
+        return settings.assetDecimals;
+    }
+
+    public view function totalSupply() returns UInt128 {
+        return supply;
+    }
+
+    public view function maxSupply() returns Optional of UInt128 {
+        return settings.cap;
+    }
+
+    public view function assetSettings() returns Settings {
+        return settings;
+    }
+
+    public view function balanceOf(Address holder) returns UInt128 {
+        Optional of UInt128 found = balances.get(holder);
+        if found.isSome {
+            return found.value;
+        }
+        return 0;
+    }
+
+    public view function allowance(Address holder, Address spender) returns UInt128 {
+        Optional of UInt128 found = allowances.get(allowanceKey(holder, spender));
+        if found.isSome {
+            return found.value;
+        }
+        return 0;
+    }
+
+    public view function isRefUsed(Address actor, Hash ref) returns Boolean {
+        return usedRefs.contains(refKey(actor, ref));
+    }
+
+    public view function governorSet() returns List of Address max MaxMembers {
+        return governors;
+    }
+
+    public view function issuerSet() returns List of Address max MaxMembers {
+        return issuers;
+    }
+
+    public view function setThresholdOf(UInt8 set) returns UInt8 {
+        if set is IssuerSet {
+            return issuerThreshold;
+        }
+        return governorThreshold;
+    }
+
+    public view function setEpochOf(UInt8 set) returns UInt64 {
+        if set is IssuerSet {
+            return issuerEpoch;
+        }
+        return governorEpoch;
+    }
+
+    public view function approvalOf(UInt8 set, Hash action) returns Approval {
+        Optional of Approval found = approvals.get(setAction(set, action));
+        if found.isSome {
+            return found.value;
+        }
+        Approval none;
+        return none;
+    }
+
+    public view function isExecuted(Hash action) returns Boolean {
+        return executed.contains(action);
+    }
+
+    public view function pendingRetirementOf() returns Optional of PendingRetirement {
+        return pendingRetirement;
+    }
+
+    public view function retiredTo() returns Optional of Address {
+        return successor;
+    }
+
+    public view function predecessorOf() returns Optional of Address {
+        return predecessor;
+    }
+
+    // ABS-028 successor interface.
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    // True once `from` is this asset's predecessor and has retired to it; holders then move
+    // their balances with `claim` at any time.
+    public view function migrationComplete(Address from) returns Boolean {
+        if not predecessor.isSome {
+            return false;
+        }
+        return predecessor.value is from and predecessorRetired;
+    }
+
+    // ---- Internals ----
+
+    // 2^128 - 1: the largest supply, and the allowance that is never spent down where the
+    // deployment allows it.
+    private function unlimited() returns UInt128 {
+        UInt128 half = HalfRange;
+        return half * 2 + 1;
+    }
+
+    private function requireLive() {
+        require not successor.isSome otherwise AssetRetired;
+    }
+
+    private function shift(Address from, Address recipient, UInt128 amount, Hash ref, Address actor)
+        changes storage, emits events
+    {
+        Address zero;
+        require recipient is not zero otherwise ZeroAddress;
+        require recipient is not Chain.contract otherwise InvalidInput;
+        require amount > 0 otherwise ZeroAmount;
+        if settings.rejectSelfTransfer {
+            require from is not recipient otherwise SelfTransfer;
+        }
+        UInt128 held = balanceOf(from);
+        require held >= amount otherwise InsufficientBalance;
+        if held is amount {
+            balances.remove(from);
+        } else {
+            balances.put(from, held - amount);
+        }
+        balances.put(recipient, balanceOf(recipient) + amount);
+        emit Transferred(Standard, ImplVersion, ref, actor, nextSeq(), from, recipient, amount);
+    }
+
+    // Adds new units: the supply grows by exactly `amount`, within the cap.
+    private function credit(Address recipient, UInt128 amount) changes storage {
+        Address zero;
+        require recipient is not zero otherwise ZeroAddress;
+        require recipient is not Chain.contract otherwise InvalidInput;
+        require amount <= unlimited() - supply otherwise Overflow;
+        UInt128 next = supply + amount;
+        if settings.cap.isSome {
+            require next <= settings.cap.value otherwise SupplyCapExceeded;
+        }
+        supply = next;
+        balances.put(recipient, balanceOf(recipient) + amount);
+    }
+
+    // Removes units: the supply shrinks by exactly `amount`.
+    private function debit(Address holder, UInt128 amount) changes storage {
+        require amount > 0 otherwise ZeroAmount;
+        UInt128 held = balanceOf(holder);
+        require held >= amount otherwise InsufficientBalance;
+        if held is amount {
+            balances.remove(holder);
+        } else {
+            balances.put(holder, held - amount);
+        }
+        supply = supply - amount;
+    }
+
+    private function useRef(Address actor, Hash ref) changes storage {
+        Hash zero;
+        if ref is not zero {
+            Hash k = refKey(actor, ref);
+            require not usedRefs.contains(k) otherwise Replay;
+            usedRefs.put(k, true);
+        }
+    }
+
+    // The successor runs code `codeHash`, is an ABS-001 asset of the same major version, names
+    // this asset as its predecessor, and has room under its cap for every unit held here.
+    private function checkSuccessor(Address next, Hash codeHash) calls contracts {
+        Address zero;
+        require next is not zero otherwise ZeroAddress;
+        require next is not Chain.contract otherwise SuccessorUnverified;
+        Optional of Hash code = codeHashOf(next);
+        require code.isSome otherwise SuccessorUnverified;
+        require code.value is codeHash otherwise SuccessorUnverified;
+        Optional of AbsInfo info = try Peer(next).absInfo();
+        require info.isSome otherwise SuccessorUnverified;
+        AbsInfo i = info.value;
+        require i.standard is Standard otherwise SuccessorUnverified;
+        require i.specVersion div 4294967296 is SpecVersion div 4294967296
+            otherwise SuccessorUnverified;
+        Optional of Optional of Address back = try Peer(next).predecessorOf();
+        require back.isSome otherwise SuccessorUnverified;
+        Optional of Address named = back.value;
+        require named.isSome otherwise SuccessorUnverified;
+        require named.value is Chain.contract otherwise SuccessorUnverified;
+        Optional of Optional of UInt128 capped = try Peer(next).maxSupply();
+        require capped.isSome otherwise SuccessorUnverified;
+        Optional of UInt128 cap = capped.value;
+        if cap.isSome {
+            Optional of UInt128 theirs = try Peer(next).totalSupply();
+            require theirs.isSome otherwise SuccessorUnverified;
+            require cap.value >= theirs.value otherwise SuccessorUnverified;
+            require cap.value - theirs.value >= supply otherwise SuccessorUnverified;
+        }
+    }
+
+    private function authorise(Address caller, UInt8 set, Text max 48 kind, Hash params,
+        Hash reference) changes storage
+    {
+        UInt8 needed = governorThreshold;
+        if set is IssuerSet {
+            require isIn(issuers, caller) otherwise Unauthorized;
+            needed = issuerThreshold;
+        } else {
+            require isIn(governors, caller) otherwise Unauthorized;
+        }
+        Hash action = actionHash(kind, set, params, reference);
+        require not executed.contains(action) otherwise Replay;
+        Hash slot = setAction(set, action);
+        Optional of Approval found = approvals.get(slot);
+        require found.isSome otherwise ThresholdNotMet;
+        Approval standing = found.value;
+        require standing.count >= needed otherwise ThresholdNotMet;
+        require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+            otherwise Expired;
+        executed.put(action, true);
+        approvals.remove(slot);
+    }
+
+    private function setOfMember(Address account) returns UInt8 {
+        if isIn(governors, account) {
+            return GovernorSet;
+        }
+        require isIn(issuers, account) otherwise Unauthorized;
+        return IssuerSet;
+    }
+
+    private function isIn(List of Address max MaxMembers set, Address account) returns Boolean {
+        for each member in set {
+            if member is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function allowanceKey(Address holder, Address spender) returns Hash {
+        AllowanceKey key;
+        key.holder = holder;
+        key.spender = spender;
+        return hashOf(key);
+    }
+
+    private function refKey(Address actor, Hash ref) returns Hash {
+        RefKey key;
+        key.actor = actor;
+        key.ref = ref;
+        return hashOf(key);
+    }
+
+    private function setAction(UInt8 set, Hash action) returns Hash {
+        SetAction a;
+        a.set = set;
+        a.action = action;
+        return hashOf(a);
+    }
+
+    private function approvalKey(Hash action, Address member) returns Hash {
+        ApprovalKey key;
+        key.action = action;
+        key.member = member;
+        return hashOf(key);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    // Empty with threshold 0 (the set's powers unused), or 1 <= threshold <= members, all
+    // distinct and non-zero.
+    private function checkSet(List of Address max MaxMembers set, UInt8 m) {
+        if set.length is 0 {
+            require m is 0 otherwise InvalidInput;
+        } else {
+            require m >= 1 otherwise InvalidInput;
+        }
+        require UInt64(m) <= set.length otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each member in set {
+            i = i + 1;
+            require member is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in set {
+                j = j + 1;
+                if j > i {
+                    require member is not other otherwise AlreadyExists;
+                }
+            }
+        }
+    }
+
+    // No address both administers and issues.
+    private function checkDisjoint(List of Address max MaxMembers a,
+        List of Address max MaxMembers b)
+    {
+        for each member in a {
+            require not isIn(b, member) otherwise InvalidInput;
+        }
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

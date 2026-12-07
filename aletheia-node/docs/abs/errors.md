@@ -36,6 +36,18 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 102 | `ThresholdNotMet` | Fewer approvals than the threshold. |
 | 103 | `TimelockActive` | The timelock delay has not passed. |
 
+## ABS-001
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 1001 | `AllowanceChanged` | The allowance is not the value the caller expected (compare-and-set). |
+| 1002 | `SupplyCapExceeded` | Issuing would take the supply above the asset's cap. |
+| 1003 | `AssetRetired` | The asset has been retired to its successor and accepts no changes. |
+| 1004 | `IssuanceDisabled` | The asset has no issuance capability: fixed at deployment or renounced. |
+| 1005 | `DestructionDisabled` | The deployment does not allow this kind of destruction. |
+| 1006 | `SelfTransfer` | The deployment refuses transfers to the sender. |
+| 1007 | `SuccessorUnverified` | The successor is not an ABS-001 asset of the same major version, with the code named, that names this asset as its predecessor. |
+
 ## ABS-013
 
 | Code | Name | Meaning |

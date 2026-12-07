@@ -152,6 +152,48 @@ owner = "authority"
 meaning = "The timelock delay has not passed."
 
 [[error]]
+code = 1001
+name = "AllowanceChanged"
+owner = "abs-001"
+meaning = "The allowance is not the value the caller expected (compare-and-set)."
+
+[[error]]
+code = 1002
+name = "SupplyCapExceeded"
+owner = "abs-001"
+meaning = "Issuing would take the supply above the asset's cap."
+
+[[error]]
+code = 1003
+name = "AssetRetired"
+owner = "abs-001"
+meaning = "The asset has been retired to its successor and accepts no changes."
+
+[[error]]
+code = 1004
+name = "IssuanceDisabled"
+owner = "abs-001"
+meaning = "The asset has no issuance capability: fixed at deployment or renounced."
+
+[[error]]
+code = 1005
+name = "DestructionDisabled"
+owner = "abs-001"
+meaning = "The deployment does not allow this kind of destruction."
+
+[[error]]
+code = 1006
+name = "SelfTransfer"
+owner = "abs-001"
+meaning = "The deployment refuses transfers to the sender."
+
+[[error]]
+code = 1007
+name = "SuccessorUnverified"
+owner = "abs-001"
+meaning = "The successor is not an ABS-001 asset of the same major version, with the code named, that names this asset as its predecessor."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"
