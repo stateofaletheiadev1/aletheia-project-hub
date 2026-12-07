@@ -536,6 +536,36 @@ owner = "abs-017"
 meaning = "The budget line's uncommitted allocation is less than the amount."
 
 [[error]]
+code = 18001
+name = "BidMismatch"
+owner = "abs-018"
+meaning = "The revealed bid does not match its commitment."
+
+[[error]]
+code = 18002
+name = "PriceAboveCeiling"
+owner = "abs-018"
+meaning = "The bid's price is above the tender's maximum price."
+
+[[error]]
+code = 18003
+name = "ConflictedBidder"
+owner = "abs-018"
+meaning = "Committee members, the buyer and the tender's drafting officer cannot bid."
+
+[[error]]
+code = 18004
+name = "BidderNotEligible"
+owner = "abs-018"
+meaning = "The bidder is not registered as eligible, or its credential is not current."
+
+[[error]]
+code = 18005
+name = "EscrowMismatch"
+owner = "abs-018"
+meaning = "The escrow does not pay the awarded bidder the awarded price in the tender's asset from the tender's buyer."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"

@@ -197,6 +197,16 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 17001 | `InsufficientUnallocated` | The treasury account's unallocated balance is less than the amount to allocate. |
 | 17002 | `ExceedsAllocation` | The budget line's uncommitted allocation is less than the amount. |
 
+## ABS-018
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 18001 | `BidMismatch` | The revealed bid does not match its commitment. |
+| 18002 | `PriceAboveCeiling` | The bid's price is above the tender's maximum price. |
+| 18003 | `ConflictedBidder` | Committee members, the buyer and the tender's drafting officer cannot bid. |
+| 18004 | `BidderNotEligible` | The bidder is not registered as eligible, or its credential is not current. |
+| 18005 | `EscrowMismatch` | The escrow does not pay the awarded bidder the awarded price in the tender's asset from the tender's buyer. |
+
 ## ABS-026
 
 | Code | Name | Meaning |

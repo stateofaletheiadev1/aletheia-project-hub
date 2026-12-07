@@ -1,0 +1,865 @@
+// Abs018Procurement: ABS-018, public tenders of ABS-014 institutions, from publication through
+// sealed bidding, evaluation and award to the escrow that pays the contractor
+// (docs/abs/standards/ABS-018.md).
+//
+// An institution's procurement officers draft and publish a tender with its deadlines, its
+// evaluation committee and the ABS-007 escrow contract that will pay. Bidders commit a sealed
+// hash of their bid while bidding is open and reveal it once bidding has closed; a bid that is
+// not revealed, or does not match its commitment, is void. Committee members, the buyer and the
+// officer who drafted the tender cannot bid. Committee members record which bid they support,
+// citing their scores; an officer awards the tender once enough of them, still holding the
+// evaluator role, support the same bid. The award is linked to an ABS-007 escrow only if that
+// escrow pays the awarded bidder exactly the awarded price from the tender's buyer, and the
+// officers then record the contract's milestones. Every deadline is checked against protocol
+// time, and every role is read from the ABS-014 registry when it is used.
+contract Abs018Procurement {
+    version 0.2;
+    uses Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 18;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    constant MaxCommittee = 16;
+    constant MaxBids = 64;
+    constant PageSize = 16;
+    // A tender's evaluation ends at most two years after it is drafted.
+    constant MaxTimelineMs = 63072000000;
+
+    // The stored stage and the status a reader sees. Published, the bidding and reveal stages,
+    // Evaluation and Failed are told apart by protocol time; the rest are stored. Delivered and
+    // Withdrawn are the specification's Completed and Cancelled: enumeration variants share one
+    // namespace with the ABS-007 states this contract reads.
+    enum TenderStatus {
+        Draft,
+        Published,
+        BiddingOpen,
+        BiddingClosed,
+        RevealOpen,
+        Evaluation,
+        Awarded,
+        Contracted,
+        InExecution,
+        Delivered,
+        Withdrawn,
+        Failed
+    }
+
+    // ---- ABS-007, as its escrow records are read (names must match ABS-007 exactly) ----
+
+    enum EscrowAsset {
+        Aey,
+        Alnt,
+        Fungible
+    }
+
+    enum EscrowState {
+        Created,
+        PartiallyFunded,
+        Funded,
+        Active,
+        Disputed,
+        Completed,
+        Cancelled,
+        Lapsed
+    }
+
+    enum ExpiryRule {
+        RefundBuyer,
+        ReleaseBeneficiary
+    }
+
+    record AssetRef {
+        EscrowAsset kind;
+        Address assetContract;
+    }
+
+    record Escrow {
+        Address creator;
+        Address buyer;
+        Address seller;
+        Address beneficiary;
+        Optional of Address agent;
+        Optional of Address arbiter;
+        AssetRef asset;
+        UInt128 total;
+        UInt128 funded;
+        UInt128 released;
+        UInt128 refunded;
+        UInt8 milestoneCount;
+        UInt64 fundByMs;
+        UInt64 completeByMs;
+        Boolean openFunding;
+        Boolean requireAcceptance;
+        ExpiryRule onExpiry;
+        Optional of Hash agreement;
+        Optional of Hash dispute;
+        EscrowState state;
+    }
+
+    interface EscrowContract {
+        function escrowOf(Hash id) returns Escrow;
+    }
+
+    interface InstitutionRegistry {
+        function isRepresentative(Hash id, Address account, Hash role) returns Boolean;
+    }
+
+    // ABS-013: whether a credential is active and unexpired.
+    interface CredentialRegister {
+        function isCurrent(Hash id) returns Boolean;
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    record TenderTerms {
+        Hash institution;
+        // The institution's own reference for the tender; unique per institution.
+        Hash reference;
+        // The tender documents.
+        Reference subject;
+        AssetRef asset;
+        // The highest price a bid may name.
+        UInt128 maxPrice;
+        // The account that will fund the escrow, such as the institution's smart account.
+        Address buyer;
+        Address escrowContract;
+        List of Address max MaxCommittee committee;
+        UInt8 committeeThreshold;
+        UInt64 opensAtMs;
+        UInt64 closesAtMs;
+        UInt64 revealOpensAtMs;
+        UInt64 revealClosesAtMs;
+        UInt64 evaluationEndsAtMs;
+        Boolean requiresEligibility;
+        // If given, eligibility needs a current credential in this ABS-013 register.
+        Optional of Address credentials;
+    }
+
+    record Tender {
+        Hash institution;
+        Hash reference;
+        Hash subject;
+        AssetRef asset;
+        UInt128 maxPrice;
+        Address buyer;
+        Address escrowContract;
+        List of Address max MaxCommittee committee;
+        UInt8 committeeThreshold;
+        UInt64 opensAtMs;
+        UInt64 closesAtMs;
+        UInt64 revealOpensAtMs;
+        UInt64 revealClosesAtMs;
+        UInt64 evaluationEndsAtMs;
+        Boolean requiresEligibility;
+        Optional of Address credentials;
+        Address creator;
+        TenderStatus stage;
+        UInt32 bids;
+        UInt32 revealed;
+        Optional of Address winner;
+        UInt128 price;
+        Optional of Hash agreement;
+        Optional of Hash escrow;
+        UInt8 milestones;
+        UInt8 milestonesRecorded;
+        Optional of Hash reason;
+    }
+
+    record Eligibility {
+        // The bidder's ABS-023 business registration.
+        Hash business;
+        Optional of Hash credential;
+    }
+
+    record Bid {
+        Hash commitment;
+        UInt64 committedAtMs;
+        Boolean revealed;
+        Hash documentHash;
+        UInt128 price;
+    }
+
+    record BidderPage {
+        List of Address max PageSize items;
+        UInt32 next;
+    }
+
+    record Assessment {
+        Address bidder;
+        Reference scores;
+    }
+
+    record StoredEvaluation {
+        Address bidder;
+        Hash scores;
+    }
+
+    record Award {
+        Address bidder;
+        Hash scores;
+        // The contract to be signed with the bidder.
+        Reference agreement;
+    }
+
+    // What a bidder commits to, hashed: the bidder and the tender are bound, so a commitment
+    // cannot be copied by another bidder or into another tender.
+    record BidSeal {
+        Text max 32 tag;
+        UInt32 chain;
+        Address procurement;
+        Hash tender;
+        Address bidder;
+        Hash documentHash;
+        UInt128 price;
+        Hash salt;
+    }
+
+    record TenderKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address procurement;
+        Hash institution;
+        Hash reference;
+    }
+
+    record PartyKey {
+        Hash tender;
+        Address party;
+    }
+
+    record IndexKey {
+        Hash tender;
+        UInt32 n;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be named here.";
+    error ZeroAmount "ABS 4: The amount must be positive.";
+    error NotFound "ABS 9: No such tender, bid, eligibility, evaluation or escrow.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The tender's status does not allow this.";
+    error Expired "ABS 12: The deadline for this has passed.";
+    error NotYetValid "ABS 13: This is not open yet.";
+    error LimitExceeded "ABS 14: The tender has as many bids as it may.";
+    error RoleMissing "ABS 100: The caller does not hold the procurement role for this institution.";
+    error ThresholdNotMet "ABS 102: Not enough committee members support this award.";
+    error BidMismatch "ABS 18001: The revealed bid does not match its commitment.";
+    error PriceAboveCeiling "ABS 18002: The bid's price is above the tender's maximum.";
+    error ConflictedBidder "ABS 18003: Committee members, the buyer and the tender's officer cannot bid.";
+    error BidderNotEligible "ABS 18004: The bidder is not registered as eligible, or its credential is not current.";
+    error EscrowMismatch "ABS 18005: The escrow does not pay the awarded bidder the awarded price from the tender's buyer.";
+
+    event TenderCreated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Hash institution, Hash reference, Hash documents, UInt128 maxPrice, UInt64 closesAtMs,
+        UInt64 revealClosesAtMs);
+    event TenderPublished(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt64 opensAtMs, UInt64 closesAtMs);
+    event EligibilityRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address bidder, Hash business);
+    event BidCommitted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Hash commitment, UInt32 bids);
+    event BidRevealed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt128 price, Hash documentHash);
+    event EvaluationRecorded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address bidder, Hash scores);
+    event TenderAwarded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address bidder, UInt128 price, Hash scores, Hash agreement, UInt8 approvals);
+    event EscrowLinked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Hash escrow, UInt8 milestones);
+    event MilestoneRecorded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 index, Hash evidence, TenderStatus status);
+    event TenderCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, TenderStatus previous, Hash reason);
+
+    private Address institutions;
+    private Map of Hash to Tender tenders;
+    private Map of Hash to Eligibility eligibility;
+    private Map of Hash to Bid bids;
+    private Map of Hash to Address bidderIndex;
+    private Map of Hash to StoredEvaluation evaluations;
+    private Map of Hash to Hash escrowLinks;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    // The ABS-014 registry the procuring institutions belong to.
+    constructor(Signer caller, Address registryAddress) changes storage {
+        Address zero;
+        require registryAddress is not zero otherwise ZeroAddress;
+        institutions = registryAddress;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("award(Signer,Hash,Award)");
+        own.add("bidOf(Hash,Address)->Bid");
+        own.add("biddersOf(Hash,UInt32)->BidderPage");
+        own.add("cancelTender(Signer,Hash,Reference)");
+        own.add("commitBid(Signer,Hash,Hash)");
+        own.add("createTender(Signer,TenderTerms)");
+        own.add("eligibilityOf(Hash,Address)->Eligibility");
+        own.add("evaluationOf(Hash,Address)->StoredEvaluation");
+        own.add("evaluatorRole()->Hash");
+        own.add("institutionRegistry()->Address");
+        own.add("linkEscrow(Signer,Hash,Hash)");
+        own.add("officerRole()->Hash");
+        own.add("publishTender(Signer,Hash)");
+        own.add("recordEvaluation(Signer,Hash,Assessment)");
+        own.add("recordMilestone(Signer,Hash,UInt8,Reference)");
+        own.add("registerEligibility(Signer,Hash,Address,Eligibility)");
+        own.add("revealBid(Signer,Hash,Hash,UInt128,Hash)");
+        own.add("sealOf(Hash,Address,Hash,UInt128,Hash)->Hash");
+        own.add("statusOf(Hash)->TenderStatus");
+        own.add("storageLayout()->UInt64");
+        own.add("tenderIdOf(Hash,Hash)->Hash");
+        own.add("tenderOf(Hash)->Tender");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Tenders (procurement officers) ----
+
+    // publish_tender, first step: the draft. The id is tenderIdOf(institution, reference).
+    public function createTender(Signer caller, TenderTerms t)
+        changes storage, emits events, calls contracts
+    {
+        requireRole(caller.address, t.institution, officerRole());
+        Hash none;
+        Address zero;
+        require t.reference is not none otherwise InvalidInput;
+        require t.subject.digest is not none otherwise InvalidInput;
+        if t.asset.kind is Fungible {
+            require t.asset.assetContract is not zero otherwise ZeroAddress;
+            require t.asset.assetContract is not Chain.contract otherwise InvalidInput;
+        } else {
+            require t.asset.assetContract is zero otherwise InvalidInput;
+        }
+        require t.maxPrice > 0 otherwise ZeroAmount;
+        require t.buyer is not zero otherwise ZeroAddress;
+        require t.escrowContract is not zero otherwise ZeroAddress;
+        require t.escrowContract is not Chain.contract otherwise InvalidInput;
+        if t.credentials.isSome {
+            require t.credentials.value is not zero otherwise ZeroAddress;
+            require t.requiresEligibility otherwise InvalidInput;
+        }
+        // At least two evaluators, none of them the buyer or the drafting officer.
+        require t.committee.length >= 2 otherwise InvalidInput;
+        require t.committeeThreshold >= 2 otherwise InvalidInput;
+        require UInt64(t.committeeThreshold) <= t.committee.length otherwise InvalidInput;
+        UInt64 i = 0;
+        for each member in t.committee {
+            i = i + 1;
+            require member is not zero otherwise ZeroAddress;
+            require member is not t.buyer otherwise InvalidInput;
+            require member is not caller.address otherwise InvalidInput;
+            UInt64 j = 0;
+            for each other in t.committee {
+                j = j + 1;
+                if j > i {
+                    require member is not other otherwise AlreadyExists;
+                }
+            }
+        }
+        UInt64 now = Chain.protocolTime;
+        require t.opensAtMs > now otherwise InvalidInput;
+        require t.closesAtMs > t.opensAtMs otherwise InvalidInput;
+        require t.revealOpensAtMs >= t.closesAtMs otherwise InvalidInput;
+        require t.revealClosesAtMs > t.revealOpensAtMs otherwise InvalidInput;
+        require t.evaluationEndsAtMs > t.revealClosesAtMs otherwise InvalidInput;
+        require t.evaluationEndsAtMs <= now + MaxTimelineMs otherwise InvalidInput;
+        Hash id = tenderIdOf(t.institution, t.reference);
+        require not tenders.contains(id) otherwise AlreadyExists;
+        Tender d;
+        d.institution = t.institution;
+        d.reference = t.reference;
+        d.subject = t.subject.digest;
+        d.asset = t.asset;
+        d.maxPrice = t.maxPrice;
+        d.buyer = t.buyer;
+        d.escrowContract = t.escrowContract;
+        d.committee = t.committee;
+        d.committeeThreshold = t.committeeThreshold;
+        d.opensAtMs = t.opensAtMs;
+        d.closesAtMs = t.closesAtMs;
+        d.revealOpensAtMs = t.revealOpensAtMs;
+        d.revealClosesAtMs = t.revealClosesAtMs;
+        d.evaluationEndsAtMs = t.evaluationEndsAtMs;
+        d.requiresEligibility = t.requiresEligibility;
+        d.credentials = t.credentials;
+        d.creator = caller.address;
+        d.stage = Draft;
+        d.bids = 0;
+        d.revealed = 0;
+        d.winner = Nothing;
+        d.price = 0;
+        d.agreement = Nothing;
+        d.escrow = Nothing;
+        d.milestones = 0;
+        d.milestonesRecorded = 0;
+        d.reason = Nothing;
+        tenders.put(id, d);
+        emit TenderCreated(Standard, ImplVersion, id, caller.address, nextSeq(), t.institution,
+            t.reference, t.subject.digest, t.maxPrice, t.closesAtMs, t.revealClosesAtMs);
+    }
+
+    // publish_tender, second step: publication, before bidding opens.
+    public function publishTender(Signer caller, Hash id)
+        changes storage, emits events, calls contracts
+    {
+        Tender t = loadTender(id);
+        requireRole(caller.address, t.institution, officerRole());
+        require t.stage is Draft otherwise InvalidState;
+        require Chain.protocolTime < t.opensAtMs otherwise Expired;
+        t.stage = Published;
+        tenders.put(id, t);
+        emit TenderPublished(Standard, ImplVersion, id, caller.address, nextSeq(), t.opensAtMs,
+            t.closesAtMs);
+    }
+
+    // register_eligibility: an officer records a bidder's ABS-023 business registration and,
+    // where the tender names an ABS-013 register, a credential that is current now.
+    public function registerEligibility(Signer caller, Hash id, Address bidder, Eligibility e)
+        changes storage, emits events, calls contracts
+    {
+        Tender t = loadTender(id);
+        requireRole(caller.address, t.institution, officerRole());
+        require t.stage is Published otherwise InvalidState;
+        require Chain.protocolTime < t.closesAtMs otherwise Expired;
+        require t.requiresEligibility otherwise InvalidState;
+        Address zero;
+        Hash none;
+        require bidder is not zero otherwise ZeroAddress;
+        require not isConflicted(t, bidder) otherwise ConflictedBidder;
+        require e.business is not none otherwise InvalidInput;
+        if t.credentials.isSome {
+            require e.credential.isSome otherwise BidderNotEligible;
+            require credentialCurrent(t.credentials.value, e.credential.value)
+                otherwise BidderNotEligible;
+        }
+        eligibility.put(partyKey(id, bidder), e);
+        emit EligibilityRegistered(Standard, ImplVersion, id, caller.address, nextSeq(), bidder,
+            e.business);
+    }
+
+    // ---- Bids ----
+
+    // commit_bid: while bidding is open; a bidder may replace its commitment until it closes.
+    public function commitBid(Signer caller, Hash id, Hash commitment)
+        changes storage, emits events
+    {
+        Tender t = loadTender(id);
+        require t.stage is Published otherwise InvalidState;
+        UInt64 now = Chain.protocolTime;
+        require now >= t.opensAtMs otherwise NotYetValid;
+        require now < t.closesAtMs otherwise Expired;
+        Hash none;
+        require commitment is not none otherwise InvalidInput;
+        require not isConflicted(t, caller.address) otherwise ConflictedBidder;
+        Hash key = partyKey(id, caller.address);
+        if t.requiresEligibility {
+            require eligibility.contains(key) otherwise BidderNotEligible;
+        }
+        if not bids.contains(key) {
+            require t.bids < MaxBids otherwise LimitExceeded;
+            t.bids = t.bids + 1;
+            bidderIndex.put(indexKey(id, t.bids), caller.address);
+            tenders.put(id, t);
+        }
+        Bid b;
+        b.commitment = commitment;
+        b.committedAtMs = now;
+        b.revealed = false;
+        b.documentHash = none;
+        b.price = 0;
+        bids.put(key, b);
+        emit BidCommitted(Standard, ImplVersion, id, caller.address, nextSeq(), commitment,
+            t.bids);
+    }
+
+    // reveal_bid: after bidding has closed and before the reveal closes.
+    public function revealBid(Signer caller, Hash id, Hash documentHash, UInt128 price,
+        Hash salt) changes storage, emits events
+    {
+        Tender t = loadTender(id);
+        require t.stage is Published otherwise InvalidState;
+        UInt64 now = Chain.protocolTime;
+        require now >= t.revealOpensAtMs otherwise NotYetValid;
+        require now < t.revealClosesAtMs otherwise Expired;
+        Hash key = partyKey(id, caller.address);
+        Optional of Bid found = bids.get(key);
+        require found.isSome otherwise NotFound;
+        Bid b = found.value;
+        require not b.revealed otherwise AlreadyExists;
+        require sealOf(id, caller.address, documentHash, price, salt) is b.commitment
+            otherwise BidMismatch;
+        Hash none;
+        require documentHash is not none otherwise InvalidInput;
+        require price > 0 otherwise ZeroAmount;
+        require price <= t.maxPrice otherwise PriceAboveCeiling;
+        b.revealed = true;
+        b.documentHash = documentHash;
+        b.price = price;
+        bids.put(key, b);
+        t.revealed = t.revealed + 1;
+        tenders.put(id, t);
+        emit BidRevealed(Standard, ImplVersion, id, caller.address, nextSeq(), price,
+            documentHash);
+    }
+
+    // ---- Evaluation and award ----
+
+    // record_evaluation: a committee member, holding the evaluator role, supports one revealed
+    // bid and cites its scores; recording again replaces the member's earlier evaluation.
+    public function recordEvaluation(Signer caller, Hash id, Assessment e)
+        changes storage, emits events, calls contracts
+    {
+        Tender t = loadTender(id);
+        require statusAt(t) is Evaluation otherwise InvalidState;
+        require inCommittee(t, caller.address) otherwise RoleMissing;
+        requireRole(caller.address, t.institution, evaluatorRole());
+        Hash none;
+        require e.scores.digest is not none otherwise InvalidInput;
+        requireRevealed(id, e.bidder);
+        StoredEvaluation s;
+        s.bidder = e.bidder;
+        s.scores = e.scores.digest;
+        evaluations.put(partyKey(id, caller.address), s);
+        emit EvaluationRecorded(Standard, ImplVersion, id, caller.address, nextSeq(), e.bidder,
+            e.scores.digest);
+    }
+
+    // award: an officer, once at least the committee threshold of members who still hold the
+    // evaluator role support this bid with these scores, and the bidder is still eligible.
+    public function award(Signer caller, Hash id, Award a)
+        changes storage, emits events, calls contracts
+    {
+        Tender t = loadTender(id);
+        requireRole(caller.address, t.institution, officerRole());
+        require statusAt(t) is Evaluation otherwise InvalidState;
+        Hash none;
+        require a.agreement.digest is not none otherwise InvalidInput;
+        Bid b = requireRevealed(id, a.bidder);
+        UInt8 support = 0;
+        for each member in t.committee {
+            Optional of StoredEvaluation found = evaluations.get(partyKey(id, member));
+            if found.isSome {
+                StoredEvaluation s = found.value;
+                if s.bidder is a.bidder and s.scores is a.scores {
+                    if InstitutionRegistry(institutions).isRepresentative(t.institution, member,
+                        evaluatorRole()) {
+                        support = support + 1;
+                    }
+                }
+            }
+        }
+        require support >= t.committeeThreshold otherwise ThresholdNotMet;
+        if t.credentials.isSome {
+            Eligibility e = eligibility.get(partyKey(id, a.bidder)).value;
+            require credentialCurrent(t.credentials.value, e.credential.value)
+                otherwise BidderNotEligible;
+        }
+        t.stage = Awarded;
+        t.winner = some(a.bidder);
+        t.price = b.price;
+        t.agreement = some(a.agreement.digest);
+        tenders.put(id, t);
+        emit TenderAwarded(Standard, ImplVersion, id, caller.address, nextSeq(), a.bidder,
+            b.price, a.scores, a.agreement.digest, support);
+    }
+
+    // link_escrow: the awarded contract is paid through this ABS-007 escrow, which must pay the
+    // awarded bidder exactly the awarded price in the tender's asset from the tender's buyer.
+    public function linkEscrow(Signer caller, Hash id, Hash escrowId)
+        changes storage, emits events, calls contracts
+    {
+        Tender t = loadTender(id);
+        requireRole(caller.address, t.institution, officerRole());
+        require t.stage is Awarded otherwise InvalidState;
+        require not escrowLinks.contains(escrowId) otherwise AlreadyExists;
+        Optional of Escrow found = try EscrowContract(t.escrowContract).escrowOf(escrowId);
+        require found.isSome otherwise NotFound;
+        Escrow e = found.value;
+        Address winner = t.winner.value;
+        require e.seller is winner otherwise EscrowMismatch;
+        require e.beneficiary is winner otherwise EscrowMismatch;
+        require e.buyer is t.buyer otherwise EscrowMismatch;
+        require e.asset.kind is t.asset.kind otherwise EscrowMismatch;
+        require e.asset.assetContract is t.asset.assetContract otherwise EscrowMismatch;
+        require e.total is t.price otherwise EscrowMismatch;
+        Boolean live = e.state is Created or e.state is PartiallyFunded or e.state is Funded
+            or e.state is Active;
+        require live otherwise EscrowMismatch;
+        escrowLinks.put(escrowId, id);
+        t.stage = Contracted;
+        t.escrow = some(escrowId);
+        t.milestones = e.milestoneCount;
+        tenders.put(id, t);
+        emit EscrowLinked(Standard, ImplVersion, id, caller.address, nextSeq(), escrowId,
+            e.milestoneCount);
+    }
+
+    // record_milestone: the officers record each of the escrow's milestones as delivered, in
+    // order; the last one completes the tender.
+    public function recordMilestone(Signer caller, Hash id, UInt8 index, Reference evidence)
+        changes storage, emits events, calls contracts
+    {
+        Tender t = loadTender(id);
+        requireRole(caller.address, t.institution, officerRole());
+        require t.stage is Contracted or t.stage is InExecution otherwise InvalidState;
+        require index is t.milestonesRecorded otherwise InvalidInput;
+        Hash none;
+        require evidence.digest is not none otherwise InvalidInput;
+        t.milestonesRecorded = t.milestonesRecorded + 1;
+        if t.milestonesRecorded is t.milestones {
+            t.stage = Delivered;
+        } else {
+            t.stage = InExecution;
+        }
+        tenders.put(id, t);
+        emit MilestoneRecorded(Standard, ImplVersion, id, caller.address, nextSeq(), index,
+            evidence.digest, t.stage);
+    }
+
+    // cancel_tender: an officer, with a reason, at any point before an escrow is linked.
+    public function cancelTender(Signer caller, Hash id, Reference reason)
+        changes storage, emits events, calls contracts
+    {
+        Tender t = loadTender(id);
+        requireRole(caller.address, t.institution, officerRole());
+        require t.stage is Draft or t.stage is Published or t.stage is Awarded
+            otherwise InvalidState;
+        Hash none;
+        require reason.digest is not none otherwise InvalidInput;
+        TenderStatus previous = statusAt(t);
+        t.stage = Withdrawn;
+        t.reason = some(reason.digest);
+        tenders.put(id, t);
+        emit TenderCancelled(Standard, ImplVersion, id, caller.address, nextSeq(), previous,
+            reason.digest);
+    }
+
+    // ---- Reads ----
+
+    public view function tenderIdOf(Hash institution, Hash reference) returns Hash {
+        TenderKey k;
+        k.tag = "abs018.tender";
+        k.chain = Chain.id;
+        k.procurement = Chain.contract;
+        k.institution = institution;
+        k.reference = reference;
+        return hashOf(k);
+    }
+
+    public view function tenderOf(Hash id) returns Tender {
+        return loadTender(id);
+    }
+
+    // The status at the current block's protocol time.
+    public view function statusOf(Hash id) returns TenderStatus {
+        return statusAt(loadTender(id));
+    }
+
+    // The commitment for a bid; bidders compute it off chain with a fresh random salt.
+    public view function sealOf(Hash tender, Address bidder, Hash documentHash, UInt128 price,
+        Hash salt) returns Hash
+    {
+        BidSeal s;
+        s.tag = "abs018.bid";
+        s.chain = Chain.id;
+        s.procurement = Chain.contract;
+        s.tender = tender;
+        s.bidder = bidder;
+        s.documentHash = documentHash;
+        s.price = price;
+        s.salt = salt;
+        return hashOf(s);
+    }
+
+    public view function bidOf(Hash id, Address bidder) returns Bid {
+        Optional of Bid found = bids.get(partyKey(id, bidder));
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    // The bidders of a tender in the order they first committed, from `cursor` (from 1).
+    public view function biddersOf(Hash id, UInt32 cursor) returns BidderPage {
+        require cursor >= 1 otherwise InvalidInput;
+        Tender t = loadTender(id);
+        BidderPage page;
+        UInt32 n = cursor;
+        while n <= t.bids and page.items.length < PageSize at most 16 times {
+            page.items.add(bidderIndex.get(indexKey(id, n)).value);
+            n = n + 1;
+        }
+        if n <= t.bids {
+            page.next = n;
+        } else {
+            page.next = 0;
+        }
+        return page;
+    }
+
+    public view function eligibilityOf(Hash id, Address bidder) returns Eligibility {
+        Optional of Eligibility found = eligibility.get(partyKey(id, bidder));
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    public view function evaluationOf(Hash id, Address member) returns StoredEvaluation {
+        Optional of StoredEvaluation found = evaluations.get(partyKey(id, member));
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    public view function officerRole() returns Hash {
+        return blake3("abs.role.procurement.officer");
+    }
+
+    public view function evaluatorRole() returns Hash {
+        return blake3("abs.role.procurement.evaluator");
+    }
+
+    public view function institutionRegistry() returns Address {
+        return institutions;
+    }
+
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    // ---- Internals ----
+
+    private function statusAt(Tender t) returns TenderStatus {
+        if t.stage is not Published {
+            return t.stage;
+        }
+        UInt64 now = Chain.protocolTime;
+        if now < t.opensAtMs {
+            return Published;
+        }
+        if now < t.closesAtMs {
+            return BiddingOpen;
+        }
+        if now < t.revealOpensAtMs {
+            return BiddingClosed;
+        }
+        if now < t.revealClosesAtMs {
+            return RevealOpen;
+        }
+        if t.revealed is 0 or now >= t.evaluationEndsAtMs {
+            return Failed;
+        }
+        return Evaluation;
+    }
+
+    private function isConflicted(Tender t, Address account) returns Boolean {
+        return account is t.buyer or account is t.creator or inCommittee(t, account);
+    }
+
+    private function inCommittee(Tender t, Address account) returns Boolean {
+        for each member in t.committee {
+            if member is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function requireRevealed(Hash id, Address bidder) returns Bid {
+        Optional of Bid found = bids.get(partyKey(id, bidder));
+        require found.isSome otherwise NotFound;
+        Bid b = found.value;
+        require b.revealed otherwise InvalidState;
+        return b;
+    }
+
+    private function credentialCurrent(Address register, Hash credential) returns Boolean
+        calls contracts
+    {
+        Optional of Boolean answer = try CredentialRegister(register).isCurrent(credential);
+        return answer.isSome and answer.value;
+    }
+
+    private function requireRole(Address caller, Hash institution, Hash role) calls contracts {
+        Boolean holds = InstitutionRegistry(institutions).isRepresentative(institution, caller,
+            role);
+        require holds otherwise RoleMissing;
+    }
+
+    private function loadTender(Hash id) returns Tender {
+        Optional of Tender found = tenders.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function partyKey(Hash tender, Address party) returns Hash {
+        PartyKey k;
+        k.tender = tender;
+        k.party = party;
+        return hashOf(k);
+    }
+
+    private function indexKey(Hash tender, UInt32 n) returns Hash {
+        IndexKey k;
+        k.tender = tender;
+        k.n = n;
+        return hashOf(k);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}
