@@ -1,0 +1,559 @@
+// Abs009Settlement: ABS-009, one payment of AEY, ALnT or an ABS-001 asset divided among up to
+// 32 recipients (docs/abs/standards/ABS-009.md).
+//
+// Anyone prepares a settlement: who funds it, the asset, the total, each recipient's share
+// (a fixed amount, or basis points of what the fixed amounts leave) and who receives the
+// residual that rounding down leaves. The shares must reconcile with the total when prepared,
+// and the exact amount each recipient will receive is computed and stored then, so the funder
+// and every recipient can check it before anything moves. The funder executes it in one call:
+// the whole total comes into this contract and every recipient and the residual recipient is
+// paid. A recipient the asset refuses to pay (an ABS-005 controller freezing it) is credited
+// instead and claims later, so one refusal never blocks the others and nothing is ever paid in
+// part without a record. The amounts paid and credited plus the residual are the total, to the
+// smallest unit. There is no administrator, no fee and no issuance capability.
+contract Abs009Settlement {
+    version 0.2;
+    uses Coins, Auth, Chain, Crypto, Contracts, Math;
+
+    constant Standard = 9;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    constant MaxRecipients = 32;
+    constant FullShare = 10000;
+    // A prepared settlement must be executed within a year.
+    constant MaxWindowMs = 31536000000;
+
+    enum SettleAsset {
+        Aey,
+        Alnt,
+        Fungible
+    }
+
+    enum ShareMode {
+        // `value` is an amount in the asset's smallest unit.
+        Fixed,
+        // `value` is basis points of what the fixed amounts leave of the total.
+        Bps
+    }
+
+    enum SettlementState {
+        Prepared,
+        Executed,
+        Cancelled
+    }
+
+    // ABS-001: the funder approved this contract as a spender; payouts go by transferTo.
+    interface FungibleAsset {
+        function transferFrom(Signer caller, Address holder, Address recipient, UInt128 amount,
+            Hash ref);
+        function transferTo(Signer caller, Address recipient, UInt128 amount, Hash ref);
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    // A native coin (assetContract zero) or an ABS-001 asset.
+    record AssetRef {
+        SettleAsset kind;
+        Address assetContract;
+    }
+
+    record Allocation {
+        Address recipient;
+        ShareMode mode;
+        UInt128 value;
+    }
+
+    record SettlementTerms {
+        Address funder;
+        AssetRef asset;
+        UInt128 total;
+        List of Allocation max MaxRecipients allocations;
+        Address residualRecipient;
+        UInt64 executeByMs;
+        // The payroll run, invoice batch or agreement the settlement carries out.
+        Optional of Reference memo;
+    }
+
+    // An allocation with the amount it pays, fixed when the settlement is prepared.
+    record Payout {
+        Address recipient;
+        ShareMode mode;
+        UInt128 value;
+        UInt128 amount;
+    }
+
+    record Settlement {
+        Address preparer;
+        Address funder;
+        AssetRef asset;
+        UInt128 total;
+        List of Payout max MaxRecipients payouts;
+        Address residualRecipient;
+        UInt128 residual;
+        UInt64 executeByMs;
+        Optional of Hash memo;
+        Optional of UInt64 executedAtMs;
+        // What the asset refused to deliver and recipients claim instead.
+        UInt128 credited;
+        SettlementState state;
+    }
+
+    record SettlementKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address service;
+        Address preparer;
+        UInt64 nonce;
+    }
+
+    record ClaimKey {
+        Address account;
+        Address assetContract;
+    }
+
+    // The single-use reference this contract gives an ABS-001 asset for each move.
+    record MoveRef {
+        Text max 32 leg;
+        Hash subject;
+        UInt64 n;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be named here.";
+    error ZeroAmount "ABS 4: The amount must be positive.";
+    error NotFound "ABS 9: No such settlement.";
+    error InvalidState "ABS 11: The settlement's state does not allow this.";
+    error Expired "ABS 12: The settlement's execution deadline has passed.";
+    error AllocationsDoNotReconcile "ABS 9001: Fixed amounts exceed the total, or basis points do not add up to 10,000.";
+    error DuplicateRecipient "ABS 9002: A recipient appears more than once.";
+    error AttachmentNotTotal "ABS 9003: The attached coins must equal the settlement's total.";
+    error NoClaimableBalance "ABS 9004: Nothing of this asset is credited to the caller.";
+
+    event SettlementPrepared(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address funder, SettleAsset kind, Address assetContract, UInt128 total,
+        UInt8 recipients, Address residualRecipient, UInt128 residual, UInt64 executeByMs);
+    // index is the allocation's position from 1; 0 is the residual.
+    event PayoutDelivered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 index, Address recipient, UInt128 amount);
+    event PayoutCredited(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 index, Address recipient, UInt128 amount);
+    event SettlementExecuted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt128 total, UInt128 residual, UInt128 credited);
+    event SettlementCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash reason);
+    event Claimed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address assetContract, UInt128 amount);
+
+    private Map of Hash to Settlement settlements;
+    private Map of Address to UInt64 prepared;
+    private Map of Hash to UInt128 claimable;
+    private Vault of AEY aey;
+    private Vault of ALnT alnt;
+    private UInt64 moves;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    constructor(Signer caller) changes storage {
+        aey = Vault.Empty;
+        alnt = Vault.Empty;
+        moves = 0;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("cancelSettlement(Signer,Hash,Hash)");
+        own.add("claim(Signer,Address)");
+        own.add("claimableOf(Address,Address)->UInt128");
+        own.add("executeSettlement(Signer,Hash)");
+        own.add("executeSettlementAey(Signer,Coins of AEY,Hash)");
+        own.add("executeSettlementAlnt(Signer,Coins of ALnT,Hash)");
+        own.add("prepareSettlement(Signer,SettlementTerms)");
+        own.add("settlementCountOf(Address)->UInt64");
+        own.add("settlementIdOf(Address,UInt64)->Hash");
+        own.add("settlementOf(Hash)->Settlement");
+        own.add("storageLayout()->UInt64");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Preparing ----
+
+    // The settlement's id is settlementIdOf(caller, n) for the caller's n-th settlement (from
+    // 1). Nothing moves until the funder executes it.
+    public function prepareSettlement(Signer caller, SettlementTerms t)
+        changes storage, emits events
+    {
+        Address zero;
+        Hash none;
+        require t.funder is not zero otherwise ZeroAddress;
+        require t.funder is not Chain.contract otherwise InvalidInput;
+        require t.residualRecipient is not zero otherwise ZeroAddress;
+        require t.residualRecipient is not Chain.contract otherwise InvalidInput;
+        if t.asset.kind is Fungible {
+            require t.asset.assetContract is not zero otherwise ZeroAddress;
+            require t.asset.assetContract is not Chain.contract otherwise InvalidInput;
+            // An asset never pays itself, so its share could only ever be credited, unclaimed.
+            require t.residualRecipient is not t.asset.assetContract otherwise InvalidInput;
+        } else {
+            require t.asset.assetContract is zero otherwise InvalidInput;
+        }
+        require t.total > 0 otherwise ZeroAmount;
+        require t.allocations.length > 0 otherwise InvalidInput;
+        UInt64 now = Chain.protocolTime;
+        require t.executeByMs > now otherwise InvalidInput;
+        require t.executeByMs <= now + MaxWindowMs otherwise InvalidInput;
+        if t.memo.isSome {
+            Reference memo = t.memo.value;
+            require memo.digest is not none otherwise InvalidInput;
+        }
+
+        // Recipients are distinct; fixed amounts fit in the total; basis points cover the
+        // remainder exactly or are not used at all.
+        UInt128 fixedSum = 0;
+        UInt64 bpsSum = 0;
+        UInt64 i = 0;
+        for each a in t.allocations {
+            i = i + 1;
+            require a.recipient is not zero otherwise ZeroAddress;
+            require a.recipient is not Chain.contract otherwise InvalidInput;
+            require a.recipient is not t.asset.assetContract otherwise InvalidInput;
+            require a.value > 0 otherwise ZeroAmount;
+            if a.mode is Fixed {
+                require a.value <= t.total - fixedSum otherwise AllocationsDoNotReconcile;
+                fixedSum = fixedSum + a.value;
+            } else {
+                require a.value <= FullShare otherwise InvalidInput;
+                bpsSum = bpsSum + UInt64(a.value);
+            }
+            UInt64 j = 0;
+            for each other in t.allocations {
+                j = j + 1;
+                if j > i {
+                    require a.recipient is not other.recipient otherwise DuplicateRecipient;
+                }
+            }
+        }
+        require bpsSum is 0 or bpsSum is FullShare otherwise AllocationsDoNotReconcile;
+
+        // Every amount rounds down; what that leaves goes to the residual recipient.
+        UInt128 remainder = t.total - fixedSum;
+        UInt128 paid = 0;
+        Settlement s;
+        for each share in t.allocations {
+            Payout p;
+            p.recipient = share.recipient;
+            p.mode = share.mode;
+            p.value = share.value;
+            if share.mode is Fixed {
+                p.amount = share.value;
+            } else {
+                p.amount = mulDiv(remainder, share.value, UInt128(FullShare), RoundDown);
+            }
+            paid = paid + p.amount;
+            s.payouts.add(p);
+        }
+
+        UInt64 n = settlementCountOf(caller.address) + 1;
+        prepared.put(caller.address, n);
+        Hash id = settlementIdOf(caller.address, n);
+        s.preparer = caller.address;
+        s.funder = t.funder;
+        s.asset = t.asset;
+        s.total = t.total;
+        s.residualRecipient = t.residualRecipient;
+        s.residual = t.total - paid;
+        s.executeByMs = t.executeByMs;
+        if t.memo.isSome {
+            Reference given = t.memo.value;
+            s.memo = some(given.digest);
+        } else {
+            s.memo = Nothing;
+        }
+        s.executedAtMs = Nothing;
+        s.credited = 0;
+        s.state = Prepared;
+        settlements.put(id, s);
+        emit SettlementPrepared(Standard, ImplVersion, id, caller.address, nextSeq(), t.funder,
+            t.asset.kind, t.asset.assetContract, t.total, UInt8(t.allocations.length),
+            t.residualRecipient, s.residual, t.executeByMs);
+    }
+
+    // The preparer or the funder withdraws a settlement that has not been executed.
+    public function cancelSettlement(Signer caller, Hash id, Hash reason)
+        changes storage, emits events
+    {
+        Settlement s = load(id);
+        require s.state is Prepared otherwise InvalidState;
+        require caller.address is s.preparer or caller.address is s.funder
+            otherwise Unauthorized;
+        s.state = Cancelled;
+        settlements.put(id, s);
+        emit SettlementCancelled(Standard, ImplVersion, id, caller.address, nextSeq(), reason);
+    }
+
+    // ---- Executing ----
+
+    // An ABS-001 settlement: the asset moves the total from the funder to this contract under
+    // the funder's allowance, then to each recipient. A recipient the asset refuses is credited.
+    public function executeSettlement(Signer caller, Hash id)
+        changes storage, emits events, calls contracts
+    {
+        Settlement s = load(id);
+        require s.asset.kind is Fungible otherwise InvalidInput;
+        begin(id, s, caller.address);
+        Address asset = s.asset.assetContract;
+        FungibleAsset(asset).transferFrom(s.funder, Chain.contract, s.total,
+            moveRef("abs009.fund", id));
+        UInt128 credited = 0;
+        UInt8 index = 0;
+        for each p in s.payouts {
+            index = index + 1;
+            if p.amount > 0 {
+                credited = credited + deliver(id, asset, index, p.recipient, p.amount,
+                    caller.address);
+            }
+        }
+        if s.residual > 0 {
+            credited = credited + deliver(id, asset, 0, s.residualRecipient, s.residual,
+                caller.address);
+        }
+        finish(id, s, credited, caller.address);
+    }
+
+    public function executeSettlementAey(Signer caller, Coins of AEY coins, Hash id)
+        changes storage, receives coins, sends coins, emits events
+    {
+        Settlement s = load(id);
+        require s.asset.kind is Aey otherwise InvalidInput;
+        require coins.value is s.total otherwise AttachmentNotTotal;
+        begin(id, s, caller.address);
+        aey.deposit(move coins);
+        UInt8 index = 0;
+        for each p in s.payouts {
+            index = index + 1;
+            if p.amount > 0 {
+                transfer(aey.withdraw(p.amount), p.recipient);
+                delivered(id, index, p.recipient, p.amount, caller.address);
+            }
+        }
+        if s.residual > 0 {
+            transfer(aey.withdraw(s.residual), s.residualRecipient);
+            delivered(id, 0, s.residualRecipient, s.residual, caller.address);
+        }
+        finish(id, s, 0, caller.address);
+    }
+
+    public function executeSettlementAlnt(Signer caller, Coins of ALnT coins, Hash id)
+        changes storage, receives coins, sends coins, emits events
+    {
+        Settlement s = load(id);
+        require s.asset.kind is Alnt otherwise InvalidInput;
+        require coins.value is s.total otherwise AttachmentNotTotal;
+        begin(id, s, caller.address);
+        alnt.deposit(move coins);
+        UInt8 index = 0;
+        for each p in s.payouts {
+            index = index + 1;
+            if p.amount > 0 {
+                transfer(alnt.withdraw(p.amount), p.recipient);
+                delivered(id, index, p.recipient, p.amount, caller.address);
+            }
+        }
+        if s.residual > 0 {
+            transfer(alnt.withdraw(s.residual), s.residualRecipient);
+            delivered(id, 0, s.residualRecipient, s.residual, caller.address);
+        }
+        finish(id, s, 0, caller.address);
+    }
+
+    // ---- Claims ----
+
+    // Pays the caller everything of an ABS-001 asset credited to it by every settlement. If the
+    // asset still refuses, the claim is refused whole and stays credited.
+    public function claim(Signer caller, Address assetContract)
+        changes storage, emits events, calls contracts
+    {
+        Hash k = claimKey(caller.address, assetContract);
+        Optional of UInt128 found = claimable.get(k);
+        require found.isSome otherwise NoClaimableBalance;
+        UInt128 amount = found.value;
+        claimable.remove(k);
+        Hash none;
+        emit Claimed(Standard, ImplVersion, none, caller.address, nextSeq(), assetContract,
+            amount);
+        FungibleAsset(assetContract).transferTo(caller.address, amount,
+            moveRef("abs009.claim", k));
+    }
+
+    // ---- Reads ----
+
+    public view function settlementIdOf(Address preparer, UInt64 n) returns Hash {
+        SettlementKey k;
+        k.tag = "abs009.settlement";
+        k.chain = Chain.id;
+        k.service = Chain.contract;
+        k.preparer = preparer;
+        k.nonce = n;
+        return hashOf(k);
+    }
+
+    // How many settlements `preparer` has prepared.
+    public view function settlementCountOf(Address preparer) returns UInt64 {
+        Optional of UInt64 found = prepared.get(preparer);
+        if found.isSome {
+            return found.value;
+        }
+        return 0;
+    }
+
+    public view function settlementOf(Hash id) returns Settlement {
+        return load(id);
+    }
+
+    public view function claimableOf(Address account, Address assetContract) returns UInt128 {
+        Optional of UInt128 found = claimable.get(claimKey(account, assetContract));
+        if found.isSome {
+            return found.value;
+        }
+        return 0;
+    }
+
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    // ---- Internals ----
+
+    // Checks and records the execution before any value moves.
+    private function begin(Hash id, Settlement s, Address caller) changes storage {
+        require s.state is Prepared otherwise InvalidState;
+        require caller is s.funder otherwise Unauthorized;
+        require Chain.protocolTime < s.executeByMs otherwise Expired;
+        s.state = Executed;
+        s.executedAtMs = some(Chain.protocolTime);
+        settlements.put(id, s);
+    }
+
+    private function finish(Hash id, Settlement s, UInt128 credited, Address actor)
+        changes storage, emits events
+    {
+        if credited > 0 {
+            s.credited = credited;
+            settlements.put(id, s);
+        }
+        emit SettlementExecuted(Standard, ImplVersion, id, actor, nextSeq(), s.total,
+            s.residual, credited);
+    }
+
+    // Pays `amount` of the asset this contract now holds to `recipient`, or credits it if the
+    // asset refuses; returns what was credited.
+    private function deliver(Hash id, Address asset, UInt8 index, Address recipient,
+        UInt128 amount, Address actor) returns UInt128
+        changes storage, emits events, calls contracts
+    {
+        Boolean sent = try FungibleAsset(asset).transferTo(recipient, amount,
+            moveRef("abs009.payout", id));
+        if sent {
+            delivered(id, index, recipient, amount, actor);
+            return 0;
+        }
+        Hash k = claimKey(recipient, asset);
+        UInt128 standing = 0;
+        Optional of UInt128 found = claimable.get(k);
+        if found.isSome {
+            standing = found.value;
+        }
+        claimable.put(k, standing + amount);
+        emit PayoutCredited(Standard, ImplVersion, id, actor, nextSeq(), index, recipient,
+            amount);
+        return amount;
+    }
+
+    private function delivered(Hash id, UInt8 index, Address recipient, UInt128 amount,
+        Address actor) changes storage, emits events
+    {
+        emit PayoutDelivered(Standard, ImplVersion, id, actor, nextSeq(), index, recipient,
+            amount);
+    }
+
+    private function load(Hash id) returns Settlement {
+        Optional of Settlement found = settlements.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function claimKey(Address account, Address assetContract) returns Hash {
+        ClaimKey k;
+        k.account = account;
+        k.assetContract = assetContract;
+        return hashOf(k);
+    }
+
+    private function moveRef(Text max 32 leg, Hash subject) returns Hash changes storage {
+        moves = moves + 1;
+        MoveRef r;
+        r.leg = leg;
+        r.subject = subject;
+        r.n = moves;
+        return hashOf(r);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

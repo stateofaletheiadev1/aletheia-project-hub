@@ -127,6 +127,15 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 8005 | `NotAnOracle` | The address does not answer as an ABS-029 oracle. |
 | 8006 | `AttachedAmountDiffers` | The coins attached to a conditional payment differ from its amount. |
 
+## ABS-009
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 9001 | `AllocationsDoNotReconcile` | Fixed amounts exceed the settlement total, or basis-point shares do not add up to 10,000. |
+| 9002 | `DuplicateRecipient` | A recipient appears more than once in a settlement. |
+| 9003 | `AttachmentNotTotal` | The coins attached to a settlement's execution are not exactly its total. |
+| 9004 | `NoClaimableBalance` | Nothing of the asset is credited to the caller by any settlement. |
+
 ## ABS-013
 
 | Code | Name | Meaning |
