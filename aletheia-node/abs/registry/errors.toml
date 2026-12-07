@@ -194,6 +194,48 @@ owner = "abs-001"
 meaning = "The successor is not an ABS-001 asset of the same major version, with the code named, that names this asset as its predecessor."
 
 [[error]]
+code = 2001
+name = "RecipientNotListed"
+owner = "abs-002"
+meaning = "The account is not a listed treasury or reserve account of the monetary register."
+
+[[error]]
+code = 2002
+name = "CeilingExceeded"
+owner = "abs-002"
+meaning = "Executing the issuance would exceed the period issuance ceiling."
+
+[[error]]
+code = 2003
+name = "ReservesInsufficient"
+owner = "abs-002"
+meaning = "The attested reserves do not cover the AEY outstanding after the issuance at the configured coverage."
+
+[[error]]
+code = 2004
+name = "ProposerCannotApprove"
+owner = "abs-002"
+meaning = "The proposer of an issuance order cannot approve it."
+
+[[error]]
+code = 2005
+name = "SettlementMismatch"
+owner = "abs-002"
+meaning = "The attested settlement does not name this order, its native transaction and its amount."
+
+[[error]]
+code = 2006
+name = "InfrastructureNotListed"
+owner = "abs-002"
+meaning = "A contract exercised the monetary executor role without being listed as monetary infrastructure."
+
+[[error]]
+code = 2007
+name = "DestructionExceedsSupply"
+owner = "abs-002"
+meaning = "The destruction order exceeds the AEY outstanding by settled orders."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"

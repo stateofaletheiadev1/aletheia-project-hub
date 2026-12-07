@@ -1,0 +1,1005 @@
+// Abs002NationalCurrency: ABS-002, the issuance-order register of the Aletheian Guilder (AEY)
+// (docs/abs/standards/ABS-002.md).
+//
+// AEY is native to the protocol and never an Arno contract (spec Section 18.5): the monetary
+// authority's keys mint it with a MintAuthorization and holders burn it. This register is the
+// public, on-chain decision trail every such change of supply must follow. A proposer of the
+// issuing authority (an ABS-014 institution) creates an order to issue AEY to, or destroy it
+// from, a listed treasury or reserve account. Approvers other than the proposer approve it, M of
+// N. After a timelock an executor marks it executed exactly once, within the period ceiling and,
+// where configured, within the attested reserves. The order's id is the authorization_id the
+// monetary authority signs in the native MintAuthorization, which the protocol consumes once.
+// When ABS-029 attestors confirm the native operation, anyone records the settlement here.
+//
+// The governors (M-of-N, architecture section 8) set the policy, the listed accounts, the
+// contracts allowed to execute, and the reserve check. They cannot create, approve or execute
+// orders, and the order roles cannot change the policy.
+contract Abs002NationalCurrency {
+    version 0.2;
+    uses Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 2;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+
+    constant Decimals = 18;
+    constant MaxGovernors = 16;
+    constant MaxAccounts = 16;
+    constant MaxInfrastructure = 16;
+    constant MinApprovalWindow = 10;
+    constant MinApprovals = 2;
+    constant MaxApprovals = 16;
+    constant MinTimelockMs = 86400000;
+    constant MaxTimelockMs = 2592000000;
+    constant MaxValidityMs = 7776000000;
+    constant MinPeriodMs = 3600000;
+    constant MaxPeriodMs = 31622400000;
+    constant MaxCoverageBps = 20000;
+    // 2^127 - 1: no amount or total is larger, so sums of two never overflow UInt128.
+    constant HalfRange = 170141183460469231731687303715884105727;
+
+    interface InstitutionRegistry {
+        function isRepresentative(Hash id, Address account, Hash role) returns Boolean;
+    }
+
+    // ABS-029: the quorum value of a feed.
+    interface Oracle {
+        function latest(Hash topic) returns Latest;
+    }
+
+    enum OrderKind {
+        Issue,
+        Destroy
+    }
+
+    enum OrderStatus {
+        Proposed,
+        Approved,
+        Executed,
+        Settled,
+        Cancelled
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    record Latest {
+        UInt128 value;
+        Hash valueHash;
+        UInt8 providersAgreeing;
+        UInt64 asOfMs;
+    }
+
+    record Ceiling {
+        UInt128 amount;
+        UInt64 periodMs;
+    }
+
+    record MonetaryPolicy {
+        // Approvals an order needs, the proposer's not counted.
+        UInt8 approvals;
+        UInt64 timelockMs;
+        // Longest time from creation to an order's expiry.
+        UInt64 maxValidityMs;
+        // Most AEY executed for issuance per period; Nothing for none.
+        Optional of Ceiling ceiling;
+        Reference basis;
+    }
+
+    record ReserveConfig {
+        // ABS-029 feed of the attested reserves, in AEY base units.
+        Hash topic;
+        // Reserves must cover this share of AEY outstanding after an issuance.
+        UInt16 coverageBps;
+    }
+
+    record ReserveChange {
+        Optional of ReserveConfig config;
+        Reference basis;
+    }
+
+    record ListChange {
+        Address account;
+        Boolean listed;
+        Reference basis;
+    }
+
+    record Governance {
+        List of Address max MaxGovernors governors;
+        UInt8 threshold;
+        UInt64 approvalWindow;
+    }
+
+    record Links {
+        // ABS-014 registry and the issuing authority's InstitutionId in it.
+        Address registry;
+        Hash authority;
+        // ABS-029 oracle and the feed on which settlements are attested.
+        Address oracle;
+        Hash settlementTopic;
+    }
+
+    record Opening {
+        // AEY outstanding when the register is commissioned, in base units.
+        UInt128 supply;
+        Reference basis;
+    }
+
+    record Request {
+        OrderKind kind;
+        UInt128 amount;
+        // Issue: the account credited. Destroy: the account that burns.
+        Address account;
+        Reference basis;
+        UInt64 expiresAtMs;
+    }
+
+    record Order {
+        Hash id;
+        OrderKind kind;
+        UInt128 amount;
+        Address account;
+        Hash basis;
+        Address proposer;
+        UInt64 createdAtMs;
+        UInt64 expiresAtMs;
+        UInt8 approvalsNeeded;
+        UInt8 approvals;
+        UInt64 timelockMs;
+        UInt64 readyAtMs;
+        OrderStatus status;
+        UInt64 executedAtMs;
+        Hash nativeTx;
+    }
+
+    record OrderSeed {
+        Text max 32 tag;
+        UInt32 chain;
+        Address register;
+        UInt64 serial;
+    }
+
+    // What the settlement attestors attest, as the value hash of their statement.
+    record Settlement {
+        Text max 32 tag;
+        UInt32 chain;
+        Address register;
+        Hash order;
+        Hash nativeTx;
+    }
+
+    record OrderApprovalKey {
+        Hash order;
+        Address approver;
+    }
+
+    record Totals {
+        UInt128 openingSupply;
+        UInt128 executedIssued;
+        UInt128 executedDestroyed;
+        UInt128 settledIssued;
+        UInt128 settledDestroyed;
+        UInt64 periodStartMs;
+        UInt128 periodIssued;
+    }
+
+    record CurrencyInfo {
+        Text max 8 code;
+        Text max 32 name;
+        UInt8 decimals;
+        Hash authority;
+        Address registry;
+        Address oracle;
+        Hash settlementTopic;
+    }
+
+    record GovernorChange {
+        List of Address max MaxGovernors governors;
+        UInt8 threshold;
+        Reference basis;
+    }
+
+    record Action {
+        Text max 48 kind;
+        UInt32 chain;
+        Address register;
+        UInt64 governorEpoch;
+        Hash params;
+        Hash reference;
+    }
+
+    record Approval {
+        UInt8 count;
+        UInt64 firstHeight;
+    }
+
+    record ApprovalKey {
+        Hash action;
+        Address governor;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be used here.";
+    error ZeroAmount "ABS 4: The amount must be positive.";
+    error NotFound "ABS 9: No such order or approval.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The order's status does not allow this.";
+    error Expired "ABS 12: The order or the approvals have expired.";
+    error Replay "ABS 16: This action or native transaction has already been used.";
+    error RoleMissing "ABS 100: The caller does not hold the monetary role this needs.";
+    error ThresholdNotMet "ABS 102: Not enough approvals.";
+    error TimelockActive "ABS 103: The order's timelock has not run yet.";
+    error RecipientNotListed "ABS 2001: The account is not a listed treasury or reserve account.";
+    error CeilingExceeded "ABS 2002: The issuance would exceed the period ceiling.";
+    error ReservesInsufficient "ABS 2003: The attested reserves do not cover the AEY outstanding after this issuance.";
+    error ProposerCannotApprove "ABS 2004: The proposer of an order cannot approve it.";
+    error SettlementMismatch "ABS 2005: The attested settlement does not match the order.";
+    error InfrastructureNotListed "ABS 2006: A contract may execute orders only if it is listed as monetary infrastructure.";
+    error DestructionExceedsSupply "ABS 2007: The destruction exceeds the AEY outstanding.";
+
+    event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 approvals);
+    event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 approvals);
+    event IssuanceOrderCreated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, OrderKind kind, UInt128 amount, Address account, UInt64 expiresAtMs,
+        Hash basis);
+    event IssuanceOrderApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 approvals, UInt8 approvalsNeeded, UInt64 readyAtMs);
+    event OrderApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 approvals);
+    event IssuanceOrderExecuted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, OrderKind kind, UInt128 amount, Address account, Hash basis);
+    event IssuanceOrderCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, OrderStatus previous);
+    event IssuanceOrderReconciled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt128 amount, Address account, Hash nativeTx);
+    event CurrencyDestroyed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt128 amount, Address account, Hash nativeTx);
+    event MonetaryRecord(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt128 executedIssued, UInt128 executedDestroyed, UInt128 settledIssued,
+        UInt128 settledDestroyed, UInt64 periodStartMs, UInt128 periodIssued);
+    event PolicySet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 approvals, UInt64 timelockMs, UInt64 maxValidityMs, Hash basis);
+    event AccountListed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address account, Boolean listed, Boolean infrastructure, Hash basis);
+    event ReserveConfigured(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Boolean enabled, Hash topic, UInt16 coverageBps, Hash basis);
+    event GovernorsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis);
+
+    private List of Address max MaxGovernors governors;
+    private UInt8 threshold;
+    private UInt64 epoch;
+    private UInt64 approvalWindow;
+    private Links links;
+    private MonetaryPolicy policy;
+    private Optional of ReserveConfig reserve;
+    private List of Address max MaxAccounts accounts;
+    private List of Address max MaxInfrastructure infrastructure;
+    private Map of Hash to Order orders;
+    private Map of Hash to Boolean orderApprovedBy;
+    private Map of Hash to Boolean usedNativeTx;
+    private Totals totals;
+    private UInt64 serial;
+    private Map of Hash to Approval approvals;
+    private Map of Hash to Boolean approvedBy;
+    private Map of Hash to Boolean executed;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    constructor(Signer caller, Governance g, Links l, MonetaryPolicy p,
+        List of Address max MaxAccounts initialAccounts, Opening o) changes storage
+    {
+        checkGovernorSet(g.governors, g.threshold);
+        require g.approvalWindow >= MinApprovalWindow otherwise InvalidInput;
+        Address zero;
+        Hash none;
+        require l.registry is not zero otherwise ZeroAddress;
+        require l.oracle is not zero otherwise ZeroAddress;
+        require l.authority is not none otherwise InvalidInput;
+        require l.settlementTopic is not none otherwise InvalidInput;
+        checkPolicy(p);
+        require initialAccounts.length > 0 otherwise InvalidInput;
+        UInt64 i = 0;
+        for each a in initialAccounts {
+            i = i + 1;
+            require a is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in initialAccounts {
+                j = j + 1;
+                if j > i {
+                    require a is not other otherwise AlreadyExists;
+                }
+            }
+        }
+        require o.supply <= HalfRange otherwise InvalidInput;
+        require o.basis.uri.length > 0 otherwise InvalidInput;
+        governors = g.governors;
+        threshold = g.threshold;
+        epoch = 1;
+        approvalWindow = g.approvalWindow;
+        links = l;
+        policy = p;
+        reserve = Nothing;
+        accounts = initialAccounts;
+        totals.openingSupply = o.supply;
+        totals.executedIssued = 0;
+        totals.executedDestroyed = 0;
+        totals.settledIssued = 0;
+        totals.settledDestroyed = 0;
+        totals.periodStartMs = 0;
+        totals.periodIssued = 0;
+        serial = 0;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("accountSet()->List of Address max 16");
+        own.add("actionHash(Text max 48,Hash,Hash)->Hash");
+        own.add("approvalOf(Hash)->Approval");
+        own.add("approvalWindowBlocks()->UInt64");
+        own.add("approve(Signer,Hash)");
+        own.add("approverRole()->Hash");
+        own.add("cancelOrder(Signer,Hash)");
+        own.add("createOrder(Signer,Request)");
+        own.add("currency()->CurrencyInfo");
+        own.add("executeOrder(Signer,Hash)");
+        own.add("executorRole()->Hash");
+        own.add("governorEpoch()->UInt64");
+        own.add("governorSet()->List of Address max 16");
+        own.add("governorThreshold()->UInt8");
+        own.add("hasApproved(Hash,Address)->Boolean");
+        own.add("infrastructureSet()->List of Address max 16");
+        own.add("isExecuted(Hash)->Boolean");
+        own.add("isNativeTxUsed(Hash)->Boolean");
+        own.add("monetaryPolicy()->MonetaryPolicy");
+        own.add("monetaryTotals()->Totals");
+        own.add("nextSerial()->UInt64");
+        own.add("order(Hash)->Order");
+        own.add("orderId(UInt64)->Hash");
+        own.add("outstanding()->UInt128");
+        own.add("proposerRole()->Hash");
+        own.add("reconcile(Signer,Hash,Hash)");
+        own.add("replaceGovernors(Signer,GovernorChange,Hash)");
+        own.add("reserveConfig()->Optional of ReserveConfig");
+        own.add("revokeApproval(Signer,Hash)");
+        own.add("setAccount(Signer,ListChange,Hash)");
+        own.add("setInfrastructure(Signer,ListChange,Hash)");
+        own.add("setPolicy(Signer,MonetaryPolicy,Hash)");
+        own.add("setReserve(Signer,ReserveChange,Hash)");
+        own.add("settlementHash(Hash,Hash)->Hash");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Approvals ----
+
+    // An order's id is approved by the monetary approvers; any other hash is a governor
+    // action (architecture section 8). Order ids and action hashes are digests of records
+    // with different domain tags, so they never coincide.
+    public function approve(Signer caller, Hash subject) changes storage, emits events,
+        calls contracts
+    {
+        Optional of Order found = orders.get(subject);
+        if found.isSome {
+            approveOrder(found.value, caller.address);
+        } else {
+            approveAction(subject, caller.address);
+        }
+    }
+
+    public function revokeApproval(Signer caller, Hash subject) changes storage, emits events,
+        calls contracts
+    {
+        Optional of Order found = orders.get(subject);
+        if found.isSome {
+            revokeOrderApproval(found.value, caller.address);
+        } else {
+            revokeAction(subject, caller.address);
+        }
+    }
+
+    // ---- Orders ----
+
+    public function createOrder(Signer caller, Request q)
+        changes storage, emits events, calls contracts
+    {
+        requireRole(caller.address, proposerRole());
+        require q.amount > 0 otherwise ZeroAmount;
+        require q.amount <= HalfRange otherwise InvalidInput;
+        require isListed(accounts, q.account) otherwise RecipientNotListed;
+        require q.basis.uri.length > 0 otherwise InvalidInput;
+        UInt64 now = Chain.protocolTime;
+        require q.expiresAtMs > now + policy.timelockMs otherwise InvalidInput;
+        require q.expiresAtMs <= now + policy.maxValidityMs otherwise InvalidInput;
+        serial = serial + 1;
+        Order o;
+        o.id = orderId(serial);
+        o.kind = q.kind;
+        o.amount = q.amount;
+        o.account = q.account;
+        o.basis = q.basis.digest;
+        o.proposer = caller.address;
+        o.createdAtMs = now;
+        o.expiresAtMs = q.expiresAtMs;
+        o.approvalsNeeded = policy.approvals;
+        o.approvals = 0;
+        o.timelockMs = policy.timelockMs;
+        o.readyAtMs = 0;
+        o.status = Proposed;
+        o.executedAtMs = 0;
+        orders.put(o.id, o);
+        emit IssuanceOrderCreated(Standard, ImplVersion, o.id, caller.address, nextSeq(),
+            q.kind, q.amount, q.account, q.expiresAtMs, q.basis.digest);
+    }
+
+    // Exactly once, after the timelock and before expiry, within the ceiling and reserves.
+    public function executeOrder(Signer caller, Hash id)
+        changes storage, emits events, calls contracts
+    {
+        requireRole(caller.address, executorRole());
+        Optional of Hash code = codeHashOf(caller.address);
+        if code.isSome {
+            require isListed(infrastructure, caller.address) otherwise InfrastructureNotListed;
+        }
+        Order o = load(id);
+        require o.status is Approved otherwise InvalidState;
+        UInt64 now = Chain.protocolTime;
+        require now >= o.readyAtMs otherwise TimelockActive;
+        require now < o.expiresAtMs otherwise Expired;
+        require isListed(accounts, o.account) otherwise RecipientNotListed;
+        if o.kind is Issue {
+            applyCeiling(o.amount, now);
+            checkReserves(o.amount);
+            totals.executedIssued = totals.executedIssued + o.amount;
+        } else {
+            UInt128 available = totals.openingSupply + totals.settledIssued;
+            require available >= totals.executedDestroyed otherwise DestructionExceedsSupply;
+            require o.amount <= available - totals.executedDestroyed
+                otherwise DestructionExceedsSupply;
+            totals.executedDestroyed = totals.executedDestroyed + o.amount;
+        }
+        o.status = Executed;
+        o.executedAtMs = now;
+        orders.put(id, o);
+        emit IssuanceOrderExecuted(Standard, ImplVersion, id, caller.address, nextSeq(), o.kind,
+            o.amount, o.account, o.basis);
+        report(id, caller.address);
+    }
+
+    // The proposer or any approver stops an order before it is executed.
+    public function cancelOrder(Signer caller, Hash id)
+        changes storage, emits events, calls contracts
+    {
+        Order o = load(id);
+        if caller.address is not o.proposer {
+            requireRole(caller.address, approverRole());
+        }
+        require o.status is Proposed or o.status is Approved otherwise InvalidState;
+        OrderStatus previous = o.status;
+        o.status = Cancelled;
+        orders.put(id, o);
+        emit IssuanceOrderCancelled(Standard, ImplVersion, id, caller.address, nextSeq(),
+            previous);
+    }
+
+    // Anyone: records that the native operation of an executed order took place, as the
+    // settlement feed's attestors state it.
+    public function reconcile(Signer caller, Hash id, Hash nativeTx)
+        changes storage, emits events, calls contracts
+    {
+        Order o = load(id);
+        require o.status is Executed otherwise InvalidState;
+        require not usedNativeTx.contains(nativeTx) otherwise Replay;
+        Latest l = Oracle(links.oracle).latest(links.settlementTopic);
+        require l.valueHash is settlementHash(id, nativeTx) otherwise SettlementMismatch;
+        require l.value is o.amount otherwise SettlementMismatch;
+        require l.asOfMs >= o.executedAtMs otherwise SettlementMismatch;
+        usedNativeTx.put(nativeTx, true);
+        o.status = Settled;
+        o.nativeTx = nativeTx;
+        orders.put(id, o);
+        if o.kind is Issue {
+            totals.settledIssued = totals.settledIssued + o.amount;
+            emit IssuanceOrderReconciled(Standard, ImplVersion, id, caller.address, nextSeq(),
+                o.amount, o.account, nativeTx);
+        } else {
+            totals.settledDestroyed = totals.settledDestroyed + o.amount;
+            emit CurrencyDestroyed(Standard, ImplVersion, id, caller.address, nextSeq(),
+                o.amount, o.account, nativeTx);
+        }
+        report(id, caller.address);
+    }
+
+    // ---- Governors ----
+
+    // Applies to orders created from now on; the ceiling applies to every later execution.
+    public function setPolicy(Signer caller, MonetaryPolicy p, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs002.setPolicy", hashOf(p), reference);
+        checkPolicy(p);
+        policy = p;
+        Hash none;
+        emit PolicySet(Standard, ImplVersion, none, caller.address, nextSeq(), p.approvals,
+            p.timelockMs, p.maxValidityMs, p.basis.digest);
+    }
+
+    public function setAccount(Signer caller, ListChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs002.setAccount", hashOf(c), reference);
+        require c.basis.uri.length > 0 otherwise InvalidInput;
+        accounts = change(accounts, c);
+        require accounts.length > 0 otherwise InvalidInput;
+        Hash none;
+        emit AccountListed(Standard, ImplVersion, none, caller.address, nextSeq(), c.account,
+            c.listed, false, c.basis.digest);
+    }
+
+    // Lists a contract that may execute orders when it holds the executor role. Only
+    // contracts are listed: accounts of people need no listing.
+    public function setInfrastructure(Signer caller, ListChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs002.setInfrastructure", hashOf(c), reference);
+        require c.basis.uri.length > 0 otherwise InvalidInput;
+        if c.listed {
+            Optional of Hash code = codeHashOf(c.account);
+            require code.isSome otherwise InvalidInput;
+            require not isListed(infrastructure, c.account) otherwise AlreadyExists;
+            require infrastructure.length < MaxInfrastructure otherwise InvalidInput;
+            infrastructure.add(c.account);
+        } else {
+            require isListed(infrastructure, c.account) otherwise NotFound;
+            List of Address max MaxInfrastructure kept;
+            for each a in infrastructure {
+                if a is not c.account {
+                    kept.add(a);
+                }
+            }
+            infrastructure = kept;
+        }
+        Hash none;
+        emit AccountListed(Standard, ImplVersion, none, caller.address, nextSeq(), c.account,
+            c.listed, true, c.basis.digest);
+    }
+
+    public function setReserve(Signer caller, ReserveChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs002.setReserve", hashOf(c), reference);
+        require c.basis.uri.length > 0 otherwise InvalidInput;
+        Hash none;
+        Hash topic;
+        UInt16 bps = 0;
+        if c.config.isSome {
+            ReserveConfig r = c.config.value;
+            require r.topic is not none otherwise InvalidInput;
+            require r.coverageBps >= 1 otherwise InvalidInput;
+            require r.coverageBps <= MaxCoverageBps otherwise InvalidInput;
+            topic = r.topic;
+            bps = r.coverageBps;
+        }
+        reserve = c.config;
+        emit ReserveConfigured(Standard, ImplVersion, none, caller.address, nextSeq(),
+            c.config.isSome, topic, bps, c.basis.digest);
+    }
+
+    public function replaceGovernors(Signer caller, GovernorChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs002.replaceGovernors", hashOf(c), reference);
+        checkGovernorSet(c.governors, c.threshold);
+        governors = c.governors;
+        threshold = c.threshold;
+        epoch = epoch + 1;
+        Hash none;
+        emit GovernorsReplaced(Standard, ImplVersion, none, caller.address, nextSeq(), epoch,
+            c.threshold, c.basis.digest);
+    }
+
+    // ---- Reads ----
+
+    public view function currency() returns CurrencyInfo {
+        CurrencyInfo c;
+        c.code = "AEY";
+        c.name = "Aletheian Guilder";
+        c.decimals = Decimals;
+        c.authority = links.authority;
+        c.registry = links.registry;
+        c.oracle = links.oracle;
+        c.settlementTopic = links.settlementTopic;
+        return c;
+    }
+
+    public view function order(Hash id) returns Order {
+        return load(id);
+    }
+
+    public view function orderId(UInt64 n) returns Hash {
+        OrderSeed s;
+        s.tag = "abs002.order";
+        s.chain = Chain.id;
+        s.register = Chain.contract;
+        s.serial = n;
+        return hashOf(s);
+    }
+
+    public view function nextSerial() returns UInt64 {
+        return serial + 1;
+    }
+
+    public view function hasApproved(Hash id, Address approver) returns Boolean {
+        return orderApprovedBy.contains(orderApprovalKey(id, approver));
+    }
+
+    // The value hash settlement attestors state for an order's native transaction.
+    public view function settlementHash(Hash id, Hash nativeTx) returns Hash {
+        Settlement s;
+        s.tag = "abs002.settlement";
+        s.chain = Chain.id;
+        s.register = Chain.contract;
+        s.order = id;
+        s.nativeTx = nativeTx;
+        return hashOf(s);
+    }
+
+    public view function isNativeTxUsed(Hash nativeTx) returns Boolean {
+        return usedNativeTx.contains(nativeTx);
+    }
+
+    public view function monetaryTotals() returns Totals {
+        return totals;
+    }
+
+    // AEY outstanding by this register's settled orders: the opening supply plus settled
+    // issuance minus settled destruction.
+    public view function outstanding() returns UInt128 {
+        return totals.openingSupply + totals.settledIssued - totals.settledDestroyed;
+    }
+
+    public view function monetaryPolicy() returns MonetaryPolicy {
+        return policy;
+    }
+
+    public view function reserveConfig() returns Optional of ReserveConfig {
+        return reserve;
+    }
+
+    public view function accountSet() returns List of Address max MaxAccounts {
+        return accounts;
+    }
+
+    public view function infrastructureSet() returns List of Address max MaxInfrastructure {
+        return infrastructure;
+    }
+
+    public view function proposerRole() returns Hash {
+        return blake3("abs.role.monetary.proposer");
+    }
+
+    public view function approverRole() returns Hash {
+        return blake3("abs.role.monetary.approver");
+    }
+
+    public view function executorRole() returns Hash {
+        return blake3("abs.role.monetary.issuer");
+    }
+
+    public view function actionHash(Text max 48 kind, Hash params, Hash reference) returns Hash {
+        Action action;
+        action.kind = kind;
+        action.chain = Chain.id;
+        action.register = Chain.contract;
+        action.governorEpoch = epoch;
+        action.params = params;
+        action.reference = reference;
+        return hashOf(action);
+    }
+
+    public view function approvalOf(Hash action) returns Approval {
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            return found.value;
+        }
+        Approval none;
+        return none;
+    }
+
+    public view function isExecuted(Hash action) returns Boolean {
+        return executed.contains(action);
+    }
+
+    public view function governorSet() returns List of Address max MaxGovernors {
+        return governors;
+    }
+
+    public view function governorThreshold() returns UInt8 {
+        return threshold;
+    }
+
+    public view function governorEpoch() returns UInt64 {
+        return epoch;
+    }
+
+    public view function approvalWindowBlocks() returns UInt64 {
+        return approvalWindow;
+    }
+
+    // ---- Internals ----
+
+    private function approveOrder(Order o, Address approver)
+        changes storage, emits events, calls contracts
+    {
+        requireRole(approver, approverRole());
+        require o.status is Proposed otherwise InvalidState;
+        UInt64 now = Chain.protocolTime;
+        require now < o.expiresAtMs otherwise Expired;
+        require approver is not o.proposer otherwise ProposerCannotApprove;
+        Hash key = orderApprovalKey(o.id, approver);
+        require not orderApprovedBy.contains(key) otherwise AlreadyExists;
+        orderApprovedBy.put(key, true);
+        o.approvals = o.approvals + 1;
+        if o.approvals >= o.approvalsNeeded {
+            o.status = Approved;
+            o.readyAtMs = now + o.timelockMs;
+        }
+        orders.put(o.id, o);
+        emit IssuanceOrderApproved(Standard, ImplVersion, o.id, approver, nextSeq(), o.approvals,
+            o.approvalsNeeded, o.readyAtMs);
+    }
+
+    // Only while the order still waits for approvals; an approved order is cancelled instead.
+    private function revokeOrderApproval(Order o, Address approver)
+        changes storage, emits events
+    {
+        Hash key = orderApprovalKey(o.id, approver);
+        require orderApprovedBy.contains(key) otherwise NotFound;
+        require o.status is Proposed otherwise InvalidState;
+        orderApprovedBy.remove(key);
+        o.approvals = o.approvals - 1;
+        orders.put(o.id, o);
+        emit OrderApprovalRevoked(Standard, ImplVersion, o.id, approver, nextSeq(), o.approvals);
+    }
+
+    private function approveAction(Hash action, Address governor) changes storage, emits events {
+        require isListed(governors, governor) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, governor);
+        require not approvedBy.contains(key) otherwise AlreadyExists;
+        Approval standing;
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            standing = found.value;
+            require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+                otherwise Expired;
+        } else {
+            standing.count = 0;
+            standing.firstHeight = UInt64(Chain.height);
+        }
+        standing.count = standing.count + 1;
+        approvals.put(action, standing);
+        approvedBy.put(key, true);
+        emit ActionApproved(Standard, ImplVersion, action, governor, nextSeq(), standing.count);
+    }
+
+    private function revokeAction(Hash action, Address governor) changes storage, emits events {
+        require isListed(governors, governor) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, governor);
+        require approvedBy.contains(key) otherwise NotFound;
+        Approval standing = approvals.get(action).value;
+        standing.count = standing.count - 1;
+        approvedBy.remove(key);
+        if standing.count is 0 {
+            approvals.remove(action);
+        } else {
+            approvals.put(action, standing);
+        }
+        emit ApprovalRevoked(Standard, ImplVersion, action, governor, nextSeq(), standing.count);
+    }
+
+    private function authorise(Address caller, Text max 48 kind, Hash params, Hash reference)
+        changes storage
+    {
+        require isListed(governors, caller) otherwise Unauthorized;
+        Hash action = actionHash(kind, params, reference);
+        require not executed.contains(action) otherwise Replay;
+        Optional of Approval found = approvals.get(action);
+        require found.isSome otherwise ThresholdNotMet;
+        Approval standing = found.value;
+        require standing.count >= threshold otherwise ThresholdNotMet;
+        require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+            otherwise Expired;
+        executed.put(action, true);
+        approvals.remove(action);
+    }
+
+    private function requireRole(Address account, Hash role) calls contracts {
+        Boolean held = InstitutionRegistry(links.registry).isRepresentative(links.authority,
+            account, role);
+        require held otherwise RoleMissing;
+    }
+
+    // Starts a new period when the last one has ended, then counts `amount` in it.
+    private function applyCeiling(UInt128 amount, UInt64 now) changes storage {
+        if policy.ceiling.isSome {
+            Ceiling c = policy.ceiling.value;
+            if now >= totals.periodStartMs + c.periodMs {
+                totals.periodStartMs = now;
+                totals.periodIssued = 0;
+            }
+            require totals.periodIssued + amount <= c.amount otherwise CeilingExceeded;
+            totals.periodIssued = totals.periodIssued + amount;
+        }
+    }
+
+    // Reserves must cover coverageBps / 10000 of AEY outstanding once this issuance and every
+    // executed order have settled.
+    private function checkReserves(UInt128 amount) calls contracts {
+        if reserve.isSome {
+            ReserveConfig r = reserve.value;
+            UInt128 after = totals.openingSupply + totals.executedIssued + amount;
+            require after >= totals.executedDestroyed otherwise ReservesInsufficient;
+            UInt128 out = after - totals.executedDestroyed;
+            require out <= HalfRange otherwise InvalidInput;
+            UInt128 bps = UInt128(r.coverageBps);
+            UInt128 needed = (out div 10000) * bps + ((out mod 10000) * bps + 9999) div 10000;
+            Latest held = Oracle(links.oracle).latest(r.topic);
+            require held.value >= needed otherwise ReservesInsufficient;
+        }
+    }
+
+    private function report(Hash id, Address actor) changes storage, emits events {
+        emit MonetaryRecord(Standard, ImplVersion, id, actor, nextSeq(), totals.executedIssued,
+            totals.executedDestroyed, totals.settledIssued, totals.settledDestroyed,
+            totals.periodStartMs, totals.periodIssued);
+    }
+
+    private function change(List of Address max MaxAccounts list, ListChange c)
+        returns List of Address max MaxAccounts
+    {
+        Address zero;
+        require c.account is not zero otherwise ZeroAddress;
+        if c.listed {
+            require not isListed(list, c.account) otherwise AlreadyExists;
+            require list.length < MaxAccounts otherwise InvalidInput;
+            list.add(c.account);
+            return list;
+        }
+        require isListed(list, c.account) otherwise NotFound;
+        List of Address max MaxAccounts kept;
+        for each a in list {
+            if a is not c.account {
+                kept.add(a);
+            }
+        }
+        return kept;
+    }
+
+    private function load(Hash id) returns Order {
+        Optional of Order found = orders.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function checkPolicy(MonetaryPolicy p) {
+        require p.approvals >= MinApprovals otherwise InvalidInput;
+        require p.approvals <= MaxApprovals otherwise InvalidInput;
+        require p.timelockMs >= MinTimelockMs otherwise InvalidInput;
+        require p.timelockMs <= MaxTimelockMs otherwise InvalidInput;
+        require p.maxValidityMs > p.timelockMs otherwise InvalidInput;
+        require p.maxValidityMs <= MaxValidityMs otherwise InvalidInput;
+        require p.basis.uri.length > 0 otherwise InvalidInput;
+        if p.ceiling.isSome {
+            Ceiling c = p.ceiling.value;
+            require c.amount > 0 otherwise InvalidInput;
+            require c.amount <= HalfRange otherwise InvalidInput;
+            require c.periodMs >= MinPeriodMs otherwise InvalidInput;
+            require c.periodMs <= MaxPeriodMs otherwise InvalidInput;
+        }
+    }
+
+    private function isListed(List of Address max MaxAccounts list, Address account)
+        returns Boolean
+    {
+        for each a in list {
+            if a is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function orderApprovalKey(Hash id, Address approver) returns Hash {
+        OrderApprovalKey key;
+        key.order = id;
+        key.approver = approver;
+        return hashOf(key);
+    }
+
+    private function approvalKey(Hash action, Address governor) returns Hash {
+        ApprovalKey key;
+        key.action = action;
+        key.governor = governor;
+        return hashOf(key);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    // At least two governors, so that no single key changes monetary policy.
+    private function checkGovernorSet(List of Address max MaxGovernors set, UInt8 m) {
+        require set.length > 0 otherwise InvalidInput;
+        require m >= 2 otherwise InvalidInput;
+        require UInt64(m) <= set.length otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each governor in set {
+            i = i + 1;
+            require governor is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in set {
+                j = j + 1;
+                if j > i {
+                    require governor is not other otherwise AlreadyExists;
+                }
+            }
+        }
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

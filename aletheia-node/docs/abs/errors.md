@@ -48,6 +48,18 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 1006 | `SelfTransfer` | The deployment refuses transfers to the sender. |
 | 1007 | `SuccessorUnverified` | The successor is not an ABS-001 asset of the same major version, with the code named, that names this asset as its predecessor. |
 
+## ABS-002
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 2001 | `RecipientNotListed` | The account is not a listed treasury or reserve account of the monetary register. |
+| 2002 | `CeilingExceeded` | Executing the issuance would exceed the period issuance ceiling. |
+| 2003 | `ReservesInsufficient` | The attested reserves do not cover the AEY outstanding after the issuance at the configured coverage. |
+| 2004 | `ProposerCannotApprove` | The proposer of an issuance order cannot approve it. |
+| 2005 | `SettlementMismatch` | The attested settlement does not name this order, its native transaction and its amount. |
+| 2006 | `InfrastructureNotListed` | A contract exercised the monetary executor role without being listed as monetary infrastructure. |
+| 2007 | `DestructionExceedsSupply` | The destruction order exceeds the AEY outstanding by settled orders. |
+
 ## ABS-013
 
 | Code | Name | Meaning |
