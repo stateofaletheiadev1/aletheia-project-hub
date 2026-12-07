@@ -46,6 +46,11 @@ fn signed(net: &Devnet, from: usize, payload: Payload) -> aletheia_core::SignedT
     let mut body = net.body(from, nonce, payload);
     body.fee.eu_limit = EU;
     body.fee.max_fee = u128::from(EU);
+    // Valid from the next slot for the default span, so tests that skip days of slots still
+    // sign.
+    let next = net.next_slot().get();
+    body.valid_from_slot = aletheia_core::Slot::new(next);
+    body.expiry_slot = aletheia_core::Slot::new(next + 7_000);
     net.sign(from, body)
 }
 

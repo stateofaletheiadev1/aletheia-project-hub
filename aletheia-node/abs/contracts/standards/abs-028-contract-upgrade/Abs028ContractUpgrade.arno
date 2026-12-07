@@ -1,0 +1,900 @@
+// Abs028ContractUpgrade: ABS-028, the register of upgradeable services and their upgrades
+// (docs/abs/standards/ABS-028.md).
+//
+// Code at an address never changes on AletheiaChain, so a contract is upgraded by deploying its
+// successor, migrating state into it, and moving the service's pointer from the old address to
+// the new. Clients resolve a service through `current`. This register moves a pointer only
+// after the upgrade council approved the exact successor by M-of-N, a timelock set by the
+// contract's class has run, and the successor proves it implements the same standard and the
+// proposed storage layout and that its migration from the current contract is complete. Every
+// pointer a service ever had stays in its history.
+//
+// A separate set of pausers can pause a service for a short, self-expiring period, with a
+// reason. Pausing stops nothing in this register: it cannot move funds, issue currency, or
+// shorten a timelock. A service marked immutable at registration can never be upgraded.
+contract Abs028ContractUpgrade {
+    version 0.2;
+    uses Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 28;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant MajorUnit = 4294967296;
+
+    constant MaxMembers = 16;
+    constant MinThreshold = 2;
+    constant MinApprovalWindow = 10;
+    constant HistoryPage = 16;
+    constant DayMs = 86400000;
+    constant FinancialDelayMs = 604800000;
+    constant GovernmentDelayMs = 259200000;
+    constant InfrastructureDelayMs = 172800000;
+    constant MaxDelayMs = 2592000000;
+    constant ExecutionWindowMs = 1209600000;
+    constant MaxPauseMs = 259200000;
+    constant MaxReason = 6;
+
+    // Council actions and pauser actions are approved by different sets.
+    constant CouncilSet = 1;
+    constant PauserSet = 2;
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    interface Implementation {
+        function absInfo() returns AbsInfo;
+    }
+
+    // What a successor implements so that the register can check it before switching.
+    interface Successor {
+        function storageLayout() returns UInt64;
+        function migrationComplete(Address predecessor) returns Boolean;
+    }
+
+    enum ContractClass {
+        Financial,
+        Government,
+        Infrastructure
+    }
+
+    enum ProposalStatus {
+        Pending,
+        Queued,
+        Executed,
+        Cancelled
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    record Service {
+        Hash id;
+        Text max 64 name;
+        UInt16 standard;
+        ContractClass contractClass;
+        Boolean immutable;
+        UInt64 delayMs;
+        Address current;
+        Hash codeHash;
+        UInt64 specVersion;
+        UInt64 layoutVersion;
+        // 1 at registration, + 1 per executed upgrade.
+        UInt32 revision;
+    }
+
+    record Registration {
+        Text max 64 name;
+        UInt16 standard;
+        ContractClass contractClass;
+        Boolean immutable;
+        UInt64 delayMs;
+        Address target;
+        Hash codeHash;
+        UInt64 layoutVersion;
+        Reference basis;
+    }
+
+    record Revision {
+        UInt32 revision;
+        Address target;
+        Hash codeHash;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        UInt64 layoutVersion;
+        UInt64 activatedAtMs;
+        // Zero for the registration.
+        Hash proposal;
+    }
+
+    record UpgradeRequest {
+        Hash service;
+        Address successor;
+        Hash codeHash;
+        UInt64 layoutVersion;
+        Reference migration;
+    }
+
+    record Proposal {
+        Hash id;
+        Hash service;
+        Address successor;
+        Hash codeHash;
+        UInt64 layoutVersion;
+        Reference migration;
+        // The service revision the proposal replaces; any other upgrade first makes it stale.
+        UInt32 fromRevision;
+        UInt64 councilEpoch;
+        Address proposer;
+        UInt8 approvals;
+        UInt64 proposedAtMs;
+        Optional of UInt64 readyAtMs;
+        ProposalStatus status;
+    }
+
+    record ProposalSeed {
+        Text max 32 tag;
+        UInt32 chain;
+        Address register;
+        UInt64 serial;
+        Hash service;
+        Address successor;
+        Hash codeHash;
+    }
+
+    record PauseOrder {
+        Hash service;
+        UInt16 reasonCode;
+        UInt64 durationMs;
+        Reference basis;
+    }
+
+    record Lift {
+        Hash service;
+        Reference basis;
+    }
+
+    record PauseState {
+        UInt64 untilMs;
+        UInt16 reasonCode;
+        Hash basis;
+    }
+
+    record HistoryKey {
+        Hash service;
+        UInt32 revision;
+    }
+
+    record HistoryPageResult {
+        List of Revision max HistoryPage revisions;
+        Optional of UInt32 next;
+    }
+
+    record MemberChange {
+        List of Address max MaxMembers members;
+        UInt8 threshold;
+        Reference basis;
+    }
+
+    record Action {
+        Text max 48 kind;
+        UInt32 chain;
+        Address register;
+        UInt64 setEpoch;
+        Hash params;
+        Hash reference;
+    }
+
+    record Approval {
+        UInt8 count;
+        UInt64 firstHeight;
+    }
+
+    record ApprovalKey {
+        UInt8 set;
+        Hash action;
+        Address member;
+    }
+
+    record SetAction {
+        UInt8 set;
+        Hash action;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be used here.";
+    error Paused "ABS 7: The service is paused.";
+    error NotFound "ABS 9: No such service, proposal or approval.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The proposal's status does not allow this.";
+    error Expired "ABS 12: The approvals or the execution window have expired.";
+    error Replay "ABS 16: This action has already been carried out.";
+    error Unsupported "ABS 20: The contract does not implement what an upgrade needs.";
+    error ThresholdNotMet "ABS 102: Not enough approvals.";
+    error TimelockActive "ABS 103: The timelock has not run yet.";
+    error ServiceImmutable "ABS 28001: The service was registered immutable.";
+    error LayoutIncompatible "ABS 28002: The storage layout version is not compatible.";
+    error MigrationIncomplete "ABS 28003: The successor has not completed its migration.";
+    error StandardMismatch "ABS 28004: The contract implements another standard or major version.";
+    error SuccessorCodeMismatch "ABS 28005: The contract's code hash is not the one named.";
+    error ProposalStale "ABS 28006: The service was upgraded since this proposal.";
+
+    event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 approvals);
+    event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 approvals);
+    event ServiceRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address target, Hash codeHash, ContractClass contractClass,
+        Boolean immutable, UInt64 delayMs);
+    event UpgradeProposed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash service, Address successor, Hash codeHash, UInt64 layoutVersion,
+        Hash migration);
+    event UpgradeApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 approvals, Optional of UInt64 readyAtMs);
+    event UpgradeCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq);
+    event UpgradeExecuted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash proposal, UInt32 revision, Address oldTarget, Address newTarget,
+        Hash oldCodeHash, Hash newCodeHash);
+    event ServicePaused(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt64 untilMs, UInt16 reasonCode, Hash basis);
+    event PauseLifted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Hash basis);
+    event MembersReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 set, UInt64 setEpoch, UInt8 threshold, Hash basis);
+
+    private List of Address max MaxMembers council;
+    private UInt8 councilThreshold;
+    private UInt64 councilEpoch;
+    private List of Address max MaxMembers pausers;
+    private UInt8 pauserThreshold;
+    private UInt64 pauserEpoch;
+    private UInt64 approvalWindow;
+    private Map of Hash to Service services;
+    private Map of Hash to Revision revisions;
+    private Map of Hash to Proposal proposals;
+    // Proposal id and council member to Boolean.
+    private Map of Hash to Boolean upgradeApprovedBy;
+    private Map of Hash to PauseState pauses;
+    private Map of Hash to Approval approvals;
+    private Map of Hash to Boolean approvedBy;
+    private Map of Hash to Boolean executed;
+    private UInt64 proposalSerial;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    // The upgrade council and the pausers, each with a threshold of at least 2, and the
+    // approval window in blocks for council and pauser actions.
+    constructor(Signer caller, List of Address max MaxMembers genesisCouncil,
+        UInt8 genesisCouncilThreshold, List of Address max MaxMembers genesisPausers,
+        UInt8 genesisPauserThreshold, UInt64 window) changes storage
+    {
+        checkMemberSet(genesisCouncil, genesisCouncilThreshold);
+        checkMemberSet(genesisPausers, genesisPauserThreshold);
+        require window >= MinApprovalWindow otherwise InvalidInput;
+        council = genesisCouncil;
+        councilThreshold = genesisCouncilThreshold;
+        councilEpoch = 1;
+        pausers = genesisPausers;
+        pauserThreshold = genesisPauserThreshold;
+        pauserEpoch = 1;
+        approvalWindow = window;
+        proposalSerial = 0;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("actionHash(Text max 48,UInt8,Hash,Hash)->Hash");
+        own.add("approvalOf(UInt8,Hash)->Approval");
+        own.add("approvalWindowBlocks()->UInt64");
+        own.add("approve(Signer,Hash)");
+        own.add("approvePause(Signer,Hash)");
+        own.add("approveUpgrade(Signer,Hash)");
+        own.add("cancelUpgrade(Signer,Hash)");
+        own.add("councilSet()->List of Address max 16");
+        own.add("councilThresholdOf()->UInt8");
+        own.add("current(Hash)->Address");
+        own.add("emergencyPause(Signer,PauseOrder,Hash)");
+        own.add("executeUpgrade(Signer,Hash)");
+        own.add("history(Hash,UInt32)->HistoryPageResult");
+        own.add("isCouncil(Address)->Boolean");
+        own.add("isExecuted(Hash)->Boolean");
+        own.add("isPaused(Hash)->Boolean");
+        own.add("isPauser(Address)->Boolean");
+        own.add("liftPause(Signer,Lift,Hash)");
+        own.add("minimumDelayMs(ContractClass)->UInt64");
+        own.add("pauseOf(Hash)->PauseState");
+        own.add("pauserSet()->List of Address max 16");
+        own.add("pauserThresholdOf()->UInt8");
+        own.add("proposal(Hash)->Proposal");
+        own.add("proposeUpgrade(Signer,UpgradeRequest)");
+        own.add("registerService(Signer,Registration,Hash)");
+        own.add("replaceCouncil(Signer,MemberChange,Hash)");
+        own.add("replacePausers(Signer,MemberChange,Hash)");
+        own.add("revokeApproval(Signer,Hash)");
+        own.add("revokePauseApproval(Signer,Hash)");
+        own.add("service(Hash)->Service");
+        own.add("serviceId(Text max 64)->Hash");
+        own.add("setEpochOf(UInt8)->UInt64");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Council and pauser approvals (architecture section 8) ----
+
+    public view function actionHash(Text max 48 kind, UInt8 set, Hash params, Hash reference)
+        returns Hash
+    {
+        Action action;
+        action.kind = kind;
+        action.chain = Chain.id;
+        action.register = Chain.contract;
+        action.setEpoch = setEpochOf(set);
+        action.params = params;
+        action.reference = reference;
+        return hashOf(action);
+    }
+
+    public function approve(Signer caller, Hash action) changes storage, emits events {
+        require isCouncil(caller.address) otherwise Unauthorized;
+        approveIn(CouncilSet, action, caller.address);
+    }
+
+    public function revokeApproval(Signer caller, Hash action) changes storage, emits events {
+        require isCouncil(caller.address) otherwise Unauthorized;
+        revokeIn(CouncilSet, action, caller.address);
+    }
+
+    public function approvePause(Signer caller, Hash action) changes storage, emits events {
+        require isPauser(caller.address) otherwise Unauthorized;
+        approveIn(PauserSet, action, caller.address);
+    }
+
+    public function revokePauseApproval(Signer caller, Hash action)
+        changes storage, emits events
+    {
+        require isPauser(caller.address) otherwise Unauthorized;
+        revokeIn(PauserSet, action, caller.address);
+    }
+
+    // ---- Services (council) ----
+
+    // Places an existing contract under this register as revision 1 of a new service.
+    public function registerService(Signer caller, Registration r, Hash reference)
+        changes storage, emits events, calls contracts
+    {
+        authorise(caller.address, CouncilSet, "abs028.register", hashOf(r), reference);
+        require r.name.length > 0 otherwise InvalidInput;
+        require r.basis.uri.length > 0 otherwise InvalidInput;
+        require r.delayMs >= minimumDelayMs(r.contractClass) otherwise InvalidInput;
+        require r.delayMs <= MaxDelayMs otherwise InvalidInput;
+        Hash id = serviceId(r.name);
+        require not services.contains(id) otherwise AlreadyExists;
+        AbsInfo info = inspect(r.target, r.codeHash);
+        require info.standard is r.standard otherwise StandardMismatch;
+        Service s;
+        s.id = id;
+        s.name = r.name;
+        s.standard = r.standard;
+        s.contractClass = r.contractClass;
+        s.immutable = r.immutable;
+        s.delayMs = r.delayMs;
+        s.current = r.target;
+        s.codeHash = r.codeHash;
+        s.specVersion = info.specVersion;
+        s.layoutVersion = r.layoutVersion;
+        s.revision = 1;
+        services.put(id, s);
+        Hash none;
+        keep(s, info.implVersion, none);
+        emit ServiceRegistered(Standard, ImplVersion, id, caller.address, nextSeq(), r.target,
+            r.codeHash, r.contractClass, r.immutable, r.delayMs);
+    }
+
+    public function replaceCouncil(Signer caller, MemberChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, CouncilSet, "abs028.replaceCouncil", hashOf(c), reference);
+        checkMemberSet(c.members, c.threshold);
+        council = c.members;
+        councilThreshold = c.threshold;
+        councilEpoch = councilEpoch + 1;
+        Hash none;
+        emit MembersReplaced(Standard, ImplVersion, none, caller.address, nextSeq(), CouncilSet,
+            councilEpoch, c.threshold, c.basis.digest);
+    }
+
+    public function replacePausers(Signer caller, MemberChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, CouncilSet, "abs028.replacePausers", hashOf(c), reference);
+        checkMemberSet(c.members, c.threshold);
+        pausers = c.members;
+        pauserThreshold = c.threshold;
+        pauserEpoch = pauserEpoch + 1;
+        Hash none;
+        emit MembersReplaced(Standard, ImplVersion, none, caller.address, nextSeq(), PauserSet,
+            pauserEpoch, c.threshold, c.basis.digest);
+    }
+
+    // ---- Upgrades (council) ----
+
+    // Proposes moving a service to `successor`; the proposer's approval counts as the first.
+    public function proposeUpgrade(Signer caller, UpgradeRequest u)
+        changes storage, emits events, calls contracts
+    {
+        require isCouncil(caller.address) otherwise Unauthorized;
+        Service s = loadService(u.service);
+        require not s.immutable otherwise ServiceImmutable;
+        require u.successor is not s.current otherwise InvalidInput;
+        require u.layoutVersion >= s.layoutVersion otherwise LayoutIncompatible;
+        if u.layoutVersion > s.layoutVersion {
+            require u.migration.uri.length > 0 otherwise LayoutIncompatible;
+        }
+        AbsInfo info = inspect(u.successor, u.codeHash);
+        requireSameMajor(s, info);
+        proposalSerial = proposalSerial + 1;
+        ProposalSeed seed;
+        seed.tag = "abs028.proposal";
+        seed.chain = Chain.id;
+        seed.register = Chain.contract;
+        seed.serial = proposalSerial;
+        seed.service = u.service;
+        seed.successor = u.successor;
+        seed.codeHash = u.codeHash;
+        Hash id = hashOf(seed);
+        Proposal p;
+        p.id = id;
+        p.service = u.service;
+        p.successor = u.successor;
+        p.codeHash = u.codeHash;
+        p.layoutVersion = u.layoutVersion;
+        p.migration = u.migration;
+        p.fromRevision = s.revision;
+        p.councilEpoch = councilEpoch;
+        p.proposer = caller.address;
+        p.approvals = 0;
+        p.proposedAtMs = Chain.protocolTime;
+        p.readyAtMs = Nothing;
+        p.status = Pending;
+        emit UpgradeProposed(Standard, ImplVersion, id, caller.address, nextSeq(), u.service,
+            u.successor, u.codeHash, u.layoutVersion, u.migration.digest);
+        countApproval(p, caller.address, s.delayMs);
+    }
+
+    public function approveUpgrade(Signer caller, Hash id) changes storage, emits events {
+        require isCouncil(caller.address) otherwise Unauthorized;
+        Proposal p = loadProposal(id);
+        require p.status is Pending otherwise InvalidState;
+        require p.councilEpoch is councilEpoch otherwise ThresholdNotMet;
+        Service s = loadService(p.service);
+        countApproval(p, caller.address, s.delayMs);
+    }
+
+    // Any council member can stop a proposal before it is executed.
+    public function cancelUpgrade(Signer caller, Hash id) changes storage, emits events {
+        require isCouncil(caller.address) otherwise Unauthorized;
+        Proposal p = loadProposal(id);
+        require p.status is Pending or p.status is Queued otherwise InvalidState;
+        p.status = Cancelled;
+        proposals.put(id, p);
+        emit UpgradeCancelled(Standard, ImplVersion, id, caller.address, nextSeq());
+    }
+
+    // Moves the service's pointer to the approved successor, once the timelock has run and
+    // within the execution window that follows it.
+    public function executeUpgrade(Signer caller, Hash id)
+        changes storage, emits events, calls contracts
+    {
+        require isCouncil(caller.address) otherwise Unauthorized;
+        Proposal p = loadProposal(id);
+        require p.status is Queued otherwise InvalidState;
+        require p.councilEpoch is councilEpoch otherwise ThresholdNotMet;
+        UInt64 now = Chain.protocolTime;
+        UInt64 readyAt = p.readyAtMs.value;
+        require now >= readyAt otherwise TimelockActive;
+        require now < readyAt + ExecutionWindowMs otherwise Expired;
+        Service s = loadService(p.service);
+        require s.revision is p.fromRevision otherwise ProposalStale;
+        AbsInfo info = inspect(p.successor, p.codeHash);
+        requireSameMajor(s, info);
+        Optional of UInt64 layout = try Successor(p.successor).storageLayout();
+        require layout.isSome otherwise Unsupported;
+        require layout.value is p.layoutVersion otherwise LayoutIncompatible;
+        Optional of Boolean migrated = try Successor(p.successor).migrationComplete(s.current);
+        require migrated.isSome otherwise Unsupported;
+        require migrated.value otherwise MigrationIncomplete;
+
+        Address oldTarget = s.current;
+        Hash oldCode = s.codeHash;
+        s.current = p.successor;
+        s.codeHash = p.codeHash;
+        s.specVersion = info.specVersion;
+        s.layoutVersion = p.layoutVersion;
+        s.revision = s.revision + 1;
+        services.put(s.id, s);
+        keep(s, info.implVersion, id);
+        p.status = Executed;
+        proposals.put(id, p);
+        emit UpgradeExecuted(Standard, ImplVersion, s.id, caller.address, nextSeq(), id,
+            s.revision, oldTarget, p.successor, oldCode, p.codeHash);
+    }
+
+    // ---- Emergency pause (pausers) ----
+
+    public function emergencyPause(Signer caller, PauseOrder o, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, PauserSet, "abs028.pause", hashOf(o), reference);
+        require o.basis.uri.length > 0 otherwise InvalidInput;
+        require o.reasonCode >= 1 otherwise InvalidInput;
+        require o.reasonCode <= MaxReason otherwise InvalidInput;
+        require o.durationMs >= 1 otherwise InvalidInput;
+        require o.durationMs <= MaxPauseMs otherwise InvalidInput;
+        loadService(o.service);
+        require not isPaused(o.service) otherwise Paused;
+        PauseState state;
+        state.untilMs = Chain.protocolTime + o.durationMs;
+        state.reasonCode = o.reasonCode;
+        state.basis = o.basis.digest;
+        pauses.put(o.service, state);
+        emit ServicePaused(Standard, ImplVersion, o.service, caller.address, nextSeq(),
+            state.untilMs, o.reasonCode, o.basis.digest);
+    }
+
+    public function liftPause(Signer caller, Lift l, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, PauserSet, "abs028.lift", hashOf(l), reference);
+        require l.basis.uri.length > 0 otherwise InvalidInput;
+        require isPaused(l.service) otherwise InvalidState;
+        pauses.remove(l.service);
+        emit PauseLifted(Standard, ImplVersion, l.service, caller.address, nextSeq(),
+            l.basis.digest);
+    }
+
+    // ---- Reads ----
+
+    public view function service(Hash id) returns Service {
+        return loadService(id);
+    }
+
+    // The address clients call for the service now.
+    public view function current(Hash id) returns Address {
+        Service s = loadService(id);
+        return s.current;
+    }
+
+    public view function serviceId(Text max 64 name) returns Hash {
+        return blake3(name);
+    }
+
+    public view function isPaused(Hash id) returns Boolean {
+        Optional of PauseState found = pauses.get(id);
+        if found.isSome {
+            PauseState state = found.value;
+            return Chain.protocolTime < state.untilMs;
+        }
+        return false;
+    }
+
+    public view function pauseOf(Hash id) returns PauseState {
+        Optional of PauseState found = pauses.get(id);
+        if found.isSome {
+            return found.value;
+        }
+        PauseState none;
+        return none;
+    }
+
+    public view function proposal(Hash id) returns Proposal {
+        return loadProposal(id);
+    }
+
+    // A service's revisions, oldest first, from revision `from` (1 for the first page).
+    public view function history(Hash id, UInt32 from) returns HistoryPageResult {
+        require from >= 1 otherwise InvalidInput;
+        Service s = loadService(id);
+        HistoryPageResult page;
+        UInt32 at = from;
+        for i from 1 to HistoryPage {
+            if at <= s.revision {
+                page.revisions.add(revisions.get(historyKey(id, at)).value);
+                at = at + 1;
+            }
+        }
+        if at <= s.revision {
+            page.next = some(at);
+        }
+        return page;
+    }
+
+    public view function minimumDelayMs(ContractClass c) returns UInt64 {
+        if c is Financial {
+            return FinancialDelayMs;
+        }
+        if c is Government {
+            return GovernmentDelayMs;
+        }
+        return InfrastructureDelayMs;
+    }
+
+    public view function isCouncil(Address account) returns Boolean {
+        for each member in council {
+            if member is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public view function isPauser(Address account) returns Boolean {
+        for each member in pausers {
+            if member is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public view function councilSet() returns List of Address max MaxMembers {
+        return council;
+    }
+
+    public view function councilThresholdOf() returns UInt8 {
+        return councilThreshold;
+    }
+
+    public view function pauserSet() returns List of Address max MaxMembers {
+        return pausers;
+    }
+
+    public view function pauserThresholdOf() returns UInt8 {
+        return pauserThreshold;
+    }
+
+    public view function setEpochOf(UInt8 set) returns UInt64 {
+        if set is PauserSet {
+            return pauserEpoch;
+        }
+        return councilEpoch;
+    }
+
+    public view function approvalWindowBlocks() returns UInt64 {
+        return approvalWindow;
+    }
+
+    public view function approvalOf(UInt8 set, Hash action) returns Approval {
+        Optional of Approval found = approvals.get(setAction(set, action));
+        if found.isSome {
+            return found.value;
+        }
+        Approval none;
+        return none;
+    }
+
+    public view function isExecuted(Hash action) returns Boolean {
+        return executed.contains(action);
+    }
+
+    // ---- Internals ----
+
+    // The contract at `target` has code `codeHash` and answers absInfo.
+    private function inspect(Address target, Hash codeHash) returns AbsInfo calls contracts {
+        Optional of Hash code = codeHashOf(target);
+        require code.isSome otherwise Unsupported;
+        require code.value is codeHash otherwise SuccessorCodeMismatch;
+        Optional of AbsInfo info = try Implementation(target).absInfo();
+        require info.isSome otherwise Unsupported;
+        return info.value;
+    }
+
+    private function requireSameMajor(Service s, AbsInfo info) {
+        require info.standard is s.standard otherwise StandardMismatch;
+        require info.specVersion div MajorUnit is s.specVersion div MajorUnit
+            otherwise StandardMismatch;
+    }
+
+    private function countApproval(Proposal p, Address member, UInt64 delayMs)
+        changes storage, emits events
+    {
+        ApprovalKey key;
+        key.set = CouncilSet;
+        key.action = p.id;
+        key.member = member;
+        Hash k = hashOf(key);
+        require not upgradeApprovedBy.contains(k) otherwise AlreadyExists;
+        upgradeApprovedBy.put(k, true);
+        p.approvals = p.approvals + 1;
+        if p.approvals >= councilThreshold {
+            p.status = Queued;
+            p.readyAtMs = some(Chain.protocolTime + delayMs);
+        }
+        proposals.put(p.id, p);
+        emit UpgradeApproved(Standard, ImplVersion, p.id, member, nextSeq(), p.approvals,
+            p.readyAtMs);
+    }
+
+    private function keep(Service s, UInt64 implVersion, Hash proposalId) changes storage {
+        Revision r;
+        r.revision = s.revision;
+        r.target = s.current;
+        r.codeHash = s.codeHash;
+        r.specVersion = s.specVersion;
+        r.implVersion = implVersion;
+        r.layoutVersion = s.layoutVersion;
+        r.activatedAtMs = Chain.protocolTime;
+        r.proposal = proposalId;
+        revisions.put(historyKey(s.id, s.revision), r);
+    }
+
+    private function historyKey(Hash id, UInt32 revision) returns Hash {
+        HistoryKey key;
+        key.service = id;
+        key.revision = revision;
+        return hashOf(key);
+    }
+
+    private function loadService(Hash id) returns Service {
+        Optional of Service found = services.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function loadProposal(Hash id) returns Proposal {
+        Optional of Proposal found = proposals.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function setAction(UInt8 set, Hash action) returns Hash {
+        SetAction a;
+        a.set = set;
+        a.action = action;
+        return hashOf(a);
+    }
+
+    private function approveIn(UInt8 set, Hash action, Address member)
+        changes storage, emits events
+    {
+        require not executed.contains(action) otherwise Replay;
+        Hash slot = setAction(set, action);
+        ApprovalKey key;
+        key.set = set;
+        key.action = action;
+        key.member = member;
+        Hash k = hashOf(key);
+        require not approvedBy.contains(k) otherwise AlreadyExists;
+        Approval standing;
+        Optional of Approval found = approvals.get(slot);
+        if found.isSome {
+            standing = found.value;
+            require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+                otherwise Expired;
+        } else {
+            standing.count = 0;
+            standing.firstHeight = UInt64(Chain.height);
+        }
+        standing.count = standing.count + 1;
+        approvals.put(slot, standing);
+        approvedBy.put(k, true);
+        emit ActionApproved(Standard, ImplVersion, action, member, nextSeq(), standing.count);
+    }
+
+    private function revokeIn(UInt8 set, Hash action, Address member)
+        changes storage, emits events
+    {
+        require not executed.contains(action) otherwise Replay;
+        Hash slot = setAction(set, action);
+        ApprovalKey key;
+        key.set = set;
+        key.action = action;
+        key.member = member;
+        Hash k = hashOf(key);
+        require approvedBy.contains(k) otherwise NotFound;
+        Approval standing = approvals.get(slot).value;
+        standing.count = standing.count - 1;
+        approvedBy.remove(k);
+        if standing.count is 0 {
+            approvals.remove(slot);
+        } else {
+            approvals.put(slot, standing);
+        }
+        emit ApprovalRevoked(Standard, ImplVersion, action, member, nextSeq(), standing.count);
+    }
+
+    private function authorise(Address caller, UInt8 set, Text max 48 kind, Hash params,
+        Hash reference) changes storage
+    {
+        UInt8 needed = councilThreshold;
+        if set is PauserSet {
+            require isPauser(caller) otherwise Unauthorized;
+            needed = pauserThreshold;
+        } else {
+            require isCouncil(caller) otherwise Unauthorized;
+        }
+        Hash action = actionHash(kind, set, params, reference);
+        require not executed.contains(action) otherwise Replay;
+        Hash slot = setAction(set, action);
+        Optional of Approval found = approvals.get(slot);
+        require found.isSome otherwise ThresholdNotMet;
+        Approval standing = found.value;
+        require standing.count >= needed otherwise ThresholdNotMet;
+        require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+            otherwise Expired;
+        executed.put(action, true);
+        approvals.remove(slot);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    // At least two members, so that no single key upgrades or pauses anything.
+    private function checkMemberSet(List of Address max MaxMembers set, UInt8 m) {
+        require set.length > 0 otherwise InvalidInput;
+        require m >= MinThreshold otherwise InvalidInput;
+        require UInt64(m) <= set.length otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each member in set {
+            i = i + 1;
+            require member is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in set {
+                j = j + 1;
+                if j > i {
+                    require member is not other otherwise AlreadyExists;
+                }
+            }
+        }
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

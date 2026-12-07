@@ -75,6 +75,17 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 27001 | `CodeHashMismatch` | The code at the address does not have the stated hash, or there is no code there. |
 | 27002 | `InterfaceNotSupported` | The contract does not list the interface in absInfo or does not answer yes to supportsInterface for it. |
 
+## ABS-028
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 28001 | `ServiceImmutable` | The service was registered immutable; it can never be upgraded. |
+| 28002 | `LayoutIncompatible` | The successor's storage layout version is lower than the service's, differs from the proposal, or changes without a migration reference. |
+| 28003 | `MigrationIncomplete` | The successor does not report its migration from the current contract as complete. |
+| 28004 | `StandardMismatch` | The contract implements another standard, or another major version of it, than the service. |
+| 28005 | `SuccessorCodeMismatch` | The contract's code hash is not the one the registration or proposal names. |
+| 28006 | `ProposalStale` | The service was upgraded since the proposal was made; the proposal can no longer be executed. |
+
 ## ABS-029
 
 | Code | Name | Meaning |

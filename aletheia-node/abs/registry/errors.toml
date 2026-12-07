@@ -236,6 +236,42 @@ owner = "abs-027"
 meaning = "The contract does not list the interface in absInfo or does not answer yes to supportsInterface for it."
 
 [[error]]
+code = 28001
+name = "ServiceImmutable"
+owner = "abs-028"
+meaning = "The service was registered immutable; it can never be upgraded."
+
+[[error]]
+code = 28002
+name = "LayoutIncompatible"
+owner = "abs-028"
+meaning = "The successor's storage layout version is lower than the service's, differs from the proposal, or changes without a migration reference."
+
+[[error]]
+code = 28003
+name = "MigrationIncomplete"
+owner = "abs-028"
+meaning = "The successor does not report its migration from the current contract as complete."
+
+[[error]]
+code = 28004
+name = "StandardMismatch"
+owner = "abs-028"
+meaning = "The contract implements another standard, or another major version of it, than the service."
+
+[[error]]
+code = 28005
+name = "SuccessorCodeMismatch"
+owner = "abs-028"
+meaning = "The contract's code hash is not the one the registration or proposal names."
+
+[[error]]
+code = 28006
+name = "ProposalStale"
+owner = "abs-028"
+meaning = "The service was upgraded since the proposal was made; the proposal can no longer be executed."
+
+[[error]]
 code = 29001
 name = "QuorumNotMet"
 owner = "abs-029"
