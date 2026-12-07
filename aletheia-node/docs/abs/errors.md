@@ -68,6 +68,16 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | --- | --- | --- |
 | 16001 | `SubjectCommitmentReused` | The subject commitment is already used by another document; commitments are salted per document. |
 
+## ABS-026
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 26001 | `SignerUnknown` | A signature in the grant is by a key that is not one of the account's signers. |
+| 26002 | `ThresholdUnreachable` | The threshold is zero or above the signers' total weight. |
+| 26003 | `RecipientNotAllowed` | The asset's policy lists allowed recipients and this is not one of them. |
+| 26004 | `NoPolicy` | The account has no payment policy for this asset; payments of it are refused. |
+| 26005 | `OutsideDelegation` | The caller's delegation does not cover this call's kind or register. |
+
 ## ABS-027
 
 | Code | Name | Meaning |

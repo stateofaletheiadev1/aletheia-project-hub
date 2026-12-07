@@ -1,0 +1,827 @@
+// Abs026SmartAccount: ABS-026, an account controlled by weighted Ed25519 keys rather than by one
+// key (docs/abs/standards/ABS-026.md). One contract is one account; deploying it creates the
+// account.
+//
+// Every act of the account is authorised by signatures of its signers whose weights reach the
+// threshold, over a digest that binds the chain, this account, the signer set's epoch, the
+// account's next nonce, an expiry, and the exact operation. Anyone may submit the signed
+// operation and pay its fee. The account pays AEY and ALnT within per-asset policies (per
+// payment limit, per period limit, optional allowed recipients), and approves or withdraws
+// approvals on ABS registers, so that an institution's multi-key account can sit in any ABS
+// council or governor set. Delegates act within a scope until an expiry. Guardians can replace
+// lost signers, but only after a delay during which the current signers can cancel.
+contract Abs026SmartAccount {
+    version 0.2;
+    uses Coins, Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 26;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+
+    constant MaxSigners = 8;
+    constant MaxGuardians = 8;
+    constant MaxTargets = 8;
+    constant MaxDelegations = 8;
+    constant MaxBatch = 8;
+    constant MinPeriodMs = 60000;
+    constant MaxPeriodMs = 31536000000;
+    constant MinRecoveryDelayMs = 86400000;
+    constant MaxRecoveryDelayMs = 2592000000;
+    constant MaxValidityMs = 2592000000;
+
+    // The approval interface every ABS register implements (architecture section 8).
+    interface Register {
+        function approve(Signer caller, Hash action);
+        function revokeApproval(Signer caller, Hash action);
+    }
+
+    enum PayAsset {
+        Aey,
+        Alnt
+    }
+
+    enum CallKind {
+        Pay,
+        Approve,
+        WithdrawApproval
+    }
+
+    enum Scope {
+        Payments,
+        Approvals
+    }
+
+    record SignerEntry {
+        Bytes[32] key;
+        UInt16 weight;
+    }
+
+    record KeySignature {
+        Bytes[32] key;
+        Bytes[64] signature;
+    }
+
+    // The authority for one operation: the account's next nonce, an expiry, and signatures.
+    record Grant {
+        UInt64 nonce;
+        UInt64 expiresAtMs;
+        List of KeySignature max MaxSigners signatures;
+    }
+
+    record Policy {
+        PayAsset asset;
+        UInt128 perPaymentLimit;
+        UInt128 perPeriodLimit;
+        UInt64 periodMs;
+        // Empty: any recipient.
+        List of Address max MaxTargets allowedRecipients;
+    }
+
+    record Spending {
+        UInt64 windowStartMs;
+        UInt128 spent;
+    }
+
+    // One act of the account. Pay uses asset, amount and target (the recipient); Approve and
+    // WithdrawApproval use target (the register) and action.
+    record Call {
+        CallKind kind;
+        PayAsset asset;
+        UInt128 amount;
+        Address target;
+        Hash action;
+    }
+
+    record Delegation {
+        Address delegate;
+        Scope scope;
+        // For Approvals: the one register the delegate may approve on. Ignored for Payments.
+        Address register;
+        UInt64 expiresAtMs;
+    }
+
+    record GuardianConfig {
+        List of Address max MaxGuardians guardians;
+        UInt8 recoveryThreshold;
+        UInt64 recoveryDelayMs;
+    }
+
+    record RecoveryPlan {
+        List of SignerEntry max MaxSigners signers;
+        UInt16 threshold;
+    }
+
+    record PendingRecovery {
+        Hash plan;
+        RecoveryPlan replacement;
+        UInt64 readyAtMs;
+    }
+
+    record PlanKey {
+        UInt64 recoveryEpoch;
+        Hash plan;
+    }
+
+    record SupportKey {
+        Hash plan;
+        Address guardian;
+    }
+
+    // Single values signed for, as records so that their digest is hashOf like every other.
+    record ThresholdChange {
+        UInt16 threshold;
+    }
+
+    record KeyRef {
+        Bytes[32] key;
+    }
+
+    record AccountRef {
+        Address account;
+    }
+
+    record Authorisation {
+        Text max 32 tag;
+        UInt32 chain;
+        Address account;
+        UInt64 signerEpoch;
+        UInt64 nonce;
+        UInt64 expiresAtMs;
+        Text max 32 operation;
+        Hash params;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be used here.";
+    error ZeroAmount "ABS 4: The amount must be positive.";
+    error NotFound "ABS 9: No such signer, delegation or recovery.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The account's state does not allow this.";
+    error Expired "ABS 12: The authorisation or delegation has expired.";
+    error LimitExceeded "ABS 14: The payment exceeds the account's policy.";
+    error InvalidSignature "ABS 15: A signature does not verify over the operation.";
+    error Replay "ABS 16: The nonce is not the account's next nonce.";
+    error InsufficientBalance "ABS 17: The account does not hold enough.";
+    error TimelockActive "ABS 103: The recovery delay has not run yet.";
+    error SignerUnknown "ABS 26001: A signature is by a key that is not a signer.";
+    error ThresholdUnreachable "ABS 26002: The threshold must be between 1 and the signers' total weight.";
+    error RecipientNotAllowed "ABS 26003: The policy does not allow this recipient.";
+    error NoPolicy "ABS 26004: The account has no payment policy for this asset.";
+    error OutsideDelegation "ABS 26005: The delegation does not cover this call.";
+
+    event Deposited(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        PayAsset asset, UInt128 amount);
+    event Executed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt64 nonce, Text max 32 operation);
+    event Paid(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        PayAsset asset, UInt128 amount, Address recipient);
+    event ApprovalSent(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address register, Boolean given);
+    event SignersChanged(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt64 signerEpoch, UInt8 signers, UInt16 threshold);
+    event PolicySet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        PayAsset asset, UInt128 perPaymentLimit, UInt128 perPeriodLimit, UInt64 periodMs);
+    event GuardiansSet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 guardians, UInt8 recoveryThreshold, UInt64 recoveryDelayMs);
+    event DelegationChanged(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address delegate, Boolean active, UInt64 expiresAtMs);
+    event RecoverySupported(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 supporters, Optional of UInt64 readyAtMs);
+    event RecoveryCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq);
+    event RecoveryFinalised(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt64 signerEpoch);
+
+    private List of SignerEntry max MaxSigners signers;
+    private UInt16 threshold;
+    // Raised whenever the signer set changes: signatures over an older set stop working.
+    private UInt64 signerEpoch;
+    private UInt64 nonce;
+    private Optional of Policy aeyPolicy;
+    private Optional of Policy alntPolicy;
+    private Spending aeySpending;
+    private Spending alntSpending;
+    private Vault of AEY aey;
+    private Vault of ALnT alnt;
+    private List of Delegation max MaxDelegations delegations;
+    private GuardianConfig guardianConfig;
+    private UInt64 recoveryEpoch;
+    private Map of Hash to UInt8 supporters;
+    private Map of Hash to Boolean supportedBy;
+    private Optional of PendingRecovery pending;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    // create_account: the signers and threshold, the guardians, and the payment policies.
+    constructor(Signer caller, List of SignerEntry max MaxSigners initialSigners,
+        UInt16 initialThreshold, GuardianConfig initialGuardians,
+        List of Policy max 2 initialPolicies) changes storage
+    {
+        checkSigners(initialSigners, initialThreshold);
+        checkGuardians(initialGuardians);
+        signers = initialSigners;
+        threshold = initialThreshold;
+        signerEpoch = 1;
+        nonce = 0;
+        guardianConfig = initialGuardians;
+        recoveryEpoch = 1;
+        eventSeq = 0;
+        aey = Vault.Empty;
+        alnt = Vault.Empty;
+        aeyPolicy = Nothing;
+        alntPolicy = Nothing;
+        pending = Nothing;
+        for each p in initialPolicies {
+            storePolicy(p);
+        }
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("addSigner(Signer,SignerEntry,Grant)");
+        own.add("balanceOf(PayAsset)->UInt128");
+        own.add("cancelRecovery(Signer,Grant)");
+        own.add("delegate(Signer,Delegation,Grant)");
+        own.add("delegationOf(Address)->Delegation");
+        own.add("deposit(Signer,Coins of AEY)");
+        own.add("depositAlnt(Signer,Coins of ALnT)");
+        own.add("execute(Signer,Call,Grant)");
+        own.add("executeAsDelegate(Signer,Call)");
+        own.add("executeBatch(Signer,List of Call max 8,Grant)");
+        own.add("finaliseRecovery(Signer)");
+        own.add("guardians()->GuardianConfig");
+        own.add("nextNonce()->UInt64");
+        own.add("operationDigest(Text max 32,Hash,UInt64,UInt64)->Hash");
+        own.add("pendingRecovery()->Optional of PendingRecovery");
+        own.add("policyOf(PayAsset)->Optional of Policy");
+        own.add("recoveryPlanId(RecoveryPlan)->Hash");
+        own.add("removeSigner(Signer,Bytes[32],Grant)");
+        own.add("setGuardians(Signer,GuardianConfig,Grant)");
+        own.add("setPolicy(Signer,Policy,Grant)");
+        own.add("setThreshold(Signer,UInt16,Grant)");
+        own.add("signerEpochOf()->UInt64");
+        own.add("signerSet()->List of SignerEntry max 8");
+        own.add("spendingOf(PayAsset)->Spending");
+        own.add("supportRecovery(Signer,RecoveryPlan)");
+        own.add("thresholdOf()->UInt16");
+        own.add("undelegate(Signer,Address,Grant)");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Funding ----
+
+    public function deposit(Signer caller, Coins of AEY coins)
+        changes storage, receives coins, emits events
+    {
+        UInt128 amount = coins.value;
+        require amount > 0 otherwise ZeroAmount;
+        aey.deposit(move coins);
+        Hash none;
+        emit Deposited(Standard, ImplVersion, none, caller.address, nextSeq(), Aey, amount);
+    }
+
+    public function depositAlnt(Signer caller, Coins of ALnT coins)
+        changes storage, receives coins, emits events
+    {
+        UInt128 amount = coins.value;
+        require amount > 0 otherwise ZeroAmount;
+        alnt.deposit(move coins);
+        Hash none;
+        emit Deposited(Standard, ImplVersion, none, caller.address, nextSeq(), Alnt, amount);
+    }
+
+    // ---- Signed operations ----
+
+    public function execute(Signer caller, Call call, Grant grant)
+        changes storage, sends coins, emits events, calls contracts
+    {
+        authorise(caller.address, "execute", hashOf(call), grant);
+        perform(call, caller.address);
+    }
+
+    // All calls or none: any refusal undoes the whole batch.
+    public function executeBatch(Signer caller, List of Call max MaxBatch calls, Grant grant)
+        changes storage, sends coins, emits events, calls contracts
+    {
+        require calls.length > 0 otherwise InvalidInput;
+        authorise(caller.address, "executeBatch", hashOf(calls), grant);
+        for each call in calls {
+            perform(call, caller.address);
+        }
+    }
+
+    public function addSigner(Signer caller, SignerEntry entry, Grant grant)
+        changes storage, emits events
+    {
+        authorise(caller.address, "addSigner", hashOf(entry), grant);
+        require entry.weight >= 1 otherwise InvalidInput;
+        require not isSigner(entry.key) otherwise AlreadyExists;
+        require signers.length < MaxSigners otherwise InvalidInput;
+        signers.add(entry);
+        signersChanged(caller.address);
+    }
+
+    public function removeSigner(Signer caller, Bytes[32] key, Grant grant)
+        changes storage, emits events
+    {
+        KeyRef ref;
+        ref.key = key;
+        authorise(caller.address, "removeSigner", hashOf(ref), grant);
+        require isSigner(key) otherwise NotFound;
+        List of SignerEntry max MaxSigners kept;
+        for each s in signers {
+            if s.key is not key {
+                kept.add(s);
+            }
+        }
+        checkSigners(kept, threshold);
+        signers = kept;
+        signersChanged(caller.address);
+    }
+
+    public function setThreshold(Signer caller, UInt16 newThreshold, Grant grant)
+        changes storage, emits events
+    {
+        ThresholdChange change;
+        change.threshold = newThreshold;
+        authorise(caller.address, "setThreshold", hashOf(change), grant);
+        checkSigners(signers, newThreshold);
+        threshold = newThreshold;
+        signersChanged(caller.address);
+    }
+
+    public function setPolicy(Signer caller, Policy p, Grant grant)
+        changes storage, emits events
+    {
+        authorise(caller.address, "setPolicy", hashOf(p), grant);
+        storePolicy(p);
+        Hash none;
+        emit PolicySet(Standard, ImplVersion, none, caller.address, nextSeq(), p.asset,
+            p.perPaymentLimit, p.perPeriodLimit, p.periodMs);
+    }
+
+    // Replacing the guardians voids any recovery in progress.
+    public function setGuardians(Signer caller, GuardianConfig g, Grant grant)
+        changes storage, emits events
+    {
+        authorise(caller.address, "setGuardians", hashOf(g), grant);
+        checkGuardians(g);
+        guardianConfig = g;
+        recoveryEpoch = recoveryEpoch + 1;
+        pending = Nothing;
+        Hash none;
+        emit GuardiansSet(Standard, ImplVersion, none, caller.address, nextSeq(),
+            UInt8(g.guardians.length), g.recoveryThreshold, g.recoveryDelayMs);
+    }
+
+    public function delegate(Signer caller, Delegation d, Grant grant)
+        changes storage, emits events
+    {
+        authorise(caller.address, "delegate", hashOf(d), grant);
+        Address zero;
+        require d.delegate is not zero otherwise ZeroAddress;
+        require d.expiresAtMs > Chain.protocolTime otherwise InvalidInput;
+        if d.scope is Approvals {
+            require d.register is not zero otherwise ZeroAddress;
+        }
+        List of Delegation max MaxDelegations kept;
+        for each existing in delegations {
+            if existing.delegate is not d.delegate {
+                kept.add(existing);
+            }
+        }
+        require kept.length < MaxDelegations otherwise InvalidInput;
+        kept.add(d);
+        delegations = kept;
+        Hash none;
+        emit DelegationChanged(Standard, ImplVersion, none, caller.address, nextSeq(),
+            d.delegate, true, d.expiresAtMs);
+    }
+
+    public function undelegate(Signer caller, Address delegateAddress, Grant grant)
+        changes storage, emits events
+    {
+        AccountRef ref;
+        ref.account = delegateAddress;
+        authorise(caller.address, "undelegate", hashOf(ref), grant);
+        List of Delegation max MaxDelegations kept;
+        Boolean removed = false;
+        for each existing in delegations {
+            if existing.delegate is delegateAddress {
+                removed = true;
+            } else {
+                kept.add(existing);
+            }
+        }
+        require removed otherwise NotFound;
+        delegations = kept;
+        Hash none;
+        emit DelegationChanged(Standard, ImplVersion, none, caller.address, nextSeq(),
+            delegateAddress, false, 0);
+    }
+
+    // ---- Delegates ----
+
+    // A delegate acts directly, as itself, within its scope, the policies and its expiry.
+    public function executeAsDelegate(Signer caller, Call call)
+        changes storage, sends coins, emits events, calls contracts
+    {
+        Delegation d = delegationOf(caller.address);
+        require Chain.protocolTime < d.expiresAtMs otherwise Expired;
+        if d.scope is Payments {
+            require call.kind is Pay otherwise OutsideDelegation;
+        } else {
+            require call.kind is not Pay otherwise OutsideDelegation;
+            require call.target is d.register otherwise OutsideDelegation;
+        }
+        perform(call, caller.address);
+    }
+
+    // ---- Recovery ----
+
+    // A guardian supports replacing the signers with `plan`. The first support opens the
+    // recovery; when enough guardians support the same plan, it can be finalised after the
+    // delay unless the current signers cancel it.
+    public function supportRecovery(Signer caller, RecoveryPlan plan)
+        changes storage, emits events
+    {
+        require isGuardian(caller.address) otherwise Unauthorized;
+        checkSigners(plan.signers, plan.threshold);
+        require not pending.isSome otherwise InvalidState;
+        Hash id = recoveryPlanId(plan);
+        SupportKey key;
+        key.plan = id;
+        key.guardian = caller.address;
+        Hash k = hashOf(key);
+        require not supportedBy.contains(k) otherwise AlreadyExists;
+        supportedBy.put(k, true);
+        UInt8 count = 1;
+        Optional of UInt8 found = supporters.get(id);
+        if found.isSome {
+            count = found.value + 1;
+        }
+        supporters.put(id, count);
+        Optional of UInt64 readyAt = Nothing;
+        if count >= guardianConfig.recoveryThreshold {
+            PendingRecovery p;
+            p.plan = id;
+            p.replacement = plan;
+            p.readyAtMs = Chain.protocolTime + guardianConfig.recoveryDelayMs;
+            pending = some(p);
+            readyAt = some(p.readyAtMs);
+        }
+        emit RecoverySupported(Standard, ImplVersion, id, caller.address, nextSeq(), count,
+            readyAt);
+    }
+
+    // The current signers stop a recovery, open or pending; all supports are voided.
+    public function cancelRecovery(Signer caller, Grant grant) changes storage, emits events {
+        Hash none;
+        authorise(caller.address, "cancelRecovery", none, grant);
+        recoveryEpoch = recoveryEpoch + 1;
+        pending = Nothing;
+        emit RecoveryCancelled(Standard, ImplVersion, none, caller.address, nextSeq());
+    }
+
+    // Anyone, once the delay has run: the plan's signers replace the current ones, and every
+    // delegation ends.
+    public function finaliseRecovery(Signer caller) changes storage, emits events {
+        require pending.isSome otherwise NotFound;
+        PendingRecovery p = pending.value;
+        require Chain.protocolTime >= p.readyAtMs otherwise TimelockActive;
+        signers = p.replacement.signers;
+        threshold = p.replacement.threshold;
+        List of Delegation max MaxDelegations none;
+        delegations = none;
+        recoveryEpoch = recoveryEpoch + 1;
+        pending = Nothing;
+        signerEpoch = signerEpoch + 1;
+        emit RecoveryFinalised(Standard, ImplVersion, p.plan, caller.address, nextSeq(),
+            signerEpoch);
+    }
+
+    // ---- Reads ----
+
+    // The digest the signers sign for `operation` with params hash `params`.
+    public view function operationDigest(Text max 32 operation, Hash params, UInt64 forNonce,
+        UInt64 expiresAtMs) returns Hash
+    {
+        Authorisation a;
+        a.tag = "abs026.operation";
+        a.chain = Chain.id;
+        a.account = Chain.contract;
+        a.signerEpoch = signerEpoch;
+        a.nonce = forNonce;
+        a.expiresAtMs = expiresAtMs;
+        a.operation = operation;
+        a.params = params;
+        return hashOf(a);
+    }
+
+    public view function recoveryPlanId(RecoveryPlan plan) returns Hash {
+        PlanKey key;
+        key.recoveryEpoch = recoveryEpoch;
+        key.plan = hashOf(plan);
+        return hashOf(key);
+    }
+
+    public view function nextNonce() returns UInt64 {
+        return nonce;
+    }
+
+    public view function signerSet() returns List of SignerEntry max MaxSigners {
+        return signers;
+    }
+
+    public view function thresholdOf() returns UInt16 {
+        return threshold;
+    }
+
+    public view function signerEpochOf() returns UInt64 {
+        return signerEpoch;
+    }
+
+    public view function policyOf(PayAsset asset) returns Optional of Policy {
+        if asset is Aey {
+            return aeyPolicy;
+        }
+        return alntPolicy;
+    }
+
+    public view function spendingOf(PayAsset asset) returns Spending {
+        if asset is Aey {
+            return aeySpending;
+        }
+        return alntSpending;
+    }
+
+    public view function balanceOf(PayAsset asset) returns UInt128 {
+        if asset is Aey {
+            return aey.balance;
+        }
+        return alnt.balance;
+    }
+
+    public view function delegationOf(Address account) returns Delegation {
+        for each d in delegations {
+            if d.delegate is account {
+                return d;
+            }
+        }
+        require false otherwise NotFound;
+        Delegation none;
+        return none;
+    }
+
+    public view function guardians() returns GuardianConfig {
+        return guardianConfig;
+    }
+
+    public view function pendingRecovery() returns Optional of PendingRecovery {
+        return pending;
+    }
+
+    // ---- Internals ----
+
+    // Checks a grant for `operation` and consumes the nonce.
+    private function authorise(Address actor, Text max 32 operation, Hash params, Grant grant)
+        changes storage, emits events
+    {
+        require grant.nonce is nonce otherwise Replay;
+        UInt64 now = Chain.protocolTime;
+        require grant.expiresAtMs > now otherwise Expired;
+        require grant.expiresAtMs <= now + MaxValidityMs otherwise InvalidInput;
+        Hash digest = operationDigest(operation, params, grant.nonce, grant.expiresAtMs);
+        UInt64 weight = 0;
+        UInt64 i = 0;
+        for each s in grant.signatures {
+            i = i + 1;
+            UInt64 j = 0;
+            for each other in grant.signatures {
+                j = j + 1;
+                if j > i {
+                    require s.key is not other.key otherwise AlreadyExists;
+                }
+            }
+            UInt16 w = weightOf(s.key);
+            require w > 0 otherwise SignerUnknown;
+            require verifyEd25519(s.key, digest, s.signature) otherwise InvalidSignature;
+            weight = weight + UInt64(w);
+        }
+        require weight >= UInt64(threshold) otherwise Unauthorized;
+        nonce = nonce + 1;
+        emit Executed(Standard, ImplVersion, digest, actor, nextSeq(), grant.nonce, operation);
+    }
+
+    private function perform(Call call, Address actor)
+        changes storage, sends coins, emits events, calls contracts
+    {
+        Address zero;
+        require call.target is not zero otherwise ZeroAddress;
+        Hash none;
+        if call.kind is Pay {
+            require call.amount > 0 otherwise ZeroAmount;
+            spend(call.asset, call.amount, call.target);
+            if call.asset is Aey {
+                require aey.balance >= call.amount otherwise InsufficientBalance;
+                transfer(aey.withdraw(call.amount), call.target);
+            } else {
+                require alnt.balance >= call.amount otherwise InsufficientBalance;
+                transfer(alnt.withdraw(call.amount), call.target);
+            }
+            emit Paid(Standard, ImplVersion, none, actor, nextSeq(), call.asset, call.amount,
+                call.target);
+        } else {
+            // State is committed and the event emitted before the call (ABS-030 rule 4).
+            Boolean given = call.kind is Approve;
+            emit ApprovalSent(Standard, ImplVersion, call.action, actor, nextSeq(),
+                call.target, given);
+            if given {
+                Register(call.target).approve(call.action);
+            } else {
+                Register(call.target).revokeApproval(call.action);
+            }
+        }
+    }
+
+    // Applies the asset's policy to a payment and records it in the current period.
+    private function spend(PayAsset asset, UInt128 amount, Address recipient)
+        changes storage
+    {
+        Optional of Policy found = policyOf(asset);
+        require found.isSome otherwise NoPolicy;
+        Policy p = found.value;
+        require amount <= p.perPaymentLimit otherwise LimitExceeded;
+        if p.allowedRecipients.length > 0 {
+            Boolean listed = false;
+            for each r in p.allowedRecipients {
+                if r is recipient {
+                    listed = true;
+                }
+            }
+            require listed otherwise RecipientNotAllowed;
+        }
+        Spending s = spendingOf(asset);
+        UInt64 now = Chain.protocolTime;
+        if now >= s.windowStartMs + p.periodMs {
+            s.windowStartMs = now;
+            s.spent = 0;
+        }
+        require s.spent + amount <= p.perPeriodLimit otherwise LimitExceeded;
+        s.spent = s.spent + amount;
+        if asset is Aey {
+            aeySpending = s;
+        } else {
+            alntSpending = s;
+        }
+    }
+
+    private function storePolicy(Policy p) changes storage {
+        require p.perPaymentLimit > 0 otherwise InvalidInput;
+        require p.perPaymentLimit <= p.perPeriodLimit otherwise InvalidInput;
+        require p.periodMs >= MinPeriodMs otherwise InvalidInput;
+        require p.periodMs <= MaxPeriodMs otherwise InvalidInput;
+        Address zero;
+        for each r in p.allowedRecipients {
+            require r is not zero otherwise ZeroAddress;
+        }
+        Spending fresh;
+        fresh.windowStartMs = 0;
+        fresh.spent = 0;
+        if p.asset is Aey {
+            aeyPolicy = some(p);
+            aeySpending = fresh;
+        } else {
+            alntPolicy = some(p);
+            alntSpending = fresh;
+        }
+    }
+
+    private function signersChanged(Address actor) changes storage, emits events {
+        signerEpoch = signerEpoch + 1;
+        Hash none;
+        emit SignersChanged(Standard, ImplVersion, none, actor, nextSeq(), signerEpoch,
+            UInt8(signers.length), threshold);
+    }
+
+    private function weightOf(Bytes[32] key) returns UInt16 {
+        for each s in signers {
+            if s.key is key {
+                return s.weight;
+            }
+        }
+        return 0;
+    }
+
+    private function isSigner(Bytes[32] key) returns Boolean {
+        return weightOf(key) > 0;
+    }
+
+    private function isGuardian(Address account) returns Boolean {
+        for each g in guardianConfig.guardians {
+            if g is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Signers distinct, each of weight at least 1; 1 <= threshold <= total weight.
+    private function checkSigners(List of SignerEntry max MaxSigners set, UInt16 m) {
+        require set.length > 0 otherwise InvalidInput;
+        UInt64 total = 0;
+        UInt64 i = 0;
+        for each s in set {
+            i = i + 1;
+            require s.weight >= 1 otherwise InvalidInput;
+            total = total + UInt64(s.weight);
+            UInt64 j = 0;
+            for each other in set {
+                j = j + 1;
+                if j > i {
+                    require s.key is not other.key otherwise AlreadyExists;
+                }
+            }
+        }
+        require m >= 1 otherwise ThresholdUnreachable;
+        require UInt64(m) <= total otherwise ThresholdUnreachable;
+    }
+
+    // No guardians (no recovery), or 1 <= threshold <= guardians and a bounded delay.
+    private function checkGuardians(GuardianConfig g) {
+        Address zero;
+        UInt64 i = 0;
+        for each guardian in g.guardians {
+            i = i + 1;
+            require guardian is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in g.guardians {
+                j = j + 1;
+                if j > i {
+                    require guardian is not other otherwise AlreadyExists;
+                }
+            }
+        }
+        if g.guardians.length is 0 {
+            require g.recoveryThreshold is 0 otherwise InvalidInput;
+        } else {
+            require g.recoveryThreshold >= 1 otherwise InvalidInput;
+            require UInt64(g.recoveryThreshold) <= g.guardians.length otherwise InvalidInput;
+            require g.recoveryDelayMs >= MinRecoveryDelayMs otherwise InvalidInput;
+            require g.recoveryDelayMs <= MaxRecoveryDelayMs otherwise InvalidInput;
+        }
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

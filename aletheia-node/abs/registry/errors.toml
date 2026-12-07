@@ -224,6 +224,36 @@ owner = "abs-016"
 meaning = "The subject commitment is already used by another document; commitments are salted per document."
 
 [[error]]
+code = 26001
+name = "SignerUnknown"
+owner = "abs-026"
+meaning = "A signature in the grant is by a key that is not one of the account's signers."
+
+[[error]]
+code = 26002
+name = "ThresholdUnreachable"
+owner = "abs-026"
+meaning = "The threshold is zero or above the signers' total weight."
+
+[[error]]
+code = 26003
+name = "RecipientNotAllowed"
+owner = "abs-026"
+meaning = "The asset's policy lists allowed recipients and this is not one of them."
+
+[[error]]
+code = 26004
+name = "NoPolicy"
+owner = "abs-026"
+meaning = "The account has no payment policy for this asset; payments of it are refused."
+
+[[error]]
+code = 26005
+name = "OutsideDelegation"
+owner = "abs-026"
+meaning = "The caller's delegation does not cover this call's kind or register."
+
+[[error]]
 code = 27001
 name = "CodeHashMismatch"
 owner = "abs-027"
