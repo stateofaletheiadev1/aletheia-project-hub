@@ -105,6 +105,17 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 6002 | `AttachedAmountMismatch` | The coins attached to a payment differ from its stated amount. |
 | 6003 | `IntentKeyMissing` | The payer has no intent key registered, so no signed intent of theirs can be accepted. |
 
+## ABS-007
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 7001 | `MilestoneAlreadySettled` | The milestone has already been released, refunded or resolved; each is paid out once. |
+| 7002 | `FundingExceedsTotal` | The funding would take the escrow above its total. |
+| 7003 | `PartiesNotDistinct` | An escrow's parties, and a milestone's inspector and the seller's side, must be different accounts. |
+| 7004 | `ResolutionMismatch` | A resolution must divide exactly what the escrow still holds. |
+| 7005 | `NothingOwed` | Nothing of this asset is owed to the caller. |
+| 7006 | `NoArbiter` | The escrow names no arbiter, so it cannot be disputed. |
+
 ## ABS-013
 
 | Code | Name | Meaning |

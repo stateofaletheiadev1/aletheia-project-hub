@@ -1,0 +1,774 @@
+// Abs007Escrow: ABS-007, escrows of AEY, ALnT or an ABS-001 asset between a buyer and a seller,
+// paid out by milestones (docs/abs/standards/ABS-007.md).
+//
+// Anyone creates an escrow naming its parties (buyer, seller and, optionally, a beneficiary
+// who receives the seller's money, an agent who may release or refund milestones, and an
+// arbiter who settles disputes), its asset, up to 16 milestones that make up the total, a
+// funding deadline and a completion deadline. The buyer (or anyone, if the terms allow) funds
+// it, in parts if need be; the amount is pulled into this contract before the escrow is active.
+// The buyer, the agent or a milestone's inspector releases a milestone to the beneficiary; the
+// seller, the beneficiary or the agent refunds it to the buyer; each milestone is paid out once.
+// A party may open a dispute, which only the arbiter settles, dividing everything still held.
+// After its deadline anyone may expire an escrow: what is held goes back to the buyer (or, for
+// an active escrow whose terms say so, to the beneficiary). Releases and refunds are credited;
+// each party withdraws what it is owed, so no party can block another's payout. There is no
+// administrator, no fee and no issuance capability.
+contract Abs007Escrow {
+    version 0.2;
+    uses Coins, Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 7;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    constant MaxMilestones = 16;
+    // An escrow's completion deadline is at most ten years ahead.
+    constant MaxTermMs = 315360000000;
+
+    enum EscrowAsset {
+        Aey,
+        Alnt,
+        Fungible
+    }
+
+    enum EscrowState {
+        Created,
+        PartiallyFunded,
+        Funded,
+        Active,
+        Disputed,
+        Completed,
+        Cancelled,
+        // The prompt's Expired; enumeration variants and errors share one namespace.
+        Lapsed
+    }
+
+    enum MilestoneState {
+        Open,
+        Released,
+        Refunded,
+        Resolved
+    }
+
+    // Where an active escrow's held units go when it expires.
+    enum ExpiryRule {
+        RefundBuyer,
+        ReleaseBeneficiary
+    }
+
+    // ABS-001: the funder approved this contract as a spender; payouts go by transferTo.
+    interface FungibleAsset {
+        function transferFrom(Signer caller, Address holder, Address recipient, UInt128 amount,
+            Hash ref);
+        function transferTo(Signer caller, Address recipient, UInt128 amount, Hash ref);
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    // A native coin (assetContract zero) or an ABS-001 asset.
+    record AssetRef {
+        EscrowAsset kind;
+        Address assetContract;
+    }
+
+    record MilestoneTerms {
+        UInt128 amount;
+        // Someone else who may release this milestone: an inspector, an attesting institution
+        // or a condition contract (ABS-008).
+        Optional of Address inspector;
+        Optional of Reference condition;
+    }
+
+    record EscrowTerms {
+        Address buyer;
+        Address seller;
+        // Receives releases; the seller if Nothing.
+        Optional of Address beneficiary;
+        Optional of Address agent;
+        Optional of Address arbiter;
+        AssetRef asset;
+        List of MilestoneTerms max MaxMilestones milestones;
+        UInt64 fundByMs;
+        UInt64 completeByMs;
+        // Whether anyone, not only the buyer, may fund it. Refunds always go to the buyer.
+        Boolean openFunding;
+        // Whether the seller must accept a funded escrow before it is active.
+        Boolean requireAcceptance;
+        ExpiryRule onExpiry;
+        // The ABS-020 agreement the escrow carries out.
+        Optional of Reference agreement;
+    }
+
+    record Escrow {
+        Address creator;
+        Address buyer;
+        Address seller;
+        Address beneficiary;
+        Optional of Address agent;
+        Optional of Address arbiter;
+        AssetRef asset;
+        UInt128 total;
+        UInt128 funded;
+        UInt128 released;
+        UInt128 refunded;
+        UInt8 milestoneCount;
+        UInt64 fundByMs;
+        UInt64 completeByMs;
+        Boolean openFunding;
+        Boolean requireAcceptance;
+        ExpiryRule onExpiry;
+        Optional of Hash agreement;
+        // The claim filed with the dispute (an ABS-021 case, or the party's statement).
+        Optional of Hash dispute;
+        EscrowState state;
+    }
+
+    record Milestone {
+        UInt128 amount;
+        Optional of Address inspector;
+        Optional of Hash condition;
+        MilestoneState state;
+    }
+
+    record EscrowKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address service;
+        Address creator;
+        UInt64 nonce;
+    }
+
+    record MilestoneKey {
+        Hash escrow;
+        UInt8 index;
+    }
+
+    record OwedKey {
+        Address account;
+        EscrowAsset kind;
+        Address assetContract;
+    }
+
+    // The single-use reference this contract gives an ABS-001 asset for each move.
+    record MoveRef {
+        Text max 32 leg;
+        Hash subject;
+        UInt64 n;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be named here.";
+    error ZeroAmount "ABS 4: The amount must be positive.";
+    error NotFound "ABS 9: No such escrow or milestone.";
+    error InvalidState "ABS 11: The escrow's state does not allow this.";
+    error Expired "ABS 12: The escrow's funding deadline has passed.";
+    error TimelockActive "ABS 103: The escrow's deadline has not passed yet.";
+    error MilestoneAlreadySettled "ABS 7001: The milestone has already been released, refunded or resolved.";
+    error FundingExceedsTotal "ABS 7002: The funding would take the escrow above its total.";
+    error PartiesNotDistinct "ABS 7003: The escrow's parties must be different accounts.";
+    error ResolutionMismatch "ABS 7004: A resolution must divide exactly what the escrow still holds.";
+    error NothingOwed "ABS 7005: Nothing of this asset is owed to the caller.";
+    error NoArbiter "ABS 7006: The escrow names no arbiter, so it cannot be disputed.";
+
+    event EscrowCreated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address buyer, Address seller, Address beneficiary, EscrowAsset kind,
+        Address assetContract, UInt128 total, UInt8 milestones, UInt64 fundByMs,
+        UInt64 completeByMs);
+    event EscrowFunded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt128 amount, UInt128 funded);
+    event EscrowActivated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq);
+    event EscrowCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash reason);
+    event MilestoneReleased(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 index, UInt128 amount, Address beneficiary);
+    event MilestoneRefunded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 index, UInt128 amount, Address buyer);
+    event DisputeOpened(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Hash claim);
+    event DisputeResolved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt128 toBeneficiary, UInt128 toBuyer, Hash decision);
+    event EscrowCompleted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt128 released, UInt128 refunded);
+    event EscrowExpired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt128 toBuyer, UInt128 toBeneficiary);
+    event Withdrawn(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        EscrowAsset kind, Address assetContract, UInt128 amount);
+
+    private Map of Hash to Escrow escrows;
+    private Map of Hash to Milestone milestones;
+    private Map of Address to UInt64 created;
+    private Map of Hash to UInt128 owed;
+    private Vault of AEY aey;
+    private Vault of ALnT alnt;
+    private UInt64 moves;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    constructor(Signer caller) changes storage {
+        aey = Vault.Empty;
+        alnt = Vault.Empty;
+        moves = 0;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("accept(Signer,Hash)");
+        own.add("applyResolution(Signer,Hash,UInt128,UInt128,Reference)");
+        own.add("cancel(Signer,Hash,Hash)");
+        own.add("createEscrow(Signer,EscrowTerms)");
+        own.add("escrowCountOf(Address)->UInt64");
+        own.add("escrowIdOf(Address,UInt64)->Hash");
+        own.add("escrowOf(Hash)->Escrow");
+        own.add("expire(Signer,Hash)");
+        own.add("fund(Signer,Hash,UInt128)");
+        own.add("fundAey(Signer,Coins of AEY,Hash)");
+        own.add("fundAlnt(Signer,Coins of ALnT,Hash)");
+        own.add("milestoneOf(Hash,UInt8)->Milestone");
+        own.add("openDispute(Signer,Hash,Reference)");
+        own.add("owedOf(Address,AssetRef)->UInt128");
+        own.add("refundMilestone(Signer,Hash,UInt8)");
+        own.add("releaseMilestone(Signer,Hash,UInt8)");
+        own.add("storageLayout()->UInt64");
+        own.add("withdraw(Signer,AssetRef)");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Creating and funding ----
+
+    // The escrow's id is escrowIdOf(caller, n) for the caller's n-th escrow (from 1).
+    public function createEscrow(Signer caller, EscrowTerms t) changes storage, emits events {
+        Address zero;
+        Hash none;
+        require t.buyer is not zero otherwise ZeroAddress;
+        require t.seller is not zero otherwise ZeroAddress;
+        Address beneficiary = t.seller;
+        if t.beneficiary.isSome {
+            beneficiary = t.beneficiary.value;
+            require beneficiary is not zero otherwise ZeroAddress;
+        }
+        // Every party is a different account: no buyer is also arbiter, no seller releases to
+        // itself as agent.
+        List of Address max 5 parties;
+        parties.add(t.buyer);
+        parties.add(t.seller);
+        if t.beneficiary.isSome {
+            parties.add(beneficiary);
+        }
+        if t.agent.isSome {
+            require t.agent.value is not zero otherwise ZeroAddress;
+            parties.add(t.agent.value);
+        }
+        if t.arbiter.isSome {
+            require t.arbiter.value is not zero otherwise ZeroAddress;
+            parties.add(t.arbiter.value);
+        }
+        UInt64 i = 0;
+        for each p in parties {
+            i = i + 1;
+            require p is not Chain.contract otherwise InvalidInput;
+            UInt64 j = 0;
+            for each other in parties {
+                j = j + 1;
+                if j > i {
+                    require p is not other otherwise PartiesNotDistinct;
+                }
+            }
+        }
+        if t.asset.kind is Fungible {
+            require t.asset.assetContract is not zero otherwise ZeroAddress;
+            require t.asset.assetContract is not Chain.contract otherwise InvalidInput;
+        } else {
+            require t.asset.assetContract is zero otherwise InvalidInput;
+        }
+        require t.milestones.length > 0 otherwise InvalidInput;
+        UInt64 now = Chain.protocolTime;
+        require t.fundByMs > now otherwise InvalidInput;
+        require t.completeByMs > t.fundByMs otherwise InvalidInput;
+        require t.completeByMs <= now + MaxTermMs otherwise InvalidInput;
+        if t.agreement.isSome {
+            Reference agreement = t.agreement.value;
+            require agreement.digest is not none otherwise InvalidInput;
+        }
+
+        UInt64 n = escrowCountOf(caller.address) + 1;
+        created.put(caller.address, n);
+        Hash id = escrowIdOf(caller.address, n);
+        UInt128 total = 0;
+        UInt8 index = 0;
+        for each m in t.milestones {
+            require m.amount > 0 otherwise ZeroAmount;
+            if m.inspector.isSome {
+                Address inspector = m.inspector.value;
+                require inspector is not zero otherwise ZeroAddress;
+                require inspector is not t.seller otherwise PartiesNotDistinct;
+                require inspector is not beneficiary otherwise PartiesNotDistinct;
+            }
+            Milestone stored;
+            stored.amount = m.amount;
+            stored.inspector = m.inspector;
+            if m.condition.isSome {
+                Reference condition = m.condition.value;
+                require condition.digest is not none otherwise InvalidInput;
+                stored.condition = some(condition.digest);
+            } else {
+                stored.condition = Nothing;
+            }
+            stored.state = Open;
+            milestones.put(milestoneKey(id, index), stored);
+            total = total + m.amount;
+            index = index + 1;
+        }
+
+        Escrow e;
+        e.creator = caller.address;
+        e.buyer = t.buyer;
+        e.seller = t.seller;
+        e.beneficiary = beneficiary;
+        e.agent = t.agent;
+        e.arbiter = t.arbiter;
+        e.asset = t.asset;
+        e.total = total;
+        e.funded = 0;
+        e.released = 0;
+        e.refunded = 0;
+        e.milestoneCount = index;
+        e.fundByMs = t.fundByMs;
+        e.completeByMs = t.completeByMs;
+        e.openFunding = t.openFunding;
+        e.requireAcceptance = t.requireAcceptance;
+        e.onExpiry = t.onExpiry;
+        if t.agreement.isSome {
+            Reference given = t.agreement.value;
+            e.agreement = some(given.digest);
+        } else {
+            e.agreement = Nothing;
+        }
+        e.dispute = Nothing;
+        e.state = Created;
+        escrows.put(id, e);
+        emit EscrowCreated(Standard, ImplVersion, id, caller.address, nextSeq(), t.buyer,
+            t.seller, beneficiary, t.asset.kind, t.asset.assetContract, total, index,
+            t.fundByMs, t.completeByMs);
+    }
+
+    // An ABS-001 escrow: the asset moves `amount` from the caller to this contract.
+    public function fund(Signer caller, Hash id, UInt128 amount)
+        changes storage, emits events, calls contracts
+    {
+        Escrow e = load(id);
+        require e.asset.kind is Fungible otherwise InvalidInput;
+        credit(id, e, caller.address, amount);
+        FungibleAsset(e.asset.assetContract).transferFrom(caller.address, Chain.contract, amount,
+            moveRef("abs007.fund", id));
+    }
+
+    public function fundAey(Signer caller, Coins of AEY coins, Hash id)
+        changes storage, receives coins, emits events
+    {
+        Escrow e = load(id);
+        require e.asset.kind is Aey otherwise InvalidInput;
+        credit(id, e, caller.address, coins.value);
+        aey.deposit(move coins);
+    }
+
+    public function fundAlnt(Signer caller, Coins of ALnT coins, Hash id)
+        changes storage, receives coins, emits events
+    {
+        Escrow e = load(id);
+        require e.asset.kind is Alnt otherwise InvalidInput;
+        credit(id, e, caller.address, coins.value);
+        alnt.deposit(move coins);
+    }
+
+    // activate: the seller accepts a funded escrow whose terms require it, before the funding
+    // deadline.
+    public function accept(Signer caller, Hash id) changes storage, emits events {
+        Escrow e = load(id);
+        require e.state is Funded otherwise InvalidState;
+        require caller.address is e.seller otherwise Unauthorized;
+        require Chain.protocolTime < e.fundByMs otherwise Expired;
+        e.state = Active;
+        escrows.put(id, e);
+        emit EscrowActivated(Standard, ImplVersion, id, caller.address, nextSeq());
+    }
+
+    // The creator withdraws an escrow nobody has funded.
+    public function cancel(Signer caller, Hash id, Hash reason) changes storage, emits events {
+        Escrow e = load(id);
+        require e.state is Created otherwise InvalidState;
+        require caller.address is e.creator otherwise Unauthorized;
+        e.state = Cancelled;
+        escrows.put(id, e);
+        emit EscrowCancelled(Standard, ImplVersion, id, caller.address, nextSeq(), reason);
+    }
+
+    // ---- Milestones ----
+
+    // release_milestone: the buyer, the agent or the milestone's inspector.
+    public function releaseMilestone(Signer caller, Hash id, UInt8 index)
+        changes storage, emits events
+    {
+        Escrow e = load(id);
+        require e.state is Active otherwise InvalidState;
+        Milestone m = loadMilestone(id, e, index);
+        Boolean allowed = caller.address is e.buyer or isAgent(e, caller.address);
+        if not allowed and m.inspector.isSome {
+            allowed = m.inspector.value is caller.address;
+        }
+        require allowed otherwise Unauthorized;
+        require m.state is Open otherwise MilestoneAlreadySettled;
+        m.state = Released;
+        milestones.put(milestoneKey(id, index), m);
+        e.released = e.released + m.amount;
+        owe(e.beneficiary, e.asset, m.amount);
+        escrows.put(id, e);
+        emit MilestoneReleased(Standard, ImplVersion, id, caller.address, nextSeq(), index,
+            m.amount, e.beneficiary);
+        completeIfSettled(id, e, caller.address);
+    }
+
+    // The seller, the beneficiary or the agent gives a milestone back to the buyer.
+    public function refundMilestone(Signer caller, Hash id, UInt8 index)
+        changes storage, emits events
+    {
+        Escrow e = load(id);
+        require e.state is Active otherwise InvalidState;
+        Milestone m = loadMilestone(id, e, index);
+        require caller.address is e.seller or caller.address is e.beneficiary
+            or isAgent(e, caller.address) otherwise Unauthorized;
+        require m.state is Open otherwise MilestoneAlreadySettled;
+        m.state = Refunded;
+        milestones.put(milestoneKey(id, index), m);
+        e.refunded = e.refunded + m.amount;
+        owe(e.buyer, e.asset, m.amount);
+        escrows.put(id, e);
+        emit MilestoneRefunded(Standard, ImplVersion, id, caller.address, nextSeq(), index,
+            m.amount, e.buyer);
+        completeIfSettled(id, e, caller.address);
+    }
+
+    // ---- Disputes ----
+
+    // The buyer, the seller or the beneficiary stops all releases and refunds until the
+    // arbiter decides.
+    public function openDispute(Signer caller, Hash id, Reference claim)
+        changes storage, emits events
+    {
+        Escrow e = load(id);
+        require e.state is Active otherwise InvalidState;
+        require caller.address is e.buyer or caller.address is e.seller
+            or caller.address is e.beneficiary otherwise Unauthorized;
+        require e.arbiter.isSome otherwise NoArbiter;
+        Hash none;
+        require claim.digest is not none otherwise InvalidInput;
+        require claim.uri.length > 0 otherwise InvalidInput;
+        e.state = Disputed;
+        e.dispute = some(claim.digest);
+        escrows.put(id, e);
+        emit DisputeOpened(Standard, ImplVersion, id, caller.address, nextSeq(), claim.digest);
+    }
+
+    // apply_resolution: only the arbiter (a person, an institution's account or an ABS-021
+    // dispute contract), dividing everything still held between beneficiary and buyer.
+    public function applyResolution(Signer caller, Hash id, UInt128 toBeneficiary,
+        UInt128 toBuyer, Reference decision) changes storage, emits events
+    {
+        Escrow e = load(id);
+        require e.state is Disputed otherwise InvalidState;
+        require e.arbiter.value is caller.address otherwise Unauthorized;
+        Hash none;
+        require decision.digest is not none otherwise InvalidInput;
+        require decision.uri.length > 0 otherwise InvalidInput;
+        UInt128 held = e.funded - e.released - e.refunded;
+        require toBeneficiary + toBuyer is held otherwise ResolutionMismatch;
+        settleOpen(id, e, Resolved);
+        e.released = e.released + toBeneficiary;
+        e.refunded = e.refunded + toBuyer;
+        if toBeneficiary > 0 {
+            owe(e.beneficiary, e.asset, toBeneficiary);
+        }
+        if toBuyer > 0 {
+            owe(e.buyer, e.asset, toBuyer);
+        }
+        e.state = Completed;
+        escrows.put(id, e);
+        emit DisputeResolved(Standard, ImplVersion, id, caller.address, nextSeq(), toBeneficiary,
+            toBuyer, decision.digest);
+        emit EscrowCompleted(Standard, ImplVersion, id, caller.address, nextSeq(), e.released,
+            e.refunded);
+    }
+
+    // ---- Expiry ----
+
+    // Anyone, after the funding deadline for an escrow not yet active, or after the
+    // completion deadline for an active one. A disputed escrow never expires.
+    public function expire(Signer caller, Hash id) changes storage, emits events {
+        Escrow e = load(id);
+        UInt64 now = Chain.protocolTime;
+        Boolean toBeneficiary = false;
+        if e.state is Active {
+            require now >= e.completeByMs otherwise TimelockActive;
+            toBeneficiary = e.onExpiry is ReleaseBeneficiary;
+        } else {
+            require e.state is Created or e.state is PartiallyFunded or e.state is Funded
+                otherwise InvalidState;
+            require now >= e.fundByMs otherwise TimelockActive;
+        }
+        UInt128 held = e.funded - e.released - e.refunded;
+        UInt128 buyerShare = held;
+        UInt128 beneficiaryShare = 0;
+        if toBeneficiary {
+            buyerShare = 0;
+            beneficiaryShare = held;
+            settleOpen(id, e, Released);
+            e.released = e.released + held;
+        } else {
+            settleOpen(id, e, Refunded);
+            e.refunded = e.refunded + held;
+        }
+        if held > 0 {
+            if toBeneficiary {
+                owe(e.beneficiary, e.asset, held);
+            } else {
+                owe(e.buyer, e.asset, held);
+            }
+        }
+        e.state = Lapsed;
+        escrows.put(id, e);
+        emit EscrowExpired(Standard, ImplVersion, id, caller.address, nextSeq(), buyerShare,
+            beneficiaryShare);
+    }
+
+    // ---- Withdrawal ----
+
+    // Pays the caller everything of `asset` it is owed by every escrow.
+    public function withdraw(Signer caller, AssetRef asset)
+        changes storage, sends coins, emits events, calls contracts
+    {
+        Hash k = owedKey(caller.address, asset);
+        Optional of UInt128 found = owed.get(k);
+        require found.isSome otherwise NothingOwed;
+        UInt128 amount = found.value;
+        owed.remove(k);
+        Hash none;
+        emit Withdrawn(Standard, ImplVersion, none, caller.address, nextSeq(), asset.kind,
+            asset.assetContract, amount);
+        if asset.kind is Aey {
+            transfer(aey.withdraw(amount), caller.address);
+        } else {
+            if asset.kind is Alnt {
+                transfer(alnt.withdraw(amount), caller.address);
+            } else {
+                FungibleAsset(asset.assetContract).transferTo(caller.address, amount,
+                    moveRef("abs007.withdraw", k));
+            }
+        }
+    }
+
+    // ---- Reads ----
+
+    public view function escrowIdOf(Address creator, UInt64 n) returns Hash {
+        EscrowKey k;
+        k.tag = "abs007.escrow";
+        k.chain = Chain.id;
+        k.service = Chain.contract;
+        k.creator = creator;
+        k.nonce = n;
+        return hashOf(k);
+    }
+
+    // How many escrows `creator` has created.
+    public view function escrowCountOf(Address creator) returns UInt64 {
+        Optional of UInt64 found = created.get(creator);
+        if found.isSome {
+            return found.value;
+        }
+        return 0;
+    }
+
+    public view function escrowOf(Hash id) returns Escrow {
+        return load(id);
+    }
+
+    public view function milestoneOf(Hash id, UInt8 index) returns Milestone {
+        Escrow e = load(id);
+        return loadMilestone(id, e, index);
+    }
+
+    public view function owedOf(Address account, AssetRef asset) returns UInt128 {
+        Optional of UInt128 found = owed.get(owedKey(account, asset));
+        if found.isSome {
+            return found.value;
+        }
+        return 0;
+    }
+
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    // ---- Internals ----
+
+    // Records funding by `funder`; the escrow becomes Funded, or Active when the seller need
+    // not accept, once the total is in.
+    private function credit(Hash id, Escrow e, Address funder, UInt128 amount)
+        changes storage, emits events
+    {
+        require e.state is Created or e.state is PartiallyFunded otherwise InvalidState;
+        require Chain.protocolTime < e.fundByMs otherwise Expired;
+        require funder is e.buyer or e.openFunding otherwise Unauthorized;
+        require amount > 0 otherwise ZeroAmount;
+        require amount <= e.total - e.funded otherwise FundingExceedsTotal;
+        e.funded = e.funded + amount;
+        Boolean activated = false;
+        if e.funded is e.total {
+            if e.requireAcceptance {
+                e.state = Funded;
+            } else {
+                e.state = Active;
+                activated = true;
+            }
+        } else {
+            e.state = PartiallyFunded;
+        }
+        escrows.put(id, e);
+        emit EscrowFunded(Standard, ImplVersion, id, funder, nextSeq(), amount, e.funded);
+        if activated {
+            emit EscrowActivated(Standard, ImplVersion, id, funder, nextSeq());
+        }
+    }
+
+    private function completeIfSettled(Hash id, Escrow e, Address actor)
+        changes storage, emits events
+    {
+        if e.released + e.refunded is e.funded {
+            e.state = Completed;
+            escrows.put(id, e);
+            emit EscrowCompleted(Standard, ImplVersion, id, actor, nextSeq(), e.released,
+                e.refunded);
+        }
+    }
+
+    // Marks every open milestone with `outcome`.
+    private function settleOpen(Hash id, Escrow e, MilestoneState outcome) changes storage {
+        UInt8 index = 0;
+        while index < e.milestoneCount at most 16 times {
+            Hash k = milestoneKey(id, index);
+            Milestone m = milestones.get(k).value;
+            if m.state is Open {
+                m.state = outcome;
+                milestones.put(k, m);
+            }
+            index = index + 1;
+        }
+    }
+
+    private function owe(Address account, AssetRef asset, UInt128 amount) changes storage {
+        Hash k = owedKey(account, asset);
+        UInt128 standing = 0;
+        Optional of UInt128 found = owed.get(k);
+        if found.isSome {
+            standing = found.value;
+        }
+        owed.put(k, standing + amount);
+    }
+
+    private function isAgent(Escrow e, Address account) returns Boolean {
+        return e.agent.isSome and e.agent.value is account;
+    }
+
+    private function load(Hash id) returns Escrow {
+        Optional of Escrow found = escrows.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function loadMilestone(Hash id, Escrow e, UInt8 index) returns Milestone {
+        require index < e.milestoneCount otherwise NotFound;
+        return milestones.get(milestoneKey(id, index)).value;
+    }
+
+    private function milestoneKey(Hash id, UInt8 index) returns Hash {
+        MilestoneKey k;
+        k.escrow = id;
+        k.index = index;
+        return hashOf(k);
+    }
+
+    private function owedKey(Address account, AssetRef asset) returns Hash {
+        OwedKey k;
+        k.account = account;
+        k.kind = asset.kind;
+        k.assetContract = asset.assetContract;
+        return hashOf(k);
+    }
+
+    private function moveRef(Text max 32 leg, Hash subject) returns Hash changes storage {
+        moves = moves + 1;
+        MoveRef r;
+        r.leg = leg;
+        r.subject = subject;
+        r.n = moves;
+        return hashOf(r);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

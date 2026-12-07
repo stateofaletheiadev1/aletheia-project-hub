@@ -386,6 +386,42 @@ owner = "abs-006"
 meaning = "The payer has no intent key registered, so no signed intent of theirs can be accepted."
 
 [[error]]
+code = 7001
+name = "MilestoneAlreadySettled"
+owner = "abs-007"
+meaning = "The milestone has already been released, refunded or resolved; each is paid out once."
+
+[[error]]
+code = 7002
+name = "FundingExceedsTotal"
+owner = "abs-007"
+meaning = "The funding would take the escrow above its total."
+
+[[error]]
+code = 7003
+name = "PartiesNotDistinct"
+owner = "abs-007"
+meaning = "An escrow's parties, and a milestone's inspector and the seller's side, must be different accounts."
+
+[[error]]
+code = 7004
+name = "ResolutionMismatch"
+owner = "abs-007"
+meaning = "A resolution must divide exactly what the escrow still holds."
+
+[[error]]
+code = 7005
+name = "NothingOwed"
+owner = "abs-007"
+meaning = "Nothing of this asset is owed to the caller."
+
+[[error]]
+code = 7006
+name = "NoArbiter"
+owner = "abs-007"
+meaning = "The escrow names no arbiter, so it cannot be disputed."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"
