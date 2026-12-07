@@ -1,0 +1,1054 @@
+// Abs003NonFungibleAsset: ABS-003, a collection of unique assets (docs/abs/standards/ABS-003.md).
+//
+// Each token has an id chosen by the minters, one owner, and a hashed reference to its
+// metadata, fixed at minting; the hash is authoritative and the URI only a hint. An id is used
+// once in the life of the collection: a burned token's id never returns. Owners transfer
+// directly, through an approved address per token, or through operators they appoint;
+// any transfer clears the token's approval. A safe transfer to a contract completes only if the
+// contract declares the ABS-003 receiver interface and accepts the token in its receiver
+// routine; otherwise nothing moves.
+//
+// As in ABS-001, two disjoint sets hold power by M-of-N approval (architecture section 8): the
+// minters mint (and burn, where the deployment allows it); the governors replace either set,
+// renounce minting, and retire the collection to a successor after a delay any one governor can
+// stop. Holders then move their tokens to the successor with the same ids and references.
+contract Abs003NonFungibleAsset {
+    version 0.2;
+    uses Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 3;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    constant MaxMembers = 16;
+    constant MaxBatch = 16;
+    constant MaxData = 256;
+    constant MinApprovalWindow = 10;
+    constant MinRetirementDelayMs = 604800000;
+    constant MaxRetirementDelayMs = 2592000000;
+    constant GovernorSet = 1;
+    constant MinterSet = 2;
+
+    // A contract that receives tokens by safe transfer.
+    interface Receiver {
+        function supportsInterface(Hash id) returns Boolean;
+        function onAbs003Received(Signer caller, Address operator, Address from, Hash id,
+            Bytes max MaxData data);
+    }
+
+    // What this contract asks of its predecessor and of a successor; both are ABS-003
+    // collections.
+    interface Peer {
+        function absInfo() returns AbsInfo;
+        function predecessorOf() returns Optional of Address;
+        function retiredTo() returns Optional of Address;
+        function ownerOf(Hash id) returns Address;
+        function tokenReference(Hash id) returns Reference;
+        function wasMinted(Hash id) returns Boolean;
+        function mintedCount() returns UInt64;
+        function maxTokens() returns Optional of UInt64;
+        function release(Signer caller, Hash id);
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    // Fixed at deployment.
+    record Settings {
+        Text max 64 collectionName;
+        Text max 16 collectionSymbol;
+        // Most tokens ever minted; Nothing for no limit.
+        Optional of UInt64 cap;
+        // Owners may burn their own tokens.
+        Boolean holderBurn;
+        // The minters may burn any token, with a basis, by M-of-N.
+        Boolean authorityBurn;
+    }
+
+    record Roles {
+        List of Address max MaxMembers governors;
+        UInt8 governorThreshold;
+        List of Address max MaxMembers minters;
+        UInt8 minterThreshold;
+        UInt64 approvalWindow;
+        UInt64 retirementDelayMs;
+    }
+
+    record Token {
+        Address owner;
+        Reference reference;
+        UInt64 mintedAtMs;
+    }
+
+    record NewToken {
+        Hash id;
+        Address owner;
+        Reference reference;
+    }
+
+    record Minting {
+        List of NewToken max MaxBatch tokens;
+        Reference basis;
+    }
+
+    record Burning {
+        Hash id;
+        Reference basis;
+    }
+
+    record MemberChange {
+        List of Address max MaxMembers members;
+        UInt8 threshold;
+        Reference basis;
+    }
+
+    record Renunciation {
+        Reference basis;
+    }
+
+    record Retirement {
+        Address successor;
+        Hash codeHash;
+        Reference basis;
+    }
+
+    record PendingRetirement {
+        Address successor;
+        Hash codeHash;
+        UInt64 readyAtMs;
+        Hash basis;
+    }
+
+    record OperatorKey {
+        Address owner;
+        Address operator;
+    }
+
+    record Action {
+        Text max 48 kind;
+        UInt32 chain;
+        Address collection;
+        UInt8 set;
+        UInt64 setEpoch;
+        Hash params;
+        Hash reference;
+    }
+
+    record Approval {
+        UInt8 count;
+        UInt64 firstHeight;
+    }
+
+    record ApprovalKey {
+        Hash action;
+        Address member;
+    }
+
+    record SetAction {
+        UInt8 set;
+        Hash action;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot own a token or hold a role.";
+    error NotFound "ABS 9: No such token, approval or retirement.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The collection's state does not allow this.";
+    error Expired "ABS 12: The approvals have expired.";
+    error Replay "ABS 16: This action has already been carried out.";
+    error ThresholdNotMet "ABS 102: Not enough approvals.";
+    error TimelockActive "ABS 103: The retirement delay has not run yet.";
+    error TokenIdUsed "ABS 3001: This id has been minted before; ids are never reused.";
+    error RecipientNotReceiver "ABS 3002: The recipient contract does not declare the ABS-003 receiver interface.";
+    error TokenCapReached "ABS 3003: The collection has minted its most tokens.";
+    error CollectionRetired "ABS 3004: The collection has been retired to its successor.";
+    error MintingDisabled "ABS 3005: The collection has no minting capability.";
+    error BurnDisabled "ABS 3006: The collection does not allow this burn.";
+    error SuccessorInvalid "ABS 3007: The successor is not an ABS-003 collection of the same major version, with the code named, that names this one as its predecessor and has room for its tokens.";
+
+    event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 set, UInt8 approvals);
+    event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 set, UInt8 approvals);
+    event NftTransferred(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address from, Address recipient, Boolean safe);
+    event NftApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address owner, Optional of Address spender);
+    event OperatorSet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address operator, Boolean approved);
+    event NftMinted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address owner, Hash reference, Hash basis);
+    event NftBurned(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address owner, Boolean byAuthority, Hash basis);
+    event MembersReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 set, UInt64 setEpoch, UInt8 threshold, Hash basis);
+    event MintingRenounced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash basis);
+    event RetirementScheduled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address successor, Hash codeHash, UInt64 readyAtMs, Hash basis);
+    event RetirementCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address successor);
+    event Retired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address successor, UInt64 tokens);
+    event NftReleased(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address owner);
+    event NftMigrated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address owner);
+    event PredecessorRetired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address predecessor);
+
+    private Settings settings;
+    private Map of Hash to Token tokens;
+    // Every id ever minted here; never removed.
+    private Map of Hash to Boolean minted;
+    private Map of Address to UInt64 balances;
+    private Map of Hash to Address approvedOf;
+    private Map of Hash to Boolean operators;
+    private UInt64 liveCount;
+    private UInt64 everMinted;
+    private List of Address max MaxMembers governors;
+    private UInt8 governorThreshold;
+    private UInt64 governorEpoch;
+    private List of Address max MaxMembers minters;
+    private UInt8 minterThreshold;
+    private UInt64 minterEpoch;
+    private UInt64 approvalWindow;
+    private UInt64 retirementDelayMs;
+    private Map of Hash to Approval approvals;
+    private Map of Hash to Boolean approvedBy;
+    private Map of Hash to Boolean executed;
+    private Optional of PendingRetirement pendingRetirement;
+    private Optional of Address successor;
+    private Optional of Address predecessor;
+    private Boolean predecessorRetired;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+    private Hash receiverInterfaceId;
+
+    // create_collection: the fixed settings, the two sets, and, for a successor, the
+    // collection it succeeds.
+    constructor(Signer caller, Settings s, Roles r, Optional of Address predecessorCollection)
+        changes storage
+    {
+        require s.collectionName.length > 0 otherwise InvalidInput;
+        require s.collectionSymbol.length > 0 otherwise InvalidInput;
+        if s.cap.isSome {
+            require s.cap.value > 0 otherwise InvalidInput;
+        }
+        checkSet(r.governors, r.governorThreshold);
+        checkSet(r.minters, r.minterThreshold);
+        checkDisjoint(r.governors, r.minters);
+        if s.authorityBurn {
+            require r.minters.length > 0 otherwise InvalidInput;
+        }
+        require r.approvalWindow >= MinApprovalWindow otherwise InvalidInput;
+        require r.retirementDelayMs >= MinRetirementDelayMs otherwise InvalidInput;
+        require r.retirementDelayMs <= MaxRetirementDelayMs otherwise InvalidInput;
+        Address zero;
+        if predecessorCollection.isSome {
+            require predecessorCollection.value is not zero otherwise ZeroAddress;
+        }
+        settings = s;
+        liveCount = 0;
+        everMinted = 0;
+        governors = r.governors;
+        governorThreshold = r.governorThreshold;
+        governorEpoch = 1;
+        minters = r.minters;
+        minterThreshold = r.minterThreshold;
+        minterEpoch = 1;
+        approvalWindow = r.approvalWindow;
+        retirementDelayMs = r.retirementDelayMs;
+        pendingRetirement = Nothing;
+        successor = Nothing;
+        predecessor = predecessorCollection;
+        predecessorRetired = false;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 receiving;
+        receiving.add("onAbs003Received(Signer,Address,Address,Hash,Bytes max 256)");
+        receiverInterfaceId = describe(Standard, receiving);
+
+        List of Text max 160 max 64 own;
+        own.add("actionHash(Text max 48,UInt8,Hash,Hash)->Hash");
+        own.add("approvalOf(UInt8,Hash)->Approval");
+        own.add("approve(Signer,Hash)");
+        own.add("approveSpender(Signer,Optional of Address,Hash)");
+        own.add("balanceOf(Address)->UInt64");
+        own.add("burn(Signer,Hash)");
+        own.add("burnByAuthority(Signer,Burning,Hash)");
+        own.add("cancelRetirement(Signer)");
+        own.add("claim(Signer,List of Hash max 16)");
+        own.add("collectionSettings()->Settings");
+        own.add("completeRetirement(Signer)");
+        own.add("confirmPredecessorRetired(Signer)");
+        own.add("exists(Hash)->Boolean");
+        own.add("getApproved(Hash)->Optional of Address");
+        own.add("governorSet()->List of Address max 16");
+        own.add("isExecuted(Hash)->Boolean");
+        own.add("isOperator(Address,Address)->Boolean");
+        own.add("maxTokens()->Optional of UInt64");
+        own.add("migrationComplete(Address)->Boolean");
+        own.add("mint(Signer,Minting,Hash)");
+        own.add("mintedCount()->UInt64");
+        own.add("minterSet()->List of Address max 16");
+        own.add("name()->Text max 64");
+        own.add("ownerOf(Hash)->Address");
+        own.add("pendingRetirementOf()->Optional of PendingRetirement");
+        own.add("predecessorOf()->Optional of Address");
+        own.add("receiverInterface()->Hash");
+        own.add("release(Signer,Hash)");
+        own.add("renounceMinting(Signer,Renunciation,Hash)");
+        own.add("replaceGovernors(Signer,MemberChange,Hash)");
+        own.add("replaceMinters(Signer,MemberChange,Hash)");
+        own.add("retiredTo()->Optional of Address");
+        own.add("revokeApproval(Signer,Hash)");
+        own.add("safeTransfer(Signer,Address,Hash,Bytes max 256)");
+        own.add("safeTransferFrom(Signer,Address,Address,Hash,Bytes max 256)");
+        own.add("scheduleRetirement(Signer,Retirement,Hash)");
+        own.add("setEpochOf(UInt8)->UInt64");
+        own.add("setOperator(Signer,Address,Boolean)");
+        own.add("setThresholdOf(UInt8)->UInt8");
+        own.add("storageLayout()->UInt64");
+        own.add("symbol()->Text max 16");
+        own.add("tokenCount()->UInt64");
+        own.add("tokenReference(Hash)->Reference");
+        own.add("transferFrom(Signer,Address,Address,Hash)");
+        own.add("transferTo(Signer,Address,Hash)");
+        own.add("wasMinted(Hash)->Boolean");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Owners ----
+
+    public function transferTo(Signer caller, Address recipient, Hash id)
+        changes storage, emits events
+    {
+        requireLive();
+        Token t = load(id);
+        require t.owner is caller.address otherwise Unauthorized;
+        shift(t, id, recipient, caller.address, false);
+    }
+
+    // By the owner, the token's approved address, or an operator of the owner.
+    public function transferFrom(Signer caller, Address from, Address recipient, Hash id)
+        changes storage, emits events
+    {
+        requireLive();
+        Token t = load(id);
+        require t.owner is from otherwise InvalidInput;
+        requireMayMove(t, id, caller.address);
+        shift(t, id, recipient, caller.address, false);
+    }
+
+    public function safeTransfer(Signer caller, Address recipient, Hash id,
+        Bytes max MaxData data) changes storage, emits events, calls contracts
+    {
+        requireLive();
+        Token t = load(id);
+        require t.owner is caller.address otherwise Unauthorized;
+        Address from = t.owner;
+        shift(t, id, recipient, caller.address, true);
+        deliver(caller.address, from, recipient, id, data);
+    }
+
+    public function safeTransferFrom(Signer caller, Address from, Address recipient, Hash id,
+        Bytes max MaxData data) changes storage, emits events, calls contracts
+    {
+        requireLive();
+        Token t = load(id);
+        require t.owner is from otherwise InvalidInput;
+        requireMayMove(t, id, caller.address);
+        shift(t, id, recipient, caller.address, true);
+        deliver(caller.address, from, recipient, id, data);
+    }
+
+    // The owner, or an operator of the owner, sets or clears (Nothing) the token's approved
+    // address.
+    public function approveSpender(Signer caller, Optional of Address spender, Hash id)
+        changes storage, emits events
+    {
+        requireLive();
+        Token t = load(id);
+        require t.owner is caller.address or isOperator(t.owner, caller.address)
+            otherwise Unauthorized;
+        if spender.isSome {
+            Address zero;
+            require spender.value is not zero otherwise ZeroAddress;
+            require spender.value is not t.owner otherwise InvalidInput;
+            approvedOf.put(id, spender.value);
+        } else {
+            approvedOf.remove(id);
+        }
+        emit NftApproved(Standard, ImplVersion, id, caller.address, nextSeq(), t.owner, spender);
+    }
+
+    public function setOperator(Signer caller, Address operator, Boolean approved)
+        changes storage, emits events
+    {
+        requireLive();
+        Address zero;
+        require operator is not zero otherwise ZeroAddress;
+        require operator is not caller.address otherwise InvalidInput;
+        Hash key = operatorKey(caller.address, operator);
+        if approved {
+            operators.put(key, true);
+        } else {
+            operators.remove(key);
+        }
+        Hash none;
+        emit OperatorSet(Standard, ImplVersion, none, caller.address, nextSeq(), operator,
+            approved);
+    }
+
+    public function burn(Signer caller, Hash id) changes storage, emits events {
+        requireLive();
+        require settings.holderBurn otherwise BurnDisabled;
+        Token t = load(id);
+        require t.owner is caller.address otherwise Unauthorized;
+        remove(id, t.owner);
+        Hash none;
+        emit NftBurned(Standard, ImplVersion, id, caller.address, nextSeq(), t.owner, false,
+            none);
+    }
+
+    // ---- Approvals (architecture section 8) ----
+
+    // The sets are disjoint, so an approval counts in the one set the caller belongs to.
+    public view function actionHash(Text max 48 kind, UInt8 set, Hash params, Hash reference)
+        returns Hash
+    {
+        Action action;
+        action.kind = kind;
+        action.chain = Chain.id;
+        action.collection = Chain.contract;
+        action.set = set;
+        action.setEpoch = setEpochOf(set);
+        action.params = params;
+        action.reference = reference;
+        return hashOf(action);
+    }
+
+    public function approve(Signer caller, Hash action) changes storage, emits events {
+        UInt8 set = setOfMember(caller.address);
+        require not executed.contains(action) otherwise Replay;
+        Hash k = approvalKey(action, caller.address);
+        require not approvedBy.contains(k) otherwise AlreadyExists;
+        Hash slot = setAction(set, action);
+        Approval standing;
+        Optional of Approval found = approvals.get(slot);
+        if found.isSome {
+            standing = found.value;
+            require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+                otherwise Expired;
+        } else {
+            standing.count = 0;
+            standing.firstHeight = UInt64(Chain.height);
+        }
+        standing.count = standing.count + 1;
+        approvals.put(slot, standing);
+        approvedBy.put(k, true);
+        emit ActionApproved(Standard, ImplVersion, action, caller.address, nextSeq(), set,
+            standing.count);
+    }
+
+    public function revokeApproval(Signer caller, Hash action) changes storage, emits events {
+        UInt8 set = setOfMember(caller.address);
+        require not executed.contains(action) otherwise Replay;
+        Hash k = approvalKey(action, caller.address);
+        require approvedBy.contains(k) otherwise NotFound;
+        Hash slot = setAction(set, action);
+        Approval standing = approvals.get(slot).value;
+        standing.count = standing.count - 1;
+        approvedBy.remove(k);
+        if standing.count is 0 {
+            approvals.remove(slot);
+        } else {
+            approvals.put(slot, standing);
+        }
+        emit ApprovalRevoked(Standard, ImplVersion, action, caller.address, nextSeq(), set,
+            standing.count);
+    }
+
+    // ---- Minters ----
+
+    // Up to 16 new tokens; their ids must never have been minted here or, for a successor, at
+    // its predecessor.
+    public function mint(Signer caller, Minting m, Hash reference)
+        changes storage, emits events, calls contracts
+    {
+        requireLive();
+        require minters.length > 0 otherwise MintingDisabled;
+        authorise(caller.address, MinterSet, "abs003.mint", hashOf(m), reference);
+        require m.tokens.length > 0 otherwise InvalidInput;
+        require m.basis.uri.length > 0 otherwise InvalidInput;
+        // A successor mints only once its predecessor can mint no more, so no id is minted
+        // in both.
+        if predecessor.isSome {
+            require predecessorRetired otherwise InvalidState;
+        }
+        for each n in m.tokens {
+            Hash none;
+            require n.id is not none otherwise InvalidInput;
+            require n.reference.digest is not none otherwise InvalidInput;
+            if predecessor.isSome {
+                Address from = predecessor.value;
+                Boolean usedThere = Peer(from).wasMinted(n.id);
+                require not usedThere otherwise TokenIdUsed;
+            }
+            create(n.id, n.owner, n.reference);
+            emit NftMinted(Standard, ImplVersion, n.id, caller.address, nextSeq(), n.owner,
+                n.reference.digest, m.basis.digest);
+        }
+    }
+
+    public function burnByAuthority(Signer caller, Burning b, Hash reference)
+        changes storage, emits events
+    {
+        requireLive();
+        require settings.authorityBurn and minters.length > 0 otherwise BurnDisabled;
+        authorise(caller.address, MinterSet, "abs003.burn", hashOf(b), reference);
+        require b.basis.uri.length > 0 otherwise InvalidInput;
+        Token t = load(b.id);
+        remove(b.id, t.owner);
+        emit NftBurned(Standard, ImplVersion, b.id, caller.address, nextSeq(), t.owner, true,
+            b.basis.digest);
+    }
+
+    // ---- Governors ----
+
+    public function replaceGovernors(Signer caller, MemberChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, GovernorSet, "abs003.replaceGovernors", hashOf(c), reference);
+        require c.members.length > 0 otherwise InvalidInput;
+        checkSet(c.members, c.threshold);
+        checkDisjoint(c.members, minters);
+        governors = c.members;
+        governorThreshold = c.threshold;
+        governorEpoch = governorEpoch + 1;
+        Hash none;
+        emit MembersReplaced(Standard, ImplVersion, none, caller.address, nextSeq(), GovernorSet,
+            governorEpoch, c.threshold, c.basis.digest);
+    }
+
+    // Minting, once renounced, cannot come back: replacing an empty minter set is refused.
+    public function replaceMinters(Signer caller, MemberChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, GovernorSet, "abs003.replaceMinters", hashOf(c), reference);
+        require minters.length > 0 otherwise MintingDisabled;
+        require c.members.length > 0 otherwise InvalidInput;
+        checkSet(c.members, c.threshold);
+        checkDisjoint(governors, c.members);
+        minters = c.members;
+        minterThreshold = c.threshold;
+        minterEpoch = minterEpoch + 1;
+        Hash none;
+        emit MembersReplaced(Standard, ImplVersion, none, caller.address, nextSeq(), MinterSet,
+            minterEpoch, c.threshold, c.basis.digest);
+    }
+
+    public function renounceMinting(Signer caller, Renunciation n, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, GovernorSet, "abs003.renounceMinting", hashOf(n), reference);
+        require minters.length > 0 otherwise MintingDisabled;
+        require n.basis.uri.length > 0 otherwise InvalidInput;
+        List of Address max MaxMembers none;
+        minters = none;
+        minterThreshold = 0;
+        minterEpoch = minterEpoch + 1;
+        Hash zero;
+        emit MintingRenounced(Standard, ImplVersion, zero, caller.address, nextSeq(),
+            n.basis.digest);
+    }
+
+    // ---- Retirement to a successor (the predecessor side) ----
+
+    public function scheduleRetirement(Signer caller, Retirement t, Hash reference)
+        changes storage, emits events, calls contracts
+    {
+        requireLive();
+        authorise(caller.address, GovernorSet, "abs003.retire", hashOf(t), reference);
+        require not pendingRetirement.isSome otherwise InvalidState;
+        require t.basis.uri.length > 0 otherwise InvalidInput;
+        checkSuccessor(t.successor, t.codeHash);
+        PendingRetirement p;
+        p.successor = t.successor;
+        p.codeHash = t.codeHash;
+        p.readyAtMs = Chain.protocolTime + retirementDelayMs;
+        p.basis = t.basis.digest;
+        pendingRetirement = some(p);
+        Hash none;
+        emit RetirementScheduled(Standard, ImplVersion, none, caller.address, nextSeq(),
+            t.successor, t.codeHash, p.readyAtMs, p.basis);
+    }
+
+    // Any one governor can stop a scheduled retirement.
+    public function cancelRetirement(Signer caller) changes storage, emits events {
+        require isIn(governors, caller.address) otherwise Unauthorized;
+        require pendingRetirement.isSome otherwise NotFound;
+        PendingRetirement p = pendingRetirement.value;
+        pendingRetirement = Nothing;
+        Hash none;
+        emit RetirementCancelled(Standard, ImplVersion, none, caller.address, nextSeq(),
+            p.successor);
+    }
+
+    public function completeRetirement(Signer caller)
+        changes storage, emits events, calls contracts
+    {
+        requireLive();
+        require pendingRetirement.isSome otherwise NotFound;
+        PendingRetirement p = pendingRetirement.value;
+        require Chain.protocolTime >= p.readyAtMs otherwise TimelockActive;
+        checkSuccessor(p.successor, p.codeHash);
+        successor = some(p.successor);
+        pendingRetirement = Nothing;
+        Hash none;
+        emit Retired(Standard, ImplVersion, none, caller.address, nextSeq(), p.successor,
+            liveCount);
+    }
+
+    // Called by the successor only: gives up a token, which the successor recreates for the
+    // same owner with the same id and reference.
+    public function release(Signer caller, Hash id) changes storage, emits events {
+        require successor.isSome otherwise InvalidState;
+        Address next = successor.value;
+        require caller.address is next otherwise Unauthorized;
+        Token t = load(id);
+        remove(id, t.owner);
+        emit NftReleased(Standard, ImplVersion, id, caller.address, nextSeq(), t.owner);
+    }
+
+    // ---- Migration from a predecessor (the successor side) ----
+
+    // Anyone, for up to 16 tokens: each moves here, to the same owner.
+    public function claim(Signer caller, List of Hash max MaxBatch ids)
+        changes storage, emits events, calls contracts
+    {
+        requireLive();
+        require predecessor.isSome otherwise InvalidState;
+        require ids.length > 0 otherwise InvalidInput;
+        Address from = predecessor.value;
+        for each id in ids {
+            Address owner = Peer(from).ownerOf(id);
+            Reference r = Peer(from).tokenReference(id);
+            Peer(from).release(id);
+            create(id, owner, r);
+            emit NftMigrated(Standard, ImplVersion, id, caller.address, nextSeq(), owner);
+        }
+    }
+
+    public function confirmPredecessorRetired(Signer caller)
+        changes storage, emits events, calls contracts
+    {
+        require predecessor.isSome otherwise InvalidState;
+        require not predecessorRetired otherwise AlreadyExists;
+        Address from = predecessor.value;
+        Optional of Address target = Peer(from).retiredTo();
+        require target.isSome otherwise InvalidState;
+        require target.value is Chain.contract otherwise InvalidState;
+        predecessorRetired = true;
+        Hash none;
+        emit PredecessorRetired(Standard, ImplVersion, none, caller.address, nextSeq(), from);
+    }
+
+    // ---- Reads ----
+
+    public view function name() returns Text max 64 {
+        return settings.collectionName;
+    }
+
+    public view function symbol() returns Text max 16 {
+        return settings.collectionSymbol;
+    }
+
+    public view function collectionSettings() returns Settings {
+        return settings;
+    }
+
+    public view function maxTokens() returns Optional of UInt64 {
+        return settings.cap;
+    }
+
+    public view function ownerOf(Hash id) returns Address {
+        Token t = load(id);
+        return t.owner;
+    }
+
+    public view function exists(Hash id) returns Boolean {
+        return tokens.contains(id);
+    }
+
+    public view function wasMinted(Hash id) returns Boolean {
+        return minted.contains(id);
+    }
+
+    public view function tokenReference(Hash id) returns Reference {
+        Token t = load(id);
+        return t.reference;
+    }
+
+    public view function balanceOf(Address owner) returns UInt64 {
+        Optional of UInt64 found = balances.get(owner);
+        if found.isSome {
+            return found.value;
+        }
+        return 0;
+    }
+
+    public view function getApproved(Hash id) returns Optional of Address {
+        require tokens.contains(id) otherwise NotFound;
+        return approvedOf.get(id);
+    }
+
+    public view function isOperator(Address owner, Address operator) returns Boolean {
+        return operators.contains(operatorKey(owner, operator));
+    }
+
+    public view function tokenCount() returns UInt64 {
+        return liveCount;
+    }
+
+    public view function mintedCount() returns UInt64 {
+        return everMinted;
+    }
+
+    public view function receiverInterface() returns Hash {
+        return receiverInterfaceId;
+    }
+
+    public view function governorSet() returns List of Address max MaxMembers {
+        return governors;
+    }
+
+    public view function minterSet() returns List of Address max MaxMembers {
+        return minters;
+    }
+
+    public view function setThresholdOf(UInt8 set) returns UInt8 {
+        if set is MinterSet {
+            return minterThreshold;
+        }
+        return governorThreshold;
+    }
+
+    public view function setEpochOf(UInt8 set) returns UInt64 {
+        if set is MinterSet {
+            return minterEpoch;
+        }
+        return governorEpoch;
+    }
+
+    public view function approvalOf(UInt8 set, Hash action) returns Approval {
+        Optional of Approval found = approvals.get(setAction(set, action));
+        if found.isSome {
+            return found.value;
+        }
+        Approval none;
+        return none;
+    }
+
+    public view function isExecuted(Hash action) returns Boolean {
+        return executed.contains(action);
+    }
+
+    public view function pendingRetirementOf() returns Optional of PendingRetirement {
+        return pendingRetirement;
+    }
+
+    public view function retiredTo() returns Optional of Address {
+        return successor;
+    }
+
+    public view function predecessorOf() returns Optional of Address {
+        return predecessor;
+    }
+
+    // ABS-028 successor interface.
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    public view function migrationComplete(Address from) returns Boolean {
+        if not predecessor.isSome {
+            return false;
+        }
+        return predecessor.value is from and predecessorRetired;
+    }
+
+    // ---- Internals ----
+
+    private function requireLive() {
+        require not successor.isSome otherwise CollectionRetired;
+    }
+
+    private function load(Hash id) returns Token {
+        Optional of Token found = tokens.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function requireMayMove(Token t, Hash id, Address mover) {
+        if mover is not t.owner and not isOperator(t.owner, mover) {
+            Optional of Address approved = approvedOf.get(id);
+            require approved.isSome otherwise Unauthorized;
+            require approved.value is mover otherwise Unauthorized;
+        }
+    }
+
+    // Moves the token and clears its approval.
+    private function shift(Token t, Hash id, Address recipient, Address actor, Boolean safe)
+        changes storage, emits events
+    {
+        Address zero;
+        require recipient is not zero otherwise ZeroAddress;
+        require recipient is not Chain.contract otherwise InvalidInput;
+        require recipient is not t.owner otherwise InvalidInput;
+        Address from = t.owner;
+        dropOne(from);
+        balances.put(recipient, balanceOf(recipient) + 1);
+        t.owner = recipient;
+        tokens.put(id, t);
+        approvedOf.remove(id);
+        emit NftTransferred(Standard, ImplVersion, id, actor, nextSeq(), from, recipient, safe);
+    }
+
+    // After the move is recorded (ABS-030 rule 4): a contract recipient must declare the
+    // receiver interface and accept; any refusal undoes the transfer.
+    private function deliver(Address operator, Address from, Address recipient, Hash id,
+        Bytes max MaxData data) calls contracts
+    {
+        Optional of Hash code = codeHashOf(recipient);
+        if code.isSome {
+            Optional of Boolean declared = try Receiver(recipient).supportsInterface(
+                receiverInterfaceId);
+            require declared.isSome otherwise RecipientNotReceiver;
+            require declared.value otherwise RecipientNotReceiver;
+            Receiver(recipient).onAbs003Received(operator, from, id, data);
+        }
+    }
+
+    private function create(Hash id, Address owner, Reference r) changes storage {
+        Address zero;
+        require owner is not zero otherwise ZeroAddress;
+        require owner is not Chain.contract otherwise InvalidInput;
+        require not minted.contains(id) otherwise TokenIdUsed;
+        if settings.cap.isSome {
+            require everMinted < settings.cap.value otherwise TokenCapReached;
+        }
+        Token t;
+        t.owner = owner;
+        t.reference = r;
+        t.mintedAtMs = Chain.protocolTime;
+        tokens.put(id, t);
+        minted.put(id, true);
+        balances.put(owner, balanceOf(owner) + 1);
+        liveCount = liveCount + 1;
+        everMinted = everMinted + 1;
+    }
+
+    private function remove(Hash id, Address owner) changes storage {
+        tokens.remove(id);
+        approvedOf.remove(id);
+        dropOne(owner);
+        liveCount = liveCount - 1;
+    }
+
+    // One token fewer for `owner`; the entry goes at zero.
+    private function dropOne(Address owner) changes storage {
+        UInt64 left = balanceOf(owner) - 1;
+        if left is 0 {
+            balances.remove(owner);
+        } else {
+            balances.put(owner, left);
+        }
+    }
+
+    // The successor runs code `codeHash`, is an ABS-003 collection of the same major version,
+    // names this collection as its predecessor, and has room under its cap for every live
+    // token here.
+    private function checkSuccessor(Address next, Hash codeHash) calls contracts {
+        Address zero;
+        require next is not zero otherwise ZeroAddress;
+        require next is not Chain.contract otherwise SuccessorInvalid;
+        Optional of Hash code = codeHashOf(next);
+        require code.isSome otherwise SuccessorInvalid;
+        require code.value is codeHash otherwise SuccessorInvalid;
+        Optional of AbsInfo info = try Peer(next).absInfo();
+        require info.isSome otherwise SuccessorInvalid;
+        AbsInfo i = info.value;
+        require i.standard is Standard otherwise SuccessorInvalid;
+        require i.specVersion div 4294967296 is SpecVersion div 4294967296
+            otherwise SuccessorInvalid;
+        Optional of Optional of Address back = try Peer(next).predecessorOf();
+        require back.isSome otherwise SuccessorInvalid;
+        Optional of Address named = back.value;
+        require named.isSome otherwise SuccessorInvalid;
+        require named.value is Chain.contract otherwise SuccessorInvalid;
+        Optional of Optional of UInt64 capped = try Peer(next).maxTokens();
+        require capped.isSome otherwise SuccessorInvalid;
+        Optional of UInt64 cap = capped.value;
+        if cap.isSome {
+            Optional of UInt64 theirs = try Peer(next).mintedCount();
+            require theirs.isSome otherwise SuccessorInvalid;
+            require cap.value >= theirs.value otherwise SuccessorInvalid;
+            require cap.value - theirs.value >= liveCount otherwise SuccessorInvalid;
+        }
+    }
+
+    private function authorise(Address caller, UInt8 set, Text max 48 kind, Hash params,
+        Hash reference) changes storage
+    {
+        UInt8 needed = governorThreshold;
+        if set is MinterSet {
+            require isIn(minters, caller) otherwise Unauthorized;
+            needed = minterThreshold;
+        } else {
+            require isIn(governors, caller) otherwise Unauthorized;
+        }
+        Hash action = actionHash(kind, set, params, reference);
+        require not executed.contains(action) otherwise Replay;
+        Hash slot = setAction(set, action);
+        Optional of Approval found = approvals.get(slot);
+        require found.isSome otherwise ThresholdNotMet;
+        Approval standing = found.value;
+        require standing.count >= needed otherwise ThresholdNotMet;
+        require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+            otherwise Expired;
+        executed.put(action, true);
+        approvals.remove(slot);
+    }
+
+    private function setOfMember(Address account) returns UInt8 {
+        if isIn(governors, account) {
+            return GovernorSet;
+        }
+        require isIn(minters, account) otherwise Unauthorized;
+        return MinterSet;
+    }
+
+    private function isIn(List of Address max MaxMembers set, Address account) returns Boolean {
+        for each member in set {
+            if member is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function operatorKey(Address owner, Address operator) returns Hash {
+        OperatorKey key;
+        key.owner = owner;
+        key.operator = operator;
+        return hashOf(key);
+    }
+
+    private function setAction(UInt8 set, Hash action) returns Hash {
+        SetAction a;
+        a.set = set;
+        a.action = action;
+        return hashOf(a);
+    }
+
+    private function approvalKey(Hash action, Address member) returns Hash {
+        ApprovalKey key;
+        key.action = action;
+        key.member = member;
+        return hashOf(key);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    // Empty with threshold 0 (the set's powers unused), or 1 <= threshold <= members, all
+    // distinct and non-zero.
+    private function checkSet(List of Address max MaxMembers set, UInt8 m) {
+        if set.length is 0 {
+            require m is 0 otherwise InvalidInput;
+        } else {
+            require m >= 1 otherwise InvalidInput;
+        }
+        require UInt64(m) <= set.length otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each member in set {
+            i = i + 1;
+            require member is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in set {
+                j = j + 1;
+                if j > i {
+                    require member is not other otherwise AlreadyExists;
+                }
+            }
+        }
+    }
+
+    // No address both administers and mints.
+    private function checkDisjoint(List of Address max MaxMembers a,
+        List of Address max MaxMembers b)
+    {
+        for each member in a {
+            require not isIn(b, member) otherwise InvalidInput;
+        }
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

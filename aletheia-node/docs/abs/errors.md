@@ -60,6 +60,18 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 2006 | `InfrastructureNotListed` | A contract exercised the monetary executor role without being listed as monetary infrastructure. |
 | 2007 | `DestructionExceedsSupply` | The destruction order exceeds the AEY outstanding by settled orders. |
 
+## ABS-003
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 3001 | `TokenIdUsed` | The token id has been minted before in this collection or its predecessor; ids are never reused. |
+| 3002 | `RecipientNotReceiver` | A safe transfer's recipient contract does not declare the ABS-003 receiver interface. |
+| 3003 | `TokenCapReached` | The collection has minted the most tokens its cap allows. |
+| 3004 | `CollectionRetired` | The collection has been retired to its successor and accepts no changes. |
+| 3005 | `MintingDisabled` | The collection has no minting capability: none at deployment or renounced. |
+| 3006 | `BurnDisabled` | The deployment does not allow this kind of burn. |
+| 3007 | `SuccessorInvalid` | The successor is not an ABS-003 collection of the same major version, with the code named, that names this collection as its predecessor and has room for its tokens. |
+
 ## ABS-013
 
 | Code | Name | Meaning |

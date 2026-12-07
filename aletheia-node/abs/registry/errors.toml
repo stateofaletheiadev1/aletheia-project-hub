@@ -236,6 +236,48 @@ owner = "abs-002"
 meaning = "The destruction order exceeds the AEY outstanding by settled orders."
 
 [[error]]
+code = 3001
+name = "TokenIdUsed"
+owner = "abs-003"
+meaning = "The token id has been minted before in this collection or its predecessor; ids are never reused."
+
+[[error]]
+code = 3002
+name = "RecipientNotReceiver"
+owner = "abs-003"
+meaning = "A safe transfer's recipient contract does not declare the ABS-003 receiver interface."
+
+[[error]]
+code = 3003
+name = "TokenCapReached"
+owner = "abs-003"
+meaning = "The collection has minted the most tokens its cap allows."
+
+[[error]]
+code = 3004
+name = "CollectionRetired"
+owner = "abs-003"
+meaning = "The collection has been retired to its successor and accepts no changes."
+
+[[error]]
+code = 3005
+name = "MintingDisabled"
+owner = "abs-003"
+meaning = "The collection has no minting capability: none at deployment or renounced."
+
+[[error]]
+code = 3006
+name = "BurnDisabled"
+owner = "abs-003"
+meaning = "The deployment does not allow this kind of burn."
+
+[[error]]
+code = 3007
+name = "SuccessorInvalid"
+owner = "abs-003"
+meaning = "The successor is not an ABS-003 collection of the same major version, with the code named, that names this collection as its predecessor and has room for its tokens."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"
