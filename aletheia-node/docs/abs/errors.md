@@ -144,6 +144,14 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 10002 | `PartialPaymentNotAllowed` | The invoice does not accept partial payments; it must be paid in full in one payment. |
 | 10003 | `InvoiceHasPayments` | The invoice has been paid in part, so the issuer can no longer cancel it. |
 
+## ABS-011
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 11001 | `RefundExceedsOriginal` | Refunds of the original payment would add up to more than its amount. |
+| 11002 | `OriginalNotSettled` | The original payment is pending, failed or cancelled; only a settled payment is refunded. |
+| 11003 | `AttachmentNotRefund` | The coins attached to a refund's execution are not exactly its amount. |
+
 ## ABS-013
 
 | Code | Name | Meaning |

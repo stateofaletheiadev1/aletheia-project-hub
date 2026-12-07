@@ -1,0 +1,531 @@
+// Abs011Refunds: ABS-011, refunds of settled ABS-006 payments as new, compensating payments
+// linked to the original (docs/abs/standards/ABS-011.md).
+//
+// A completed payment is never erased. A refund is a separate record naming the original
+// payment, read from one of the ABS-006 contracts fixed at deployment, and paying back to the
+// original payer in the same asset. The original payer requests a refund; the original payee
+// approves or rejects it. A resolver fixed at deployment (an ABS-021 dispute contract, an
+// ABS-005 controller's officers) may approve or reject in the payee's place, citing the
+// resolution or recovery that authorises it, or open an approved refund itself. The payee may
+// open one already approved. Only the payee or a resolver pays an approved refund, from its own
+// coins, allowance or operator approval. Refunds of one payment never add up to more than the
+// original amount, and each requester uses each refund reference once. There is no
+// administrator, no fee and no issuance capability.
+contract Abs011Refunds {
+    version 0.2;
+    uses Coins, Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 11;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    constant MaxSources = 8;
+    constant MaxResolvers = 8;
+    // Reason codes 1 to 8 are defined by the specification.
+    constant MaxReason = 8;
+    constant MaxData = 256;
+
+    // The ABS-006 asset kinds and payment states, spelled as ABS-006 spells them so that the
+    // call signature of paymentOf agrees (ADR-079).
+    enum PayAsset {
+        Aey,
+        Alnt,
+        Fungible,
+        MultiClass
+    }
+
+    enum PaymentStatus {
+        Pending,
+        Settled,
+        Failed,
+        Cancelled
+    }
+
+    enum RefundState {
+        Requested,
+        Approved,
+        Executed,
+        Rejected
+    }
+
+    interface Payments {
+        function paymentOf(Hash id) returns Payment;
+    }
+
+    // ABS-001: the refunder approved this contract as a spender.
+    interface FungibleAsset {
+        function transferFrom(Signer caller, Address holder, Address recipient, UInt128 amount,
+            Hash ref);
+    }
+
+    // ABS-004: the refunder appointed this contract as an operator.
+    interface MultiAsset {
+        function transferFrom(Signer caller, Address from, Address recipient, Hash classId,
+            UInt128 amount, Bytes max MaxData data);
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    // Fixed at deployment.
+    record Settings {
+        Text max 64 serviceName;
+        // The ABS-006 contracts whose payments may be refunded here.
+        List of Address max MaxSources paymentContracts;
+        // Accounts or contracts that act on ABS-021 resolutions or ABS-005 recoveries.
+        List of Address max MaxResolvers resolvers;
+    }
+
+    // As ABS-006 declares them.
+    record AssetRef {
+        PayAsset kind;
+        Address assetContract;
+        Hash classId;
+    }
+
+    record Payment {
+        Address payer;
+        Address payee;
+        AssetRef asset;
+        UInt128 amount;
+        UInt128 fee;
+        Hash reference;
+        Optional of Hash memo;
+        PaymentStatus status;
+        UInt64 createdAtMs;
+        Optional of UInt64 settledAtMs;
+        Optional of UInt64 expiresAtMs;
+    }
+
+    record RefundRequest {
+        Address paymentContract;
+        Hash paymentId;
+        UInt128 amount;
+        UInt16 reasonCode;
+        // The requester's reference; (requester, reference) is used once.
+        Hash reference;
+        Optional of Reference memo;
+        // A resolver's ABS-021 resolution or ABS-005 recovery; zero for anyone else.
+        Hash authorisationRef;
+    }
+
+    record Refund {
+        Address paymentContract;
+        Hash originalPaymentId;
+        Address requester;
+        // The original payer, who receives the refund.
+        Address recipient;
+        // The original payee.
+        Address payee;
+        AssetRef asset;
+        // The original payment's amount; ABS-006 never changes it once settled.
+        UInt128 originalAmount;
+        UInt128 amount;
+        UInt16 reasonCode;
+        Hash reference;
+        Optional of Hash memo;
+        // Zero until approved.
+        Address approver;
+        Hash authorisationRef;
+        // Zero until executed.
+        Address refunder;
+        UInt64 requestedAtMs;
+        Optional of UInt64 executedAtMs;
+        RefundState state;
+    }
+
+    record RefundKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address service;
+        Address requester;
+        Hash reference;
+    }
+
+    record OriginalKey {
+        Address paymentContract;
+        Hash paymentId;
+    }
+
+    // The single-use reference this contract gives an ABS-001 asset for a refund.
+    record MoveRef {
+        Text max 32 leg;
+        Hash refund;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be named here.";
+    error ZeroAmount "ABS 4: The amount must be positive.";
+    error NotFound "ABS 9: No such refund or original payment.";
+    error InvalidState "ABS 11: The refund's state does not allow this.";
+    error Replay "ABS 16: The requester has already used this refund reference.";
+    error Unsupported "ABS 20: Payments of this contract are not refunded here.";
+    error RefundExceedsOriginal "ABS 11001: Refunds of the payment would exceed its original amount.";
+    error OriginalNotSettled "ABS 11002: Only a settled payment can be refunded.";
+    error AttachmentNotRefund "ABS 11003: The attached coins must equal the refund's amount.";
+
+    event RefundRequested(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address paymentContract, Hash originalPaymentId, Address recipient,
+        Address payee, UInt128 amount, UInt16 reasonCode, Hash reference);
+    event RefundApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Boolean byResolver, Hash authorisationRef);
+    event RefundExecuted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address recipient, UInt128 amount, UInt128 refundedTotal);
+    event RefundRejected(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash reason);
+
+    private Settings settings;
+    private Map of Hash to Refund refunds;
+    // Executed refunds per original payment, by hashOf(OriginalKey).
+    private Map of Hash to UInt128 refunded;
+    private UInt64 refundCount;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    constructor(Signer caller, Settings s) changes storage {
+        require s.serviceName.length > 0 otherwise InvalidInput;
+        require s.paymentContracts.length > 0 otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each c in s.paymentContracts {
+            i = i + 1;
+            require c is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in s.paymentContracts {
+                j = j + 1;
+                if j > i {
+                    require c is not other otherwise InvalidInput;
+                }
+            }
+        }
+        UInt64 k = 0;
+        for each r in s.resolvers {
+            k = k + 1;
+            require r is not zero otherwise ZeroAddress;
+            UInt64 m = 0;
+            for each peer in s.resolvers {
+                m = m + 1;
+                if m > k {
+                    require r is not peer otherwise InvalidInput;
+                }
+            }
+        }
+        settings = s;
+        refundCount = 0;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("approveRefund(Signer,Hash,Hash)");
+        own.add("executeRefund(Signer,Hash)");
+        own.add("executeRefundAey(Signer,Coins of AEY,Hash)");
+        own.add("executeRefundAlnt(Signer,Coins of ALnT,Hash)");
+        own.add("refundCountOf()->UInt64");
+        own.add("refundIdOf(Address,Hash)->Hash");
+        own.add("refundOf(Hash)->Refund");
+        own.add("refundedOf(Address,Hash)->UInt128");
+        own.add("rejectRefund(Signer,Hash,Hash)");
+        own.add("requestRefund(Signer,RefundRequest)");
+        own.add("serviceSettings()->Settings");
+        own.add("storageLayout()->UInt64");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Requesting ----
+
+    // The original payer requests a refund; the original payee or a resolver opens one already
+    // approved. The refund's id is refundIdOf(caller, r.reference).
+    public function requestRefund(Signer caller, RefundRequest r)
+        changes storage, emits events, calls contracts
+    {
+        Hash none;
+        Address requester = caller.address;
+        require isSource(r.paymentContract) otherwise Unsupported;
+        require r.amount > 0 otherwise ZeroAmount;
+        require r.reasonCode >= 1 and r.reasonCode <= MaxReason otherwise InvalidInput;
+        require r.reference is not none otherwise InvalidInput;
+        if r.memo.isSome {
+            Reference memo = r.memo.value;
+            require memo.digest is not none otherwise InvalidInput;
+        }
+        Hash id = refundIdOf(requester, r.reference);
+        require not refunds.contains(id) otherwise Replay;
+        Optional of Payment found = try Payments(r.paymentContract).paymentOf(r.paymentId);
+        require found.isSome otherwise NotFound;
+        Payment p = found.value;
+        require p.status is Settled otherwise OriginalNotSettled;
+        Boolean byPayer = requester is p.payer;
+        Boolean byPayee = requester is p.payee;
+        Boolean byResolver = isResolver(requester);
+        require byPayer or byPayee or byResolver otherwise Unauthorized;
+        // Only a resolver cites an authorisation, and a resolver acting for neither party
+        // must cite one.
+        if byPayer or byPayee {
+            require r.authorisationRef is none otherwise InvalidInput;
+        } else {
+            require r.authorisationRef is not none otherwise InvalidInput;
+        }
+        UInt128 done = refundedOf(r.paymentContract, r.paymentId);
+        require r.amount <= p.amount - done otherwise RefundExceedsOriginal;
+
+        Refund f;
+        f.paymentContract = r.paymentContract;
+        f.originalPaymentId = r.paymentId;
+        f.requester = requester;
+        f.recipient = p.payer;
+        f.payee = p.payee;
+        f.asset = p.asset;
+        f.originalAmount = p.amount;
+        f.amount = r.amount;
+        f.reasonCode = r.reasonCode;
+        f.reference = r.reference;
+        if r.memo.isSome {
+            Reference given = r.memo.value;
+            f.memo = some(given.digest);
+        } else {
+            f.memo = Nothing;
+        }
+        f.requestedAtMs = Chain.protocolTime;
+        f.executedAtMs = Nothing;
+        f.state = Requested;
+        refundCount = refundCount + 1;
+        emit RefundRequested(Standard, ImplVersion, id, requester, nextSeq(), r.paymentContract,
+            r.paymentId, p.payer, p.payee, r.amount, r.reasonCode, r.reference);
+        if byPayer {
+            refunds.put(id, f);
+            return;
+        }
+        approve(id, f, requester, r.authorisationRef);
+    }
+
+    // The original payee approves a requested refund, or a resolver does so citing the
+    // resolution or recovery that authorises it.
+    public function approveRefund(Signer caller, Hash id, Hash authorisationRef)
+        changes storage, emits events
+    {
+        Refund f = load(id);
+        require f.state is Requested otherwise InvalidState;
+        Hash none;
+        if caller.address is f.payee {
+            require authorisationRef is none otherwise InvalidInput;
+        } else {
+            require isResolver(caller.address) otherwise Unauthorized;
+            require authorisationRef is not none otherwise InvalidInput;
+        }
+        approve(id, f, caller.address, authorisationRef);
+    }
+
+    // The original payee or a resolver turns a requested refund down; the payer may ask again
+    // under a new reference.
+    public function rejectRefund(Signer caller, Hash id, Hash reason)
+        changes storage, emits events
+    {
+        Refund f = load(id);
+        require f.state is Requested otherwise InvalidState;
+        require caller.address is f.payee or isResolver(caller.address) otherwise Unauthorized;
+        f.state = Rejected;
+        refunds.put(id, f);
+        emit RefundRejected(Standard, ImplVersion, id, caller.address, nextSeq(), reason);
+    }
+
+    // ---- Executing ----
+
+    // An ABS-001 or ABS-004 refund, moved by the asset from the caller to the original payer.
+    public function executeRefund(Signer caller, Hash id)
+        changes storage, emits events, calls contracts
+    {
+        Refund f = load(id);
+        require f.asset.kind is Fungible or f.asset.kind is MultiClass otherwise InvalidInput;
+        execute(id, f, caller.address);
+        if f.asset.kind is Fungible {
+            MoveRef m;
+            m.leg = "abs011.refund";
+            m.refund = id;
+            FungibleAsset(f.asset.assetContract).transferFrom(caller.address, f.recipient,
+                f.amount, hashOf(m));
+        } else {
+            Bytes max MaxData noData;
+            MultiAsset(f.asset.assetContract).transferFrom(caller.address, f.recipient,
+                f.asset.classId, f.amount, noData);
+        }
+    }
+
+    public function executeRefundAey(Signer caller, Coins of AEY coins, Hash id)
+        changes storage, receives coins, sends coins, emits events
+    {
+        Refund f = load(id);
+        require f.asset.kind is Aey otherwise InvalidInput;
+        require coins.value is f.amount otherwise AttachmentNotRefund;
+        execute(id, f, caller.address);
+        transfer(move coins, f.recipient);
+    }
+
+    public function executeRefundAlnt(Signer caller, Coins of ALnT coins, Hash id)
+        changes storage, receives coins, sends coins, emits events
+    {
+        Refund f = load(id);
+        require f.asset.kind is Alnt otherwise InvalidInput;
+        require coins.value is f.amount otherwise AttachmentNotRefund;
+        execute(id, f, caller.address);
+        transfer(move coins, f.recipient);
+    }
+
+    // ---- Reads ----
+
+    public view function serviceSettings() returns Settings {
+        return settings;
+    }
+
+    public view function refundIdOf(Address requester, Hash reference) returns Hash {
+        RefundKey k;
+        k.tag = "abs011.refund";
+        k.chain = Chain.id;
+        k.service = Chain.contract;
+        k.requester = requester;
+        k.reference = reference;
+        return hashOf(k);
+    }
+
+    public view function refundOf(Hash id) returns Refund {
+        return load(id);
+    }
+
+    // What has been refunded of an original payment so far.
+    public view function refundedOf(Address paymentContract, Hash paymentId) returns UInt128 {
+        Optional of UInt128 found = refunded.get(originalKey(paymentContract, paymentId));
+        if found.isSome {
+            return found.value;
+        }
+        return 0;
+    }
+
+    public view function refundCountOf() returns UInt64 {
+        return refundCount;
+    }
+
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    // ---- Internals ----
+
+    private function approve(Hash id, Refund f, Address approver, Hash authorisationRef)
+        changes storage, emits events
+    {
+        f.approver = approver;
+        f.authorisationRef = authorisationRef;
+        f.state = Approved;
+        refunds.put(id, f);
+        Hash none;
+        emit RefundApproved(Standard, ImplVersion, id, approver, nextSeq(),
+            authorisationRef is not none, authorisationRef);
+    }
+
+    // Checks and records the execution before anything moves (ABS-030 rule 4).
+    private function execute(Hash id, Refund f, Address refunder)
+        changes storage, emits events
+    {
+        require f.state is Approved otherwise InvalidState;
+        require refunder is f.payee or isResolver(refunder) otherwise Unauthorized;
+        Hash k = originalKey(f.paymentContract, f.originalPaymentId);
+        UInt128 done = refundedOf(f.paymentContract, f.originalPaymentId);
+        // Checked again: other refunds of the same payment may have executed since the request.
+        require f.amount <= f.originalAmount - done otherwise RefundExceedsOriginal;
+        refunded.put(k, done + f.amount);
+        f.refunder = refunder;
+        f.executedAtMs = some(Chain.protocolTime);
+        f.state = Executed;
+        refunds.put(id, f);
+        emit RefundExecuted(Standard, ImplVersion, id, refunder, nextSeq(), f.recipient,
+            f.amount, done + f.amount);
+    }
+
+    private function isSource(Address c) returns Boolean {
+        for each s in settings.paymentContracts {
+            if s is c {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function isResolver(Address a) returns Boolean {
+        for each r in settings.resolvers {
+            if r is a {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function load(Hash id) returns Refund {
+        Optional of Refund found = refunds.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function originalKey(Address paymentContract, Hash paymentId) returns Hash {
+        OriginalKey k;
+        k.paymentContract = paymentContract;
+        k.paymentId = paymentId;
+        return hashOf(k);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

@@ -500,6 +500,24 @@ owner = "abs-010"
 meaning = "The invoice has been paid in part, so the issuer can no longer cancel it."
 
 [[error]]
+code = 11001
+name = "RefundExceedsOriginal"
+owner = "abs-011"
+meaning = "Refunds of the original payment would add up to more than its amount."
+
+[[error]]
+code = 11002
+name = "OriginalNotSettled"
+owner = "abs-011"
+meaning = "The original payment is pending, failed or cancelled; only a settled payment is refunded."
+
+[[error]]
+code = 11003
+name = "AttachmentNotRefund"
+owner = "abs-011"
+meaning = "The coins attached to a refund's execution are not exactly its amount."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"
