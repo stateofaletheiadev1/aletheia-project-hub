@@ -1,0 +1,960 @@
+// Abs017Treasury: ABS-017, public treasury accounts of ABS-014 institutions, their budget lines
+// and the disbursements paid from them (docs/abs/standards/ABS-017.md).
+//
+// The treasury governors, by M-of-N approval, open an account for an institution in AEY, ALnT
+// or an ABS-001 asset, and fix how many of the institution's approvers must approve each
+// disbursement and how long an approved disbursement waits. Anyone may deposit into an account;
+// this contract holds the balance. The institution's budget officers allocate the balance to
+// budget lines for a fiscal period, citing the appropriation, and never more than is
+// unallocated. Its disbursing officers propose disbursements against a line, which commits the
+// amount; its approvers, never the proposer, approve; once enough of them still hold the role
+// and the timelock has passed, anyone executes and the payee is paid. Every role is read from
+// the ABS-014 registry at the moment it is used. A line never disburses more than it was
+// allocated, an account never allocates more than it holds, and a disbursement is paid at most
+// once. Nothing here can issue any asset.
+contract Abs017Treasury {
+    version 0.2;
+    uses Coins, Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 17;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    constant MaxGovernors = 16;
+    constant MinApprovalWindow = 10;
+    constant MaxApprovers = 16;
+    constant MaxTimelockMs = 2592000000;
+    // A proposed disbursement must be executed within 90 days.
+    constant DisbursementWindowMs = 7776000000;
+    constant MaxLinesPerPeriod = 256;
+    constant PageSize = 16;
+
+    enum TreasuryAsset {
+        Aey,
+        Alnt,
+        Fungible
+    }
+
+    enum DisbursementState {
+        Proposed,
+        Executed,
+        Cancelled
+    }
+
+    interface InstitutionRegistry {
+        function isRepresentative(Hash id, Address account, Hash role) returns Boolean;
+    }
+
+    // ABS-001: depositors approve this contract as a spender; disbursements go by transferTo.
+    interface FungibleAsset {
+        function transferFrom(Signer caller, Address holder, Address recipient, UInt128 amount,
+            Hash ref);
+        function transferTo(Signer caller, Address recipient, UInt128 amount, Hash ref);
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    // A native coin (assetContract zero) or an ABS-001 asset.
+    record AssetRef {
+        TreasuryAsset kind;
+        Address assetContract;
+    }
+
+    record AccountOpening {
+        Hash owner;
+        // The owner's code for the account, such as a hash of "consolidated-fund"; unique per
+        // owner.
+        Hash code;
+        AssetRef asset;
+        UInt8 approvalThreshold;
+        UInt64 timelockMs;
+        Reference basis;
+    }
+
+    record TreasuryAccount {
+        Hash owner;
+        Hash code;
+        AssetRef asset;
+        UInt8 approvalThreshold;
+        UInt64 timelockMs;
+        // Held here for the account.
+        UInt128 balance;
+        // Allocated to lines and not yet disbursed.
+        UInt128 reserved;
+        UInt64 openedAtMs;
+    }
+
+    record Allocation {
+        Hash account;
+        Hash line;
+        UInt32 period;
+        UInt128 amount;
+        // The appropriation act or budget law that authorises the allocation.
+        Reference appropriation;
+    }
+
+    record BudgetLine {
+        Hash account;
+        Hash code;
+        UInt32 period;
+        // The appropriation cited by the first allocation; later ones are in events.
+        Hash appropriation;
+        UInt128 allocated;
+        UInt128 committed;
+        UInt128 disbursed;
+    }
+
+    record Proposal {
+        Hash account;
+        Hash line;
+        UInt32 period;
+        Address payee;
+        UInt128 amount;
+        Reference purpose;
+        // The proposer's reference; (account, reference) is used once.
+        Hash reference;
+    }
+
+    record Disbursement {
+        Hash account;
+        Hash line;
+        UInt32 period;
+        Address payee;
+        UInt128 amount;
+        Hash purpose;
+        Address proposer;
+        List of Address max MaxApprovers approvers;
+        // When the threshold was first reached; the timelock runs from here.
+        Optional of UInt64 readyAtMs;
+        UInt64 proposedAtMs;
+        UInt64 expiresAtMs;
+        Optional of UInt64 executedAtMs;
+        DisbursementState state;
+    }
+
+    record PeriodReport {
+        UInt128 allocated;
+        UInt128 committed;
+        UInt128 disbursed;
+        UInt32 lines;
+        UInt32 disbursements;
+    }
+
+    record LinePage {
+        List of BudgetLine max PageSize items;
+        UInt32 next;
+    }
+
+    record AccountKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address treasury;
+        Hash owner;
+        Hash code;
+    }
+
+    record LineKey {
+        Hash account;
+        Hash code;
+        UInt32 period;
+    }
+
+    record PeriodKey {
+        Hash account;
+        UInt32 period;
+    }
+
+    record LineIndexKey {
+        Hash account;
+        UInt32 period;
+        UInt32 n;
+    }
+
+    record DisbursementKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address treasury;
+        Hash account;
+        Hash reference;
+    }
+
+    // The single-use reference this contract gives an ABS-001 asset for each move.
+    record MoveRef {
+        Text max 32 leg;
+        Hash subject;
+        UInt64 n;
+    }
+
+    record GovernorChange {
+        List of Address max MaxGovernors governors;
+        UInt8 threshold;
+        Reference basis;
+    }
+
+    record Action {
+        Text max 48 kind;
+        UInt32 chain;
+        Address treasury;
+        UInt64 governorEpoch;
+        Hash params;
+        Hash reference;
+    }
+
+    record Approval {
+        UInt8 count;
+        UInt64 firstHeight;
+    }
+
+    record ApprovalKey {
+        Hash action;
+        Address governor;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be named here.";
+    error ZeroAmount "ABS 4: The amount must be positive.";
+    error NotFound "ABS 9: No such account, line, disbursement or approval.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The disbursement's state does not allow this.";
+    error Expired "ABS 12: The approvals or the disbursement have expired.";
+    error LimitExceeded "ABS 14: The period has as many budget lines as it may.";
+    error Replay "ABS 16: This action or reference has already been used.";
+    error RoleMissing "ABS 100: The caller does not hold the treasury role for this institution.";
+    error ThresholdNotMet "ABS 102: Not enough approvals.";
+    error TimelockActive "ABS 103: The disbursement's timelock has not passed.";
+    error InsufficientUnallocated "ABS 17001: The account's unallocated balance is less than the amount.";
+    error ExceedsAllocation "ABS 17002: The line's uncommitted allocation is less than the amount.";
+
+    event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 approvals);
+    event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 approvals);
+    event GovernorsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis);
+    event AccountOpened(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Hash owner, Hash code, TreasuryAsset kind, Address assetContract,
+        UInt8 approvalThreshold, UInt64 timelockMs, Hash basis);
+    event Deposited(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt128 amount, UInt128 balance);
+    event Allocated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Hash account, Hash line, UInt32 period, UInt128 amount, UInt128 allocated,
+        Hash appropriation);
+    event AllocationReleased(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt128 amount, UInt128 allocated, Hash basis);
+    event DisbursementProposed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash account, Hash lineKey, Address payee, UInt128 amount, Hash purpose,
+        UInt64 expiresAtMs);
+    event DisbursementApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 approvals);
+    event DisbursementExecuted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address payee, UInt128 amount, UInt8 approvals);
+    event DisbursementCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash reason);
+
+    private List of Address max MaxGovernors governors;
+    private UInt8 threshold;
+    private UInt64 epoch;
+    private UInt64 approvalWindow;
+    private Address institutions;
+    private Map of Hash to TreasuryAccount accounts;
+    private Map of Hash to BudgetLine lines;
+    private Map of Hash to PeriodReport reports;
+    private Map of Hash to Hash lineIndex;
+    private Map of Hash to Disbursement disbursements;
+    private Map of Hash to Approval approvals;
+    private Map of Hash to Boolean approvedBy;
+    private Map of Hash to Boolean executed;
+    private Vault of AEY aey;
+    private Vault of ALnT alnt;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    // The genesis governor set and threshold, the approval window in blocks, and the ABS-014
+    // registry institutions belong to.
+    constructor(Signer caller, List of Address max MaxGovernors genesisGovernors,
+        UInt8 genesisThreshold, UInt64 window, Address registryAddress) changes storage
+    {
+        checkGovernorSet(genesisGovernors, genesisThreshold);
+        require window >= MinApprovalWindow otherwise InvalidInput;
+        Address zero;
+        require registryAddress is not zero otherwise ZeroAddress;
+        governors = genesisGovernors;
+        threshold = genesisThreshold;
+        epoch = 1;
+        approvalWindow = window;
+        institutions = registryAddress;
+        aey = Vault.Empty;
+        alnt = Vault.Empty;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("accountIdOf(Hash,Hash)->Hash");
+        own.add("accountOf(Hash)->TreasuryAccount");
+        own.add("actionHash(Text max 48,Hash,Hash)->Hash");
+        own.add("allocate(Signer,Allocation)");
+        own.add("approvalOf(Hash)->Approval");
+        own.add("approve(Signer,Hash)");
+        own.add("approveDisbursement(Signer,Hash)");
+        own.add("approverRole()->Hash");
+        own.add("budgetOfficerRole()->Hash");
+        own.add("cancelDisbursement(Signer,Hash,Hash)");
+        own.add("deposit(Signer,Hash,UInt128)");
+        own.add("depositAey(Signer,Coins of AEY,Hash)");
+        own.add("depositAlnt(Signer,Coins of ALnT,Hash)");
+        own.add("disbursementIdOf(Hash,Hash)->Hash");
+        own.add("disbursementOf(Hash)->Disbursement");
+        own.add("disbursingOfficerRole()->Hash");
+        own.add("executeDisbursement(Signer,Hash)");
+        own.add("governorEpoch()->UInt64");
+        own.add("governorSet()->List of Address max 16");
+        own.add("governorThreshold()->UInt8");
+        own.add("institutionRegistry()->Address");
+        own.add("isGovernor(Address)->Boolean");
+        own.add("lineOf(Hash,Hash,UInt32)->BudgetLine");
+        own.add("linesOf(Hash,UInt32,UInt32)->LinePage");
+        own.add("openAccount(Signer,AccountOpening,Hash)");
+        own.add("proposeDisbursement(Signer,Proposal)");
+        own.add("releaseAllocation(Signer,Allocation)");
+        own.add("replaceGovernors(Signer,GovernorChange,Hash)");
+        own.add("report(Hash,UInt32)->PeriodReport");
+        own.add("revokeApproval(Signer,Hash)");
+        own.add("storageLayout()->UInt64");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Governor approvals (architecture section 8) ----
+
+    public view function actionHash(Text max 48 kind, Hash params, Hash reference) returns Hash {
+        Action action;
+        action.kind = kind;
+        action.chain = Chain.id;
+        action.treasury = Chain.contract;
+        action.governorEpoch = epoch;
+        action.params = params;
+        action.reference = reference;
+        return hashOf(action);
+    }
+
+    public function approve(Signer caller, Hash action) changes storage, emits events {
+        require isGovernor(caller.address) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, caller.address);
+        require not approvedBy.contains(key) otherwise AlreadyExists;
+        Approval standing;
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            standing = found.value;
+            require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+                otherwise Expired;
+        } else {
+            standing.count = 0;
+            standing.firstHeight = UInt64(Chain.height);
+        }
+        standing.count = standing.count + 1;
+        approvals.put(action, standing);
+        approvedBy.put(key, true);
+        emit ActionApproved(Standard, ImplVersion, action, caller.address, nextSeq(),
+            standing.count);
+    }
+
+    public function revokeApproval(Signer caller, Hash action) changes storage, emits events {
+        require isGovernor(caller.address) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, caller.address);
+        require approvedBy.contains(key) otherwise NotFound;
+        Approval standing = approvals.get(action).value;
+        standing.count = standing.count - 1;
+        approvedBy.remove(key);
+        if standing.count is 0 {
+            approvals.remove(action);
+        } else {
+            approvals.put(action, standing);
+        }
+        emit ApprovalRevoked(Standard, ImplVersion, action, caller.address, nextSeq(),
+            standing.count);
+    }
+
+    public function replaceGovernors(Signer caller, GovernorChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs017.replaceGovernors", hashOf(c), reference);
+        checkGovernorSet(c.governors, c.threshold);
+        Hash blank;
+        require c.basis.digest is not blank otherwise InvalidInput;
+        governors = c.governors;
+        threshold = c.threshold;
+        epoch = epoch + 1;
+        Hash none;
+        emit GovernorsReplaced(Standard, ImplVersion, none, caller.address, nextSeq(), epoch,
+            c.threshold, c.basis.digest);
+    }
+
+    // ---- Accounts ----
+
+    // open_account: for an ABS-014 institution, by the governors. The id is
+    // accountIdOf(owner, code).
+    public function openAccount(Signer caller, AccountOpening o, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs017.openAccount", hashOf(o), reference);
+        Hash none;
+        Address zero;
+        require o.owner is not none otherwise InvalidInput;
+        require o.code is not none otherwise InvalidInput;
+        require o.basis.digest is not none otherwise InvalidInput;
+        if o.asset.kind is Fungible {
+            require o.asset.assetContract is not zero otherwise ZeroAddress;
+            require o.asset.assetContract is not Chain.contract otherwise InvalidInput;
+        } else {
+            require o.asset.assetContract is zero otherwise InvalidInput;
+        }
+        // At least two approvers, so no disbursement rests on one person.
+        require o.approvalThreshold >= 2 and o.approvalThreshold <= MaxApprovers
+            otherwise InvalidInput;
+        require o.timelockMs <= MaxTimelockMs otherwise InvalidInput;
+        Hash id = accountIdOf(o.owner, o.code);
+        require not accounts.contains(id) otherwise AlreadyExists;
+        TreasuryAccount a;
+        a.owner = o.owner;
+        a.code = o.code;
+        a.asset = o.asset;
+        a.approvalThreshold = o.approvalThreshold;
+        a.timelockMs = o.timelockMs;
+        a.balance = 0;
+        a.reserved = 0;
+        a.openedAtMs = Chain.protocolTime;
+        accounts.put(id, a);
+        emit AccountOpened(Standard, ImplVersion, id, caller.address, nextSeq(), o.owner, o.code,
+            o.asset.kind, o.asset.assetContract, o.approvalThreshold, o.timelockMs,
+            o.basis.digest);
+    }
+
+    // ---- Deposits ----
+
+    // Anyone deposits ABS-001 units, moved by the asset under the depositor's allowance.
+    public function deposit(Signer caller, Hash id, UInt128 amount)
+        changes storage, emits events, calls contracts
+    {
+        TreasuryAccount a = loadAccount(id);
+        require a.asset.kind is Fungible otherwise InvalidInput;
+        credit(id, a, amount, caller.address);
+        MoveRef m;
+        m.leg = "abs017.deposit";
+        m.subject = id;
+        m.n = eventSeq;
+        FungibleAsset(a.asset.assetContract).transferFrom(caller.address, Chain.contract,
+            amount, hashOf(m));
+    }
+
+    public function depositAey(Signer caller, Coins of AEY coins, Hash id)
+        changes storage, receives coins, emits events
+    {
+        TreasuryAccount a = loadAccount(id);
+        require a.asset.kind is Aey otherwise InvalidInput;
+        credit(id, a, coins.value, caller.address);
+        aey.deposit(move coins);
+    }
+
+    public function depositAlnt(Signer caller, Coins of ALnT coins, Hash id)
+        changes storage, receives coins, emits events
+    {
+        TreasuryAccount a = loadAccount(id);
+        require a.asset.kind is Alnt otherwise InvalidInput;
+        credit(id, a, coins.value, caller.address);
+        alnt.deposit(move coins);
+    }
+
+    // ---- Budget lines (budget officers) ----
+
+    // allocate: adds to the line for (account, code, period), opening it on first use.
+    public function allocate(Signer caller, Allocation x)
+        changes storage, emits events, calls contracts
+    {
+        TreasuryAccount a = loadAccount(x.account);
+        requireRole(caller.address, a.owner, budgetOfficerRole());
+        Hash none;
+        require x.line is not none otherwise InvalidInput;
+        require x.period > 0 otherwise InvalidInput;
+        require x.amount > 0 otherwise ZeroAmount;
+        require x.appropriation.digest is not none otherwise InvalidInput;
+        require x.amount <= a.balance - a.reserved otherwise InsufficientUnallocated;
+        Hash key = lineKey(x.account, x.line, x.period);
+        Hash pk = periodKey(x.account, x.period);
+        PeriodReport rep = reportOf(pk);
+        BudgetLine l;
+        Optional of BudgetLine found = lines.get(key);
+        if found.isSome {
+            l = found.value;
+        } else {
+            require rep.lines < MaxLinesPerPeriod otherwise LimitExceeded;
+            l.account = x.account;
+            l.code = x.line;
+            l.period = x.period;
+            l.appropriation = x.appropriation.digest;
+            l.allocated = 0;
+            l.committed = 0;
+            l.disbursed = 0;
+            rep.lines = rep.lines + 1;
+            lineIndex.put(lineIndexKey(x.account, x.period, rep.lines), key);
+        }
+        l.allocated = l.allocated + x.amount;
+        lines.put(key, l);
+        a.reserved = a.reserved + x.amount;
+        accounts.put(x.account, a);
+        rep.allocated = rep.allocated + x.amount;
+        reports.put(pk, rep);
+        emit Allocated(Standard, ImplVersion, key, caller.address, nextSeq(), x.account, x.line,
+            x.period, x.amount, l.allocated, x.appropriation.digest);
+    }
+
+    // Returns allocation a line no longer needs to the account's unallocated balance; never
+    // what is committed or disbursed.
+    public function releaseAllocation(Signer caller, Allocation x)
+        changes storage, emits events, calls contracts
+    {
+        TreasuryAccount a = loadAccount(x.account);
+        requireRole(caller.address, a.owner, budgetOfficerRole());
+        Hash none;
+        require x.amount > 0 otherwise ZeroAmount;
+        require x.appropriation.digest is not none otherwise InvalidInput;
+        Hash key = lineKey(x.account, x.line, x.period);
+        BudgetLine l = loadLine(key);
+        require x.amount <= l.allocated - l.committed - l.disbursed otherwise ExceedsAllocation;
+        l.allocated = l.allocated - x.amount;
+        lines.put(key, l);
+        a.reserved = a.reserved - x.amount;
+        accounts.put(x.account, a);
+        Hash pk = periodKey(x.account, x.period);
+        PeriodReport rep = reportOf(pk);
+        rep.allocated = rep.allocated - x.amount;
+        reports.put(pk, rep);
+        emit AllocationReleased(Standard, ImplVersion, key, caller.address, nextSeq(), x.amount,
+            l.allocated, x.appropriation.digest);
+    }
+
+    // ---- Disbursements ----
+
+    // propose_disbursement: a disbursing officer commits part of a line to a payee. The id is
+    // disbursementIdOf(account, p.reference).
+    public function proposeDisbursement(Signer caller, Proposal p)
+        changes storage, emits events, calls contracts
+    {
+        TreasuryAccount a = loadAccount(p.account);
+        requireRole(caller.address, a.owner, disbursingOfficerRole());
+        Address zero;
+        Hash none;
+        require p.payee is not zero otherwise ZeroAddress;
+        require p.payee is not Chain.contract otherwise InvalidInput;
+        require p.payee is not a.asset.assetContract otherwise InvalidInput;
+        require p.amount > 0 otherwise ZeroAmount;
+        require p.purpose.digest is not none otherwise InvalidInput;
+        require p.reference is not none otherwise InvalidInput;
+        Hash id = disbursementIdOf(p.account, p.reference);
+        require not disbursements.contains(id) otherwise Replay;
+        Hash key = lineKey(p.account, p.line, p.period);
+        BudgetLine l = loadLine(key);
+        require p.amount <= l.allocated - l.committed - l.disbursed otherwise ExceedsAllocation;
+        l.committed = l.committed + p.amount;
+        lines.put(key, l);
+        Hash pk = periodKey(p.account, p.period);
+        PeriodReport rep = reportOf(pk);
+        rep.committed = rep.committed + p.amount;
+        rep.disbursements = rep.disbursements + 1;
+        reports.put(pk, rep);
+        UInt64 now = Chain.protocolTime;
+        Disbursement d;
+        d.account = p.account;
+        d.line = p.line;
+        d.period = p.period;
+        d.payee = p.payee;
+        d.amount = p.amount;
+        d.purpose = p.purpose.digest;
+        d.proposer = caller.address;
+        d.readyAtMs = Nothing;
+        d.proposedAtMs = now;
+        d.expiresAtMs = now + DisbursementWindowMs;
+        d.executedAtMs = Nothing;
+        d.state = Proposed;
+        disbursements.put(id, d);
+        emit DisbursementProposed(Standard, ImplVersion, id, caller.address, nextSeq(),
+            p.account, key, p.payee, p.amount, p.purpose.digest, d.expiresAtMs);
+    }
+
+    // approve_disbursement: an approver of the owner, never the proposer, once.
+    public function approveDisbursement(Signer caller, Hash id)
+        changes storage, emits events, calls contracts
+    {
+        Disbursement d = loadDisbursement(id);
+        require d.state is Proposed otherwise InvalidState;
+        require Chain.protocolTime < d.expiresAtMs otherwise Expired;
+        TreasuryAccount a = loadAccount(d.account);
+        requireRole(caller.address, a.owner, approverRole());
+        require caller.address is not d.proposer otherwise Unauthorized;
+        for each earlier in d.approvers {
+            require earlier is not caller.address otherwise AlreadyExists;
+        }
+        require d.approvers.length < MaxApprovers otherwise LimitExceeded;
+        d.approvers.add(caller.address);
+        if not d.readyAtMs.isSome and d.approvers.length >= UInt64(a.approvalThreshold) {
+            d.readyAtMs = some(Chain.protocolTime);
+        }
+        disbursements.put(id, d);
+        emit DisbursementApproved(Standard, ImplVersion, id, caller.address, nextSeq(),
+            UInt8(d.approvers.length));
+    }
+
+    // execute_disbursement: anyone, once enough approvers still hold the role and the timelock
+    // from the threshold being reached has passed.
+    public function executeDisbursement(Signer caller, Hash id)
+        changes storage, sends coins, emits events, calls contracts
+    {
+        Disbursement d = loadDisbursement(id);
+        require d.state is Proposed otherwise InvalidState;
+        UInt64 now = Chain.protocolTime;
+        require now < d.expiresAtMs otherwise Expired;
+        TreasuryAccount a = loadAccount(d.account);
+        // Approvals of anyone who has since lost the role, or whose institution is no longer
+        // active, do not count.
+        UInt8 standing = 0;
+        for each approver in d.approvers {
+            if InstitutionRegistry(institutions).isRepresentative(a.owner, approver,
+                approverRole()) {
+                standing = standing + 1;
+            }
+        }
+        require standing >= a.approvalThreshold otherwise ThresholdNotMet;
+        require d.readyAtMs.isSome otherwise ThresholdNotMet;
+        require now >= d.readyAtMs.value + a.timelockMs otherwise TimelockActive;
+        Hash key = lineKey(d.account, d.line, d.period);
+        BudgetLine l = loadLine(key);
+        l.committed = l.committed - d.amount;
+        l.disbursed = l.disbursed + d.amount;
+        lines.put(key, l);
+        a.balance = a.balance - d.amount;
+        a.reserved = a.reserved - d.amount;
+        accounts.put(d.account, a);
+        Hash pk = periodKey(d.account, d.period);
+        PeriodReport rep = reportOf(pk);
+        rep.committed = rep.committed - d.amount;
+        rep.disbursed = rep.disbursed + d.amount;
+        reports.put(pk, rep);
+        d.state = Executed;
+        d.executedAtMs = some(now);
+        disbursements.put(id, d);
+        emit DisbursementExecuted(Standard, ImplVersion, id, caller.address, nextSeq(), d.payee,
+            d.amount, standing);
+        if a.asset.kind is Aey {
+            transfer(aey.withdraw(d.amount), d.payee);
+            return;
+        }
+        if a.asset.kind is Alnt {
+            transfer(alnt.withdraw(d.amount), d.payee);
+            return;
+        }
+        MoveRef m;
+        m.leg = "abs017.disbursement";
+        m.subject = id;
+        m.n = 0;
+        FungibleAsset(a.asset.assetContract).transferTo(d.payee, d.amount, hashOf(m));
+    }
+
+    // cancel_disbursement: the proposer or an approver of the owner before execution, or
+    // anyone once it has expired; the commitment returns to the line.
+    public function cancelDisbursement(Signer caller, Hash id, Hash reason)
+        changes storage, emits events, calls contracts
+    {
+        Disbursement d = loadDisbursement(id);
+        require d.state is Proposed otherwise InvalidState;
+        if Chain.protocolTime < d.expiresAtMs and caller.address is not d.proposer {
+            TreasuryAccount a = loadAccount(d.account);
+            requireRole(caller.address, a.owner, approverRole());
+        }
+        Hash key = lineKey(d.account, d.line, d.period);
+        BudgetLine l = loadLine(key);
+        l.committed = l.committed - d.amount;
+        lines.put(key, l);
+        Hash pk = periodKey(d.account, d.period);
+        PeriodReport rep = reportOf(pk);
+        rep.committed = rep.committed - d.amount;
+        reports.put(pk, rep);
+        d.state = Cancelled;
+        disbursements.put(id, d);
+        emit DisbursementCancelled(Standard, ImplVersion, id, caller.address, nextSeq(), reason);
+    }
+
+    // ---- Reads ----
+
+    public view function accountIdOf(Hash owner, Hash code) returns Hash {
+        AccountKey k;
+        k.tag = "abs017.account";
+        k.chain = Chain.id;
+        k.treasury = Chain.contract;
+        k.owner = owner;
+        k.code = code;
+        return hashOf(k);
+    }
+
+    public view function accountOf(Hash id) returns TreasuryAccount {
+        return loadAccount(id);
+    }
+
+    public view function lineOf(Hash account, Hash code, UInt32 period) returns BudgetLine {
+        return loadLine(lineKey(account, code, period));
+    }
+
+    // The lines of an account's period from `cursor` (from 1), at most 16.
+    public view function linesOf(Hash account, UInt32 period, UInt32 cursor) returns LinePage {
+        require cursor >= 1 otherwise InvalidInput;
+        PeriodReport rep = reportOf(periodKey(account, period));
+        LinePage page;
+        UInt32 n = cursor;
+        while n <= rep.lines and page.items.length < PageSize at most 16 times {
+            Hash key = lineIndex.get(lineIndexKey(account, period, n)).value;
+            page.items.add(lines.get(key).value);
+            n = n + 1;
+        }
+        if n <= rep.lines {
+            page.next = n;
+        } else {
+            page.next = 0;
+        }
+        return page;
+    }
+
+    // report: the totals of an account's period.
+    public view function report(Hash account, UInt32 period) returns PeriodReport {
+        return reportOf(periodKey(account, period));
+    }
+
+    public view function disbursementIdOf(Hash account, Hash reference) returns Hash {
+        DisbursementKey k;
+        k.tag = "abs017.disbursement";
+        k.chain = Chain.id;
+        k.treasury = Chain.contract;
+        k.account = account;
+        k.reference = reference;
+        return hashOf(k);
+    }
+
+    public view function disbursementOf(Hash id) returns Disbursement {
+        return loadDisbursement(id);
+    }
+
+    public view function budgetOfficerRole() returns Hash {
+        return blake3("abs.role.treasury.budget-officer");
+    }
+
+    public view function disbursingOfficerRole() returns Hash {
+        return blake3("abs.role.treasury.disbursing-officer");
+    }
+
+    public view function approverRole() returns Hash {
+        return blake3("abs.role.treasury.approver");
+    }
+
+    public view function isGovernor(Address account) returns Boolean {
+        for each governor in governors {
+            if governor is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public view function governorSet() returns List of Address max MaxGovernors {
+        return governors;
+    }
+
+    public view function governorThreshold() returns UInt8 {
+        return threshold;
+    }
+
+    public view function governorEpoch() returns UInt64 {
+        return epoch;
+    }
+
+    public view function institutionRegistry() returns Address {
+        return institutions;
+    }
+
+    public view function approvalOf(Hash action) returns Approval {
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            return found.value;
+        }
+        Approval none;
+        return none;
+    }
+
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    // ---- Internals ----
+
+    private function credit(Hash id, TreasuryAccount a, UInt128 amount, Address depositor)
+        changes storage, emits events
+    {
+        require amount > 0 otherwise ZeroAmount;
+        a.balance = a.balance + amount;
+        accounts.put(id, a);
+        emit Deposited(Standard, ImplVersion, id, depositor, nextSeq(), amount, a.balance);
+    }
+
+    private function requireRole(Address caller, Hash owner, Hash role) calls contracts {
+        Boolean holds = InstitutionRegistry(institutions).isRepresentative(owner, caller, role);
+        require holds otherwise RoleMissing;
+    }
+
+    private function reportOf(Hash pk) returns PeriodReport {
+        Optional of PeriodReport found = reports.get(pk);
+        if found.isSome {
+            return found.value;
+        }
+        PeriodReport none;
+        return none;
+    }
+
+    private function loadAccount(Hash id) returns TreasuryAccount {
+        Optional of TreasuryAccount found = accounts.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function loadLine(Hash key) returns BudgetLine {
+        Optional of BudgetLine found = lines.get(key);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function loadDisbursement(Hash id) returns Disbursement {
+        Optional of Disbursement found = disbursements.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function lineKey(Hash account, Hash code, UInt32 period) returns Hash {
+        LineKey k;
+        k.account = account;
+        k.code = code;
+        k.period = period;
+        return hashOf(k);
+    }
+
+    private function periodKey(Hash account, UInt32 period) returns Hash {
+        PeriodKey k;
+        k.account = account;
+        k.period = period;
+        return hashOf(k);
+    }
+
+    private function lineIndexKey(Hash account, UInt32 period, UInt32 n) returns Hash {
+        LineIndexKey k;
+        k.account = account;
+        k.period = period;
+        k.n = n;
+        return hashOf(k);
+    }
+
+    private function authorise(Address caller, Text max 48 kind, Hash params, Hash reference)
+        changes storage
+    {
+        require isGovernor(caller) otherwise Unauthorized;
+        Hash action = actionHash(kind, params, reference);
+        require not executed.contains(action) otherwise Replay;
+        Optional of Approval found = approvals.get(action);
+        require found.isSome otherwise ThresholdNotMet;
+        Approval standing = found.value;
+        require standing.count >= threshold otherwise ThresholdNotMet;
+        require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+            otherwise Expired;
+        executed.put(action, true);
+        approvals.remove(action);
+    }
+
+    private function approvalKey(Hash action, Address governor) returns Hash {
+        ApprovalKey key;
+        key.action = action;
+        key.governor = governor;
+        return hashOf(key);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function checkGovernorSet(List of Address max MaxGovernors set, UInt8 m) {
+        require set.length > 0 otherwise InvalidInput;
+        require m >= 1 otherwise InvalidInput;
+        require UInt64(m) <= set.length otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each governor in set {
+            i = i + 1;
+            require governor is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in set {
+                j = j + 1;
+                if j > i {
+                    require governor is not other otherwise AlreadyExists;
+                }
+            }
+        }
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

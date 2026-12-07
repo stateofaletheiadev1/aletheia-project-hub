@@ -190,6 +190,13 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | --- | --- | --- |
 | 16001 | `SubjectCommitmentReused` | The subject commitment is already used by another document; commitments are salted per document. |
 
+## ABS-017
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 17001 | `InsufficientUnallocated` | The treasury account's unallocated balance is less than the amount to allocate. |
+| 17002 | `ExceedsAllocation` | The budget line's uncommitted allocation is less than the amount. |
+
 ## ABS-026
 
 | Code | Name | Meaning |
