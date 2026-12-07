@@ -566,6 +566,30 @@ owner = "abs-018"
 meaning = "The escrow does not pay the awarded bidder the awarded price in the tender's asset from the tender's buyer."
 
 [[error]]
+code = 19001
+name = "AmountExceedsOutstanding"
+owner = "abs-019"
+meaning = "The payment is more than the revenue item's outstanding amount."
+
+[[error]]
+code = 19002
+name = "RefundExceedsAvailable"
+owner = "abs-019"
+meaning = "The refund is more than the recipient paid less earlier refunds, or more than the item still holds."
+
+[[error]]
+code = 19003
+name = "NothingToAllocate"
+owner = "abs-019"
+meaning = "The revenue item holds no collection to allocate."
+
+[[error]]
+code = 19004
+name = "RuleRetired"
+owner = "abs-019"
+meaning = "The allocation rule is retired and takes no new assessments."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"

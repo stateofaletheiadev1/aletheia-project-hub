@@ -207,6 +207,15 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 18004 | `BidderNotEligible` | The bidder is not registered as eligible, or its credential is not current. |
 | 18005 | `EscrowMismatch` | The escrow does not pay the awarded bidder the awarded price in the tender's asset from the tender's buyer. |
 
+## ABS-019
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 19001 | `AmountExceedsOutstanding` | The payment is more than the revenue item's outstanding amount. |
+| 19002 | `RefundExceedsAvailable` | The refund is more than the recipient paid less earlier refunds, or more than the item still holds. |
+| 19003 | `NothingToAllocate` | The revenue item holds no collection to allocate. |
+| 19004 | `RuleRetired` | The allocation rule is retired and takes no new assessments. |
+
 ## ABS-026
 
 | Code | Name | Meaning |

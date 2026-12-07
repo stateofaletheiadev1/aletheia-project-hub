@@ -1,0 +1,1072 @@
+// Abs019Revenue: ABS-019, government revenue: what an ABS-014 revenue authority assesses, what is
+// paid against it, and how the collection reaches ABS-017 treasury accounts
+// (docs/abs/standards/ABS-019.md).
+//
+// The governors define allocation rules: which ABS-017 accounts receive which share of a revenue
+// authority's collections, and how long collections are held before they move. An authority's
+// assessors assess revenue items against a pseudonymous payer reference and a rule. Anyone may
+// pay an item, in part or in full, never more than is outstanding; the contract holds what is
+// paid. Once the rule's hold has passed, anyone allocates an item's held collection to the
+// rule's accounts. Write-offs and refunds are decisions of the authority's approvers, M-of-N,
+// never the item's assessor, re-checked in ABS-014 when executed; a refund goes back only to an
+// account that paid the item and only from what is still held. For every authority, class and
+// period, collected = allocated + held + refunded. Nothing here can issue any asset.
+contract Abs019Revenue {
+    version 0.2;
+    uses Coins, Auth, Chain, Crypto, Contracts, Math;
+
+    constant Standard = 19;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    constant MaxGovernors = 16;
+    constant MinApprovalWindow = 10;
+    constant MaxApprovers = 16;
+    constant MaxShares = 8;
+    constant FullShare = 10000;
+    // Collections are held at most 90 days before they may be allocated.
+    constant MaxHoldMs = 7776000000;
+
+    enum RevenueClass {
+        Tax,
+        Duty,
+        LicenceFee,
+        AdminFee,
+        Fine,
+        Other
+    }
+
+    enum ItemStatus {
+        Assessed,
+        PartiallyPaid,
+        Paid,
+        Refunded,
+        WrittenOff
+    }
+
+    enum DecisionKind {
+        WriteOff,
+        Refund
+    }
+
+    // ---- ABS-017, as its accounts are read (names must match ABS-017 exactly) ----
+
+    enum TreasuryAsset {
+        Aey,
+        Alnt,
+        Fungible
+    }
+
+    record AssetRef {
+        TreasuryAsset kind;
+        Address assetContract;
+    }
+
+    record TreasuryAccount {
+        Hash owner;
+        Hash code;
+        AssetRef asset;
+        UInt8 approvalThreshold;
+        UInt64 timelockMs;
+        UInt128 balance;
+        UInt128 reserved;
+        UInt64 openedAtMs;
+    }
+
+    interface Treasury {
+        function accountOf(Hash id) returns TreasuryAccount;
+        function deposit(Signer caller, Hash id, UInt128 amount);
+        function depositAey(Signer caller, Coins of AEY coins, Hash id);
+        function depositAlnt(Signer caller, Coins of ALnT coins, Hash id);
+    }
+
+    interface InstitutionRegistry {
+        function isRepresentative(Hash id, Address account, Hash role) returns Boolean;
+    }
+
+    // ABS-001: payers approve this contract as a spender; allocation approves the treasury.
+    interface FungibleAsset {
+        function transferFrom(Signer caller, Address holder, Address recipient, UInt128 amount,
+            Hash ref);
+        function transferTo(Signer caller, Address recipient, UInt128 amount, Hash ref);
+        function approveSpender(Signer caller, Address spender, UInt128 current,
+            UInt128 amount);
+        function allowance(Address holder, Address spender) returns UInt128;
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    record Share {
+        // An ABS-017 account id.
+        Hash account;
+        // Basis points of each allocation; a rule's shares sum to 10000.
+        UInt16 bps;
+    }
+
+    record RuleDefinition {
+        Hash code;
+        // The revenue authority whose items may use the rule.
+        Hash authority;
+        AssetRef asset;
+        List of Share max MaxShares shares;
+        UInt64 holdMs;
+        Reference basis;
+    }
+
+    record AllocationRule {
+        Hash authority;
+        AssetRef asset;
+        List of Share max MaxShares shares;
+        UInt64 holdMs;
+        Boolean active;
+    }
+
+    record Assessment {
+        Hash authority;
+        // The authority's own reference; unique per authority.
+        Hash reference;
+        RevenueClass class;
+        UInt32 period;
+        // A pseudonymous reference to the payer, never personal data.
+        Hash payerRef;
+        UInt128 amount;
+        Hash rule;
+        UInt64 dueAtMs;
+        // The ABS-010 invoice sent to the payer, if any.
+        Optional of Hash invoice;
+        // The law or decision the assessment rests on.
+        Reference basis;
+    }
+
+    record RevenueItem {
+        Hash authority;
+        Hash reference;
+        RevenueClass class;
+        UInt32 period;
+        Hash payerRef;
+        UInt128 amount;
+        AssetRef asset;
+        Hash rule;
+        Optional of Hash invoice;
+        Address assessor;
+        UInt64 assessedAtMs;
+        UInt64 dueAtMs;
+        UInt128 paid;
+        UInt128 allocated;
+        UInt128 refunded;
+        UInt128 writtenOff;
+        UInt64 lastPaidAtMs;
+        ItemStatus status;
+    }
+
+    record PayerLedger {
+        UInt128 paid;
+        UInt128 refunded;
+    }
+
+    record Decision {
+        Hash item;
+        DecisionKind kind;
+        // A write-off names the whole outstanding amount; a refund the amount returned.
+        UInt128 amount;
+        // The refund's recipient: an account that paid the item. Zero for a write-off.
+        Address recipient;
+        Reference reason;
+    }
+
+    record DecisionVotes {
+        List of Address max MaxApprovers approvers;
+    }
+
+    record ClassTotals {
+        UInt128 assessed;
+        UInt128 collected;
+        UInt128 allocated;
+        UInt128 refunded;
+        UInt128 writtenOff;
+        UInt32 items;
+    }
+
+    record RevenueReport {
+        UInt128 assessed;
+        UInt128 collected;
+        UInt128 allocated;
+        // Collected, not yet allocated or refunded: held by this contract.
+        UInt128 held;
+        UInt128 refunded;
+        UInt128 writtenOff;
+        UInt32 items;
+    }
+
+    record ItemKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address revenue;
+        Hash authority;
+        Hash reference;
+    }
+
+    record RuleKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address revenue;
+        Hash code;
+    }
+
+    record ClassKey {
+        Hash authority;
+        RevenueClass class;
+        UInt32 period;
+    }
+
+    record PartyKey {
+        Hash subject;
+        Address party;
+    }
+
+    record MoveRef {
+        Text max 32 leg;
+        Hash subject;
+        UInt64 n;
+    }
+
+    record GovernorChange {
+        List of Address max MaxGovernors governors;
+        UInt8 threshold;
+        Reference basis;
+    }
+
+    record RuleRetirement {
+        Hash rule;
+        Reference basis;
+    }
+
+    record Action {
+        Text max 48 kind;
+        UInt32 chain;
+        Address revenue;
+        UInt64 governorEpoch;
+        Hash params;
+        Hash reference;
+    }
+
+    record Approval {
+        UInt8 count;
+        UInt64 firstHeight;
+    }
+
+    record ApprovalKey {
+        Hash action;
+        Address governor;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be named here.";
+    error ZeroAmount "ABS 4: The amount must be positive.";
+    error NotFound "ABS 9: No such item, rule, decision or approval.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The item's status does not allow this.";
+    error Expired "ABS 12: The approvals have expired.";
+    error LimitExceeded "ABS 14: The decision has as many approvals as it may.";
+    error Replay "ABS 16: This action or decision has already been used.";
+    error RoleMissing "ABS 100: The caller does not hold the revenue role for this authority.";
+    error ThresholdNotMet "ABS 102: Not enough approvals.";
+    error TimelockActive "ABS 103: The item's collection is still held.";
+    error AmountExceedsOutstanding "ABS 19001: The payment is more than the item's outstanding amount.";
+    error RefundExceedsAvailable "ABS 19002: The refund is more than the recipient paid or than is still held.";
+    error NothingToAllocate "ABS 19003: The item has no held collection to allocate.";
+    error RuleRetired "ABS 19004: The allocation rule is retired.";
+
+    event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 approvals);
+    event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 approvals);
+    event GovernorsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis);
+    event RuleDefined(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Hash authority, TreasuryAsset kind, Address assetContract, UInt8 shares, UInt64 holdMs,
+        Hash basis);
+    event AllocationRuleRetired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash basis);
+    event RevenueAssessed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash authority, RevenueClass class, UInt32 period, Hash payerRef,
+        UInt128 amount, Hash rule, UInt64 dueAtMs, Hash basis);
+    event RevenuePaid(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt128 amount, UInt128 paid, ItemStatus status);
+    event RevenueAllocated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt128 amount, UInt128 allocated);
+    event DecisionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash decision, DecisionKind kind, UInt8 approvals);
+    event RevenueWrittenOff(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt128 amount, UInt8 approvals, Hash reason);
+    event RevenueRefunded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address recipient, UInt128 amount, UInt8 approvals, Hash reason);
+
+    private List of Address max MaxGovernors governors;
+    private UInt8 threshold;
+    private UInt64 epoch;
+    private UInt64 approvalWindow;
+    private Address institutions;
+    private Address treasury;
+    private UInt8 decisionThreshold;
+    private Map of Hash to AllocationRule rules;
+    private Map of Hash to RevenueItem items;
+    private Map of Hash to PayerLedger payers;
+    private Map of Hash to DecisionVotes votes;
+    private Map of Hash to Boolean decided;
+    private Map of Hash to ClassTotals totals;
+    private Map of Hash to Approval approvals;
+    private Map of Hash to Boolean approvedBy;
+    private Map of Hash to Boolean executed;
+    private Vault of AEY aey;
+    private Vault of ALnT alnt;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    // The genesis governor set and threshold, the approval window in blocks, the ABS-014
+    // registry, the ABS-017 treasury, and how many approvers a write-off or refund needs.
+    constructor(Signer caller, List of Address max MaxGovernors genesisGovernors,
+        UInt8 genesisThreshold, UInt64 window, Address registryAddress,
+        Address treasuryContract, UInt8 approversNeeded) changes storage
+    {
+        checkGovernorSet(genesisGovernors, genesisThreshold);
+        require window >= MinApprovalWindow otherwise InvalidInput;
+        Address zero;
+        require registryAddress is not zero otherwise ZeroAddress;
+        require treasuryContract is not zero otherwise ZeroAddress;
+        require approversNeeded >= 2 and approversNeeded <= MaxApprovers
+            otherwise InvalidInput;
+        governors = genesisGovernors;
+        threshold = genesisThreshold;
+        epoch = 1;
+        approvalWindow = window;
+        institutions = registryAddress;
+        treasury = treasuryContract;
+        decisionThreshold = approversNeeded;
+        aey = Vault.Empty;
+        alnt = Vault.Empty;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("actionHash(Text max 48,Hash,Hash)->Hash");
+        own.add("allocate(Signer,Hash)");
+        own.add("approvalOf(Hash)->Approval");
+        own.add("approve(Signer,Hash)");
+        own.add("approveDecision(Signer,Decision)");
+        own.add("approverRole()->Hash");
+        own.add("assess(Signer,Assessment)");
+        own.add("assessorRole()->Hash");
+        own.add("decisionThresholdOf()->UInt8");
+        own.add("decisionVotesOf(Hash)->DecisionVotes");
+        own.add("defineRule(Signer,RuleDefinition,Hash)");
+        own.add("executeDecision(Signer,Decision)");
+        own.add("governorEpoch()->UInt64");
+        own.add("governorSet()->List of Address max 16");
+        own.add("governorThreshold()->UInt8");
+        own.add("institutionRegistry()->Address");
+        own.add("isGovernor(Address)->Boolean");
+        own.add("itemIdOf(Hash,Hash)->Hash");
+        own.add("itemOf(Hash)->RevenueItem");
+        own.add("outstandingOf(Hash)->UInt128");
+        own.add("pay(Signer,Hash,UInt128)");
+        own.add("payAey(Signer,Coins of AEY,Hash)");
+        own.add("payAlnt(Signer,Coins of ALnT,Hash)");
+        own.add("payerLedgerOf(Hash,Address)->PayerLedger");
+        own.add("replaceGovernors(Signer,GovernorChange,Hash)");
+        own.add("report(Hash,RevenueClass,UInt32)->RevenueReport");
+        own.add("retireRule(Signer,RuleRetirement,Hash)");
+        own.add("revokeApproval(Signer,Hash)");
+        own.add("ruleIdOf(Hash)->Hash");
+        own.add("ruleOf(Hash)->AllocationRule");
+        own.add("storageLayout()->UInt64");
+        own.add("treasuryAddress()->Address");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Governor approvals (architecture section 8) ----
+
+    public view function actionHash(Text max 48 kind, Hash params, Hash reference) returns Hash {
+        Action action;
+        action.kind = kind;
+        action.chain = Chain.id;
+        action.revenue = Chain.contract;
+        action.governorEpoch = epoch;
+        action.params = params;
+        action.reference = reference;
+        return hashOf(action);
+    }
+
+    public function approve(Signer caller, Hash action) changes storage, emits events {
+        require isGovernor(caller.address) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, caller.address);
+        require not approvedBy.contains(key) otherwise AlreadyExists;
+        Approval standing;
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            standing = found.value;
+            require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+                otherwise Expired;
+        } else {
+            standing.count = 0;
+            standing.firstHeight = UInt64(Chain.height);
+        }
+        standing.count = standing.count + 1;
+        approvals.put(action, standing);
+        approvedBy.put(key, true);
+        emit ActionApproved(Standard, ImplVersion, action, caller.address, nextSeq(),
+            standing.count);
+    }
+
+    public function revokeApproval(Signer caller, Hash action) changes storage, emits events {
+        require isGovernor(caller.address) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, caller.address);
+        require approvedBy.contains(key) otherwise NotFound;
+        Approval standing = approvals.get(action).value;
+        standing.count = standing.count - 1;
+        approvedBy.remove(key);
+        if standing.count is 0 {
+            approvals.remove(action);
+        } else {
+            approvals.put(action, standing);
+        }
+        emit ApprovalRevoked(Standard, ImplVersion, action, caller.address, nextSeq(),
+            standing.count);
+    }
+
+    public function replaceGovernors(Signer caller, GovernorChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs019.replaceGovernors", hashOf(c), reference);
+        checkGovernorSet(c.governors, c.threshold);
+        Hash blank;
+        require c.basis.digest is not blank otherwise InvalidInput;
+        governors = c.governors;
+        threshold = c.threshold;
+        epoch = epoch + 1;
+        Hash none;
+        emit GovernorsReplaced(Standard, ImplVersion, none, caller.address, nextSeq(), epoch,
+            c.threshold, c.basis.digest);
+    }
+
+    // ---- Allocation rules (governors) ----
+
+    // A rule is fixed once defined: items assessed under it keep its destinations. It can only
+    // be retired, which stops new assessments under it.
+    public function defineRule(Signer caller, RuleDefinition d, Hash reference)
+        changes storage, emits events, calls contracts
+    {
+        authorise(caller.address, "abs019.defineRule", hashOf(d), reference);
+        Hash none;
+        Address zero;
+        require d.code is not none otherwise InvalidInput;
+        require d.authority is not none otherwise InvalidInput;
+        require d.basis.digest is not none otherwise InvalidInput;
+        if d.asset.kind is Fungible {
+            require d.asset.assetContract is not zero otherwise ZeroAddress;
+        } else {
+            require d.asset.assetContract is zero otherwise InvalidInput;
+        }
+        require d.holdMs <= MaxHoldMs otherwise InvalidInput;
+        require d.shares.length > 0 otherwise InvalidInput;
+        UInt64 sum = 0;
+        UInt64 i = 0;
+        for each s in d.shares {
+            i = i + 1;
+            require s.bps > 0 otherwise InvalidInput;
+            sum = sum + UInt64(s.bps);
+            Optional of TreasuryAccount found = try Treasury(treasury).accountOf(s.account);
+            require found.isSome otherwise NotFound;
+            TreasuryAccount a = found.value;
+            require a.asset.kind is d.asset.kind otherwise InvalidInput;
+            require a.asset.assetContract is d.asset.assetContract otherwise InvalidInput;
+            UInt64 j = 0;
+            for each other in d.shares {
+                j = j + 1;
+                if j > i {
+                    require s.account is not other.account otherwise AlreadyExists;
+                }
+            }
+        }
+        require sum is FullShare otherwise InvalidInput;
+        Hash id = ruleIdOf(d.code);
+        require not rules.contains(id) otherwise AlreadyExists;
+        AllocationRule r;
+        r.authority = d.authority;
+        r.asset = d.asset;
+        r.shares = d.shares;
+        r.holdMs = d.holdMs;
+        r.active = true;
+        rules.put(id, r);
+        emit RuleDefined(Standard, ImplVersion, id, caller.address, nextSeq(), d.authority,
+            d.asset.kind, d.asset.assetContract, UInt8(d.shares.length), d.holdMs,
+            d.basis.digest);
+    }
+
+    public function retireRule(Signer caller, RuleRetirement x, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs019.retireRule", hashOf(x), reference);
+        Hash none;
+        require x.basis.digest is not none otherwise InvalidInput;
+        AllocationRule r = loadRule(x.rule);
+        require r.active otherwise RuleRetired;
+        r.active = false;
+        rules.put(x.rule, r);
+        emit AllocationRuleRetired(Standard, ImplVersion, x.rule, caller.address, nextSeq(),
+            x.basis.digest);
+    }
+
+    // ---- Assessment (assessors) ----
+
+    // assess: the id is itemIdOf(authority, reference); the asset is the rule's.
+    public function assess(Signer caller, Assessment s)
+        changes storage, emits events, calls contracts
+    {
+        requireRole(caller.address, s.authority, assessorRole());
+        Hash none;
+        require s.reference is not none otherwise InvalidInput;
+        require s.payerRef is not none otherwise InvalidInput;
+        require s.period > 0 otherwise InvalidInput;
+        require s.amount > 0 otherwise ZeroAmount;
+        require s.basis.digest is not none otherwise InvalidInput;
+        require s.dueAtMs >= Chain.protocolTime otherwise InvalidInput;
+        if s.invoice.isSome {
+            require s.invoice.value is not none otherwise InvalidInput;
+        }
+        AllocationRule r = loadRule(s.rule);
+        require r.active otherwise RuleRetired;
+        require r.authority is s.authority otherwise InvalidInput;
+        Hash id = itemIdOf(s.authority, s.reference);
+        require not items.contains(id) otherwise AlreadyExists;
+        RevenueItem it;
+        it.authority = s.authority;
+        it.reference = s.reference;
+        it.class = s.class;
+        it.period = s.period;
+        it.payerRef = s.payerRef;
+        it.amount = s.amount;
+        it.asset = r.asset;
+        it.rule = s.rule;
+        it.invoice = s.invoice;
+        it.assessor = caller.address;
+        it.assessedAtMs = Chain.protocolTime;
+        it.dueAtMs = s.dueAtMs;
+        it.paid = 0;
+        it.allocated = 0;
+        it.refunded = 0;
+        it.writtenOff = 0;
+        it.lastPaidAtMs = 0;
+        it.status = Assessed;
+        items.put(id, it);
+        Hash ck = classKey(s.authority, s.class, s.period);
+        ClassTotals t = totalsOf(ck);
+        t.assessed = t.assessed + s.amount;
+        t.items = t.items + 1;
+        totals.put(ck, t);
+        emit RevenueAssessed(Standard, ImplVersion, id, caller.address, nextSeq(), s.authority,
+            s.class, s.period, s.payerRef, s.amount, s.rule, s.dueAtMs, s.basis.digest);
+    }
+
+    // ---- Payment (anyone) ----
+
+    // pay: ABS-001 units, moved by the asset under the payer's allowance to this contract.
+    public function pay(Signer caller, Hash id, UInt128 amount)
+        changes storage, emits events, calls contracts
+    {
+        RevenueItem it = loadItem(id);
+        require it.asset.kind is Fungible otherwise InvalidInput;
+        receive(id, it, amount, caller.address);
+        MoveRef m;
+        m.leg = "abs019.payment";
+        m.subject = id;
+        m.n = eventSeq;
+        FungibleAsset(it.asset.assetContract).transferFrom(caller.address, Chain.contract,
+            amount, hashOf(m));
+    }
+
+    public function payAey(Signer caller, Coins of AEY coins, Hash id)
+        changes storage, receives coins, emits events
+    {
+        RevenueItem it = loadItem(id);
+        require it.asset.kind is Aey otherwise InvalidInput;
+        receive(id, it, coins.value, caller.address);
+        aey.deposit(move coins);
+    }
+
+    public function payAlnt(Signer caller, Coins of ALnT coins, Hash id)
+        changes storage, receives coins, emits events
+    {
+        RevenueItem it = loadItem(id);
+        require it.asset.kind is Alnt otherwise InvalidInput;
+        receive(id, it, coins.value, caller.address);
+        alnt.deposit(move coins);
+    }
+
+    // ---- Allocation (anyone) ----
+
+    // allocate: once the rule's hold has passed since the last payment, the item's held
+    // collection goes to the rule's ABS-017 accounts by share; the first share takes the
+    // remainder of the division.
+    public function allocate(Signer caller, Hash id)
+        changes storage, emits events, calls contracts, sends coins
+    {
+        RevenueItem it = loadItem(id);
+        AllocationRule r = loadRule(it.rule);
+        UInt128 held = it.paid - it.allocated - it.refunded;
+        require held > 0 otherwise NothingToAllocate;
+        require Chain.protocolTime >= it.lastPaidAtMs + r.holdMs otherwise TimelockActive;
+        it.allocated = it.allocated + held;
+        items.put(id, it);
+        Hash ck = classKey(it.authority, it.class, it.period);
+        ClassTotals t = totalsOf(ck);
+        t.allocated = t.allocated + held;
+        totals.put(ck, t);
+        emit RevenueAllocated(Standard, ImplVersion, id, caller.address, nextSeq(), held,
+            it.allocated);
+        UInt128 rest = held;
+        for each s in r.shares {
+            rest = rest - mulDiv(held, UInt128(s.bps), UInt128(FullShare), RoundDown);
+        }
+        Boolean first = true;
+        for each s in r.shares {
+            UInt128 part = mulDiv(held, UInt128(s.bps), UInt128(FullShare), RoundDown);
+            if first {
+                part = part + rest;
+                first = false;
+            }
+            if part > 0 {
+                depositTo(it.asset, s.account, part);
+            }
+        }
+    }
+
+    // ---- Write-offs and refunds (approvers, M-of-N) ----
+
+    // An approver of the item's authority, never its assessor, supports one exact decision.
+    public function approveDecision(Signer caller, Decision d)
+        changes storage, emits events, calls contracts
+    {
+        RevenueItem it = loadItem(d.item);
+        requireRole(caller.address, it.authority, approverRole());
+        require caller.address is not it.assessor otherwise Unauthorized;
+        checkDecision(it, d);
+        Hash dh = hashOf(d);
+        require not decided.contains(dh) otherwise Replay;
+        DecisionVotes v = votesOf(dh);
+        for each earlier in v.approvers {
+            require earlier is not caller.address otherwise AlreadyExists;
+        }
+        require v.approvers.length < MaxApprovers otherwise LimitExceeded;
+        v.approvers.add(caller.address);
+        votes.put(dh, v);
+        emit DecisionApproved(Standard, ImplVersion, d.item, caller.address, nextSeq(), dh,
+            d.kind, UInt8(v.approvers.length));
+    }
+
+    // Anyone carries out a decision once enough of its approvers still hold the role.
+    public function executeDecision(Signer caller, Decision d)
+        changes storage, emits events, calls contracts, sends coins
+    {
+        RevenueItem it = loadItem(d.item);
+        checkDecision(it, d);
+        Hash dh = hashOf(d);
+        require not decided.contains(dh) otherwise Replay;
+        DecisionVotes v = votesOf(dh);
+        UInt8 standing = 0;
+        for each approver in v.approvers {
+            if InstitutionRegistry(institutions).isRepresentative(it.authority, approver,
+                approverRole()) {
+                standing = standing + 1;
+            }
+        }
+        require standing >= decisionThreshold otherwise ThresholdNotMet;
+        decided.put(dh, true);
+        Hash ck = classKey(it.authority, it.class, it.period);
+        ClassTotals t = totalsOf(ck);
+        if d.kind is WriteOff {
+            it.writtenOff = d.amount;
+            it.status = WrittenOff;
+            items.put(d.item, it);
+            t.writtenOff = t.writtenOff + d.amount;
+            totals.put(ck, t);
+            emit RevenueWrittenOff(Standard, ImplVersion, d.item, caller.address, nextSeq(),
+                d.amount, standing, d.reason.digest);
+            return;
+        }
+        Hash pk = partyKey(d.item, d.recipient);
+        PayerLedger l = payers.get(pk).value;
+        l.refunded = l.refunded + d.amount;
+        payers.put(pk, l);
+        it.refunded = it.refunded + d.amount;
+        it.status = Refunded;
+        items.put(d.item, it);
+        t.refunded = t.refunded + d.amount;
+        totals.put(ck, t);
+        emit RevenueRefunded(Standard, ImplVersion, d.item, caller.address, nextSeq(),
+            d.recipient, d.amount, standing, d.reason.digest);
+        if it.asset.kind is Aey {
+            transfer(aey.withdraw(d.amount), d.recipient);
+            return;
+        }
+        if it.asset.kind is Alnt {
+            transfer(alnt.withdraw(d.amount), d.recipient);
+            return;
+        }
+        MoveRef m;
+        m.leg = "abs019.refund";
+        m.subject = dh;
+        m.n = 0;
+        FungibleAsset(it.asset.assetContract).transferTo(d.recipient, d.amount, hashOf(m));
+    }
+
+    // ---- Reads ----
+
+    public view function itemIdOf(Hash authority, Hash reference) returns Hash {
+        ItemKey k;
+        k.tag = "abs019.item";
+        k.chain = Chain.id;
+        k.revenue = Chain.contract;
+        k.authority = authority;
+        k.reference = reference;
+        return hashOf(k);
+    }
+
+    public view function itemOf(Hash id) returns RevenueItem {
+        return loadItem(id);
+    }
+
+    public view function outstandingOf(Hash id) returns UInt128 {
+        return outstanding(loadItem(id));
+    }
+
+    public view function payerLedgerOf(Hash id, Address payer) returns PayerLedger {
+        Optional of PayerLedger found = payers.get(partyKey(id, payer));
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    public view function ruleIdOf(Hash code) returns Hash {
+        RuleKey k;
+        k.tag = "abs019.rule";
+        k.chain = Chain.id;
+        k.revenue = Chain.contract;
+        k.code = code;
+        return hashOf(k);
+    }
+
+    public view function ruleOf(Hash id) returns AllocationRule {
+        return loadRule(id);
+    }
+
+    public view function decisionVotesOf(Hash decision) returns DecisionVotes {
+        return votesOf(decision);
+    }
+
+    // report(class, period) for one authority; held = collected − allocated − refunded.
+    public view function report(Hash authority, RevenueClass class, UInt32 period)
+        returns RevenueReport
+    {
+        ClassTotals t = totalsOf(classKey(authority, class, period));
+        RevenueReport r;
+        r.assessed = t.assessed;
+        r.collected = t.collected;
+        r.allocated = t.allocated;
+        r.held = t.collected - t.allocated - t.refunded;
+        r.refunded = t.refunded;
+        r.writtenOff = t.writtenOff;
+        r.items = t.items;
+        return r;
+    }
+
+    public view function assessorRole() returns Hash {
+        return blake3("abs.role.revenue.assessor");
+    }
+
+    public view function approverRole() returns Hash {
+        return blake3("abs.role.revenue.approver");
+    }
+
+    public view function decisionThresholdOf() returns UInt8 {
+        return decisionThreshold;
+    }
+
+    public view function treasuryAddress() returns Address {
+        return treasury;
+    }
+
+    public view function isGovernor(Address account) returns Boolean {
+        for each governor in governors {
+            if governor is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public view function governorSet() returns List of Address max MaxGovernors {
+        return governors;
+    }
+
+    public view function governorThreshold() returns UInt8 {
+        return threshold;
+    }
+
+    public view function governorEpoch() returns UInt64 {
+        return epoch;
+    }
+
+    public view function institutionRegistry() returns Address {
+        return institutions;
+    }
+
+    public view function approvalOf(Hash action) returns Approval {
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            return found.value;
+        }
+        Approval none;
+        return none;
+    }
+
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    // ---- Internals ----
+
+    private function receive(Hash id, RevenueItem it, UInt128 amount, Address payer)
+        changes storage, emits events
+    {
+        require it.status is Assessed or it.status is PartiallyPaid otherwise InvalidState;
+        require amount > 0 otherwise ZeroAmount;
+        require amount <= outstanding(it) otherwise AmountExceedsOutstanding;
+        it.paid = it.paid + amount;
+        it.lastPaidAtMs = Chain.protocolTime;
+        if it.paid is it.amount {
+            it.status = Paid;
+        } else {
+            it.status = PartiallyPaid;
+        }
+        items.put(id, it);
+        Hash pk = partyKey(id, payer);
+        PayerLedger l;
+        Optional of PayerLedger found = payers.get(pk);
+        if found.isSome {
+            l = found.value;
+        } else {
+            l.paid = 0;
+            l.refunded = 0;
+        }
+        l.paid = l.paid + amount;
+        payers.put(pk, l);
+        Hash ck = classKey(it.authority, it.class, it.period);
+        ClassTotals t = totalsOf(ck);
+        t.collected = t.collected + amount;
+        totals.put(ck, t);
+        emit RevenuePaid(Standard, ImplVersion, id, payer, nextSeq(), amount, it.paid,
+            it.status);
+    }
+
+    // A write-off names exactly what is outstanding on an unsettled item. A refund goes to an
+    // account that paid the item, never more than it paid less what it was refunded, and never
+    // more than is still held.
+    private function checkDecision(RevenueItem it, Decision d) {
+        Hash none;
+        Address zero;
+        require d.reason.digest is not none otherwise InvalidInput;
+        require d.amount > 0 otherwise ZeroAmount;
+        if d.kind is WriteOff {
+            require it.status is Assessed or it.status is PartiallyPaid otherwise InvalidState;
+            require d.recipient is zero otherwise InvalidInput;
+            require d.amount is outstanding(it) otherwise InvalidInput;
+            return;
+        }
+        require it.paid > 0 otherwise InvalidState;
+        require d.recipient is not zero otherwise ZeroAddress;
+        Optional of PayerLedger found = payers.get(partyKey(d.item, d.recipient));
+        require found.isSome otherwise NotFound;
+        PayerLedger l = found.value;
+        require d.amount <= l.paid - l.refunded otherwise RefundExceedsAvailable;
+        require d.amount <= it.paid - it.allocated - it.refunded
+            otherwise RefundExceedsAvailable;
+    }
+
+    private function outstanding(RevenueItem it) returns UInt128 {
+        if it.status is Refunded or it.status is WrittenOff {
+            return 0;
+        }
+        return it.amount - it.paid;
+    }
+
+    private function depositTo(AssetRef asset, Hash account, UInt128 amount)
+        changes storage, calls contracts, sends coins
+    {
+        if asset.kind is Aey {
+            Treasury(treasury).depositAey(aey.withdraw(amount), account);
+            return;
+        }
+        if asset.kind is Alnt {
+            Treasury(treasury).depositAlnt(alnt.withdraw(amount), account);
+            return;
+        }
+        FungibleAsset token = FungibleAsset(asset.assetContract);
+        UInt128 current = token.allowance(Chain.contract, treasury);
+        token.approveSpender(treasury, current, amount);
+        Treasury(treasury).deposit(account, amount);
+    }
+
+    private function requireRole(Address caller, Hash authority, Hash role) calls contracts {
+        Boolean holds = InstitutionRegistry(institutions).isRepresentative(authority, caller,
+            role);
+        require holds otherwise RoleMissing;
+    }
+
+    private function totalsOf(Hash ck) returns ClassTotals {
+        Optional of ClassTotals found = totals.get(ck);
+        if found.isSome {
+            return found.value;
+        }
+        ClassTotals none;
+        return none;
+    }
+
+    private function votesOf(Hash dh) returns DecisionVotes {
+        Optional of DecisionVotes found = votes.get(dh);
+        if found.isSome {
+            return found.value;
+        }
+        DecisionVotes none;
+        return none;
+    }
+
+    private function loadItem(Hash id) returns RevenueItem {
+        Optional of RevenueItem found = items.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function loadRule(Hash id) returns AllocationRule {
+        Optional of AllocationRule found = rules.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function classKey(Hash authority, RevenueClass class, UInt32 period) returns Hash {
+        ClassKey k;
+        k.authority = authority;
+        k.class = class;
+        k.period = period;
+        return hashOf(k);
+    }
+
+    private function partyKey(Hash subject, Address party) returns Hash {
+        PartyKey k;
+        k.subject = subject;
+        k.party = party;
+        return hashOf(k);
+    }
+
+    private function authorise(Address caller, Text max 48 kind, Hash params, Hash reference)
+        changes storage
+    {
+        require isGovernor(caller) otherwise Unauthorized;
+        Hash action = actionHash(kind, params, reference);
+        require not executed.contains(action) otherwise Replay;
+        Optional of Approval found = approvals.get(action);
+        require found.isSome otherwise ThresholdNotMet;
+        Approval standing = found.value;
+        require standing.count >= threshold otherwise ThresholdNotMet;
+        require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+            otherwise Expired;
+        executed.put(action, true);
+        approvals.remove(action);
+    }
+
+    private function approvalKey(Hash action, Address governor) returns Hash {
+        ApprovalKey key;
+        key.action = action;
+        key.governor = governor;
+        return hashOf(key);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function checkGovernorSet(List of Address max MaxGovernors set, UInt8 m) {
+        require set.length > 0 otherwise InvalidInput;
+        require m >= 1 otherwise InvalidInput;
+        require UInt64(m) <= set.length otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each governor in set {
+            i = i + 1;
+            require governor is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in set {
+                j = j + 1;
+                if j > i {
+                    require governor is not other otherwise AlreadyExists;
+                }
+            }
+        }
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}
