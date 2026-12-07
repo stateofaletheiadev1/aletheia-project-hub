@@ -482,6 +482,24 @@ owner = "abs-009"
 meaning = "Nothing of the asset is credited to the caller by any settlement."
 
 [[error]]
+code = 10001
+name = "Overpayment"
+owner = "abs-010"
+meaning = "The payment exceeds the amount still due on the invoice."
+
+[[error]]
+code = 10002
+name = "PartialPaymentNotAllowed"
+owner = "abs-010"
+meaning = "The invoice does not accept partial payments; it must be paid in full in one payment."
+
+[[error]]
+code = 10003
+name = "InvoiceHasPayments"
+owner = "abs-010"
+meaning = "The invoice has been paid in part, so the issuer can no longer cancel it."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"

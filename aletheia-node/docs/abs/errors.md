@@ -136,6 +136,14 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 9003 | `AttachmentNotTotal` | The coins attached to a settlement's execution are not exactly its total. |
 | 9004 | `NoClaimableBalance` | Nothing of the asset is credited to the caller by any settlement. |
 
+## ABS-010
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 10001 | `Overpayment` | The payment exceeds the amount still due on the invoice. |
+| 10002 | `PartialPaymentNotAllowed` | The invoice does not accept partial payments; it must be paid in full in one payment. |
+| 10003 | `InvoiceHasPayments` | The invoice has been paid in part, so the issuer can no longer cancel it. |
+
 ## ABS-013
 
 | Code | Name | Meaning |

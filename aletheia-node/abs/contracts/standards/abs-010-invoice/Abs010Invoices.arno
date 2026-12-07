@@ -1,0 +1,474 @@
+// Abs010Invoices: ABS-010, invoices and payment requests in AEY, ALnT, ABS-001 assets and
+// ABS-004 fungible classes (docs/abs/standards/ABS-010.md).
+//
+// An issuer bills a named recipient, or publishes an open payment request anyone may pay, for
+// an amount due by a date, with the line items off chain behind a metadata reference. The
+// pair (issuer, payment reference) is used once and gives the invoice its id, so a payer can
+// derive it from the reference printed on the invoice. Payments go straight from the payer to
+// the issuer's payee account in the call that makes them: native coins attached, ABS-001 and
+// ABS-004 units moved by the asset under the payer's allowance or operator approval. A payment
+// that would take the invoice past its amount due is refused, and so is any payment to a
+// cancelled, settled or lapsed invoice. Overdue and lapsed are read from the clock, never
+// stored. Nothing here holds value between calls; there is no administrator, no fee and no
+// issuance capability.
+contract Abs010Invoices {
+    version 0.2;
+    uses Coins, Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 10;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    // Due and expiry dates lie within five years of issue.
+    constant MaxTermMs = 157680000000;
+    constant MaxData = 256;
+
+    enum InvoiceAsset {
+        Aey,
+        Alnt,
+        Fungible,
+        MultiClass
+    }
+
+    // Issued, PartiallyPaid, Paid and Cancelled are stored; Overdue and Lapsed (the prompt's
+    // Expired) are what statusOf reads from the clock for an open invoice.
+    enum InvoiceState {
+        Issued,
+        PartiallyPaid,
+        Paid,
+        Overdue,
+        Cancelled,
+        Lapsed
+    }
+
+    // ABS-001: the payer approved this contract as a spender.
+    interface FungibleAsset {
+        function transferFrom(Signer caller, Address holder, Address recipient, UInt128 amount,
+            Hash ref);
+    }
+
+    // ABS-004: the payer appointed this contract as an operator.
+    interface MultiAsset {
+        function transferFrom(Signer caller, Address from, Address recipient, Hash classId,
+            UInt128 amount, Bytes max MaxData data);
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    // A native coin (contract and class zero), an ABS-001 asset (class zero) or a class of an
+    // ABS-004 contract.
+    record AssetRef {
+        InvoiceAsset kind;
+        Address assetContract;
+        Hash classId;
+    }
+
+    record InvoiceTerms {
+        // Zero for an open payment request, which anyone may pay, in full only.
+        Address recipient;
+        // The account the issuer is paid into.
+        Address payee;
+        AssetRef asset;
+        UInt128 amountDue;
+        UInt64 dueAtMs;
+        // After this no payment is accepted.
+        Optional of UInt64 expiresAtMs;
+        // The line items, off chain.
+        Reference metadata;
+        // The issuer's reference for the invoice; (issuer, paymentRef) is used once.
+        Hash paymentRef;
+        Boolean allowPartial;
+    }
+
+    record Invoice {
+        Address issuer;
+        Address recipient;
+        Address payee;
+        AssetRef asset;
+        UInt128 amountDue;
+        UInt128 amountPaid;
+        UInt64 issuedAtMs;
+        UInt64 dueAtMs;
+        Optional of UInt64 expiresAtMs;
+        Reference metadata;
+        Hash paymentRef;
+        Boolean allowPartial;
+        UInt32 payments;
+        Optional of UInt64 paidAtMs;
+        InvoiceState state;
+    }
+
+    record InvoicePayment {
+        Address payer;
+        UInt128 amount;
+        UInt64 atMs;
+    }
+
+    record InvoiceKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address service;
+        Address issuer;
+        Hash reference;
+    }
+
+    // The n-th payment of an invoice, from 1; also the single-use reference given to an
+    // ABS-001 asset for it.
+    record PaymentKey {
+        Text max 32 tag;
+        Hash invoice;
+        UInt32 n;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be named here.";
+    error ZeroAmount "ABS 4: The amount must be positive.";
+    error NotFound "ABS 9: No such invoice or payment.";
+    error InvalidState "ABS 11: The invoice's state does not allow this.";
+    error Expired "ABS 12: The invoice has lapsed.";
+    error Replay "ABS 16: The issuer has already used this payment reference.";
+    error Overpayment "ABS 10001: The payment exceeds the amount still due.";
+    error PartialPaymentNotAllowed "ABS 10002: The invoice must be paid in full in one payment.";
+    error InvoiceHasPayments "ABS 10003: The invoice has been paid in part and cannot be cancelled.";
+
+    event InvoiceIssued(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address recipient, Address payee, InvoiceAsset kind, Address assetContract,
+        Hash classId, UInt128 amountDue, UInt64 dueAtMs, Boolean allowPartial, Hash paymentRef);
+    event InvoicePaymentReceived(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt32 n, UInt128 amount, UInt128 amountPaid);
+    event InvoicePaid(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt128 amountDue, UInt32 payments);
+    event InvoiceCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash reason);
+
+    private Map of Hash to Invoice invoices;
+    private Map of Hash to InvoicePayment payments;
+    private UInt64 invoiceCount;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    constructor(Signer caller) changes storage {
+        invoiceCount = 0;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("cancelInvoice(Signer,Hash,Hash)");
+        own.add("invoiceCountOf()->UInt64");
+        own.add("invoiceIdOf(Address,Hash)->Hash");
+        own.add("invoiceOf(Hash)->Invoice");
+        own.add("issueInvoice(Signer,InvoiceTerms)");
+        own.add("payInvoice(Signer,Hash,UInt128)");
+        own.add("payInvoiceAey(Signer,Coins of AEY,Hash)");
+        own.add("payInvoiceAlnt(Signer,Coins of ALnT,Hash)");
+        own.add("paymentOf(Hash,UInt32)->InvoicePayment");
+        own.add("statusOf(Hash)->InvoiceState");
+        own.add("storageLayout()->UInt64");
+        own.add("verifySettlement(Hash)->Boolean");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Issuing ----
+
+    // The invoice's id is invoiceIdOf(caller, t.paymentRef).
+    public function issueInvoice(Signer caller, InvoiceTerms t) changes storage, emits events {
+        Address zero;
+        Hash none;
+        Address issuer = caller.address;
+        AssetRef a = t.asset;
+        if a.kind is Aey or a.kind is Alnt {
+            require a.assetContract is zero otherwise InvalidInput;
+            require a.classId is none otherwise InvalidInput;
+        } else {
+            require a.assetContract is not zero otherwise ZeroAddress;
+            require a.assetContract is not Chain.contract otherwise InvalidInput;
+            if a.kind is Fungible {
+                require a.classId is none otherwise InvalidInput;
+            } else {
+                require a.classId is not none otherwise InvalidInput;
+            }
+        }
+        require t.payee is not zero otherwise ZeroAddress;
+        require t.payee is not Chain.contract otherwise InvalidInput;
+        // An asset never pays itself.
+        require t.payee is not a.assetContract otherwise InvalidInput;
+        if t.recipient is zero {
+            // Anyone may pay an open request, so a stranger paying a little could otherwise
+            // keep the issuer from cancelling it.
+            require not t.allowPartial otherwise InvalidInput;
+        } else {
+            require t.recipient is not issuer otherwise InvalidInput;
+            require t.recipient is not t.payee otherwise InvalidInput;
+            require t.recipient is not Chain.contract otherwise InvalidInput;
+        }
+        require t.amountDue > 0 otherwise ZeroAmount;
+        UInt64 now = Chain.protocolTime;
+        require t.dueAtMs > now otherwise InvalidInput;
+        require t.dueAtMs <= now + MaxTermMs otherwise InvalidInput;
+        if t.expiresAtMs.isSome {
+            require t.expiresAtMs.value >= t.dueAtMs otherwise InvalidInput;
+            require t.expiresAtMs.value <= now + MaxTermMs otherwise InvalidInput;
+        }
+        require t.metadata.digest is not none otherwise InvalidInput;
+        require t.paymentRef is not none otherwise InvalidInput;
+        Hash id = invoiceIdOf(issuer, t.paymentRef);
+        require not invoices.contains(id) otherwise Replay;
+
+        Invoice v;
+        v.issuer = issuer;
+        v.recipient = t.recipient;
+        v.payee = t.payee;
+        v.asset = a;
+        v.amountDue = t.amountDue;
+        v.amountPaid = 0;
+        v.issuedAtMs = now;
+        v.dueAtMs = t.dueAtMs;
+        v.expiresAtMs = t.expiresAtMs;
+        v.metadata = t.metadata;
+        v.paymentRef = t.paymentRef;
+        v.allowPartial = t.allowPartial;
+        v.payments = 0;
+        v.paidAtMs = Nothing;
+        v.state = Issued;
+        invoices.put(id, v);
+        invoiceCount = invoiceCount + 1;
+        emit InvoiceIssued(Standard, ImplVersion, id, issuer, nextSeq(), t.recipient, t.payee,
+            a.kind, a.assetContract, a.classId, t.amountDue, t.dueAtMs, t.allowPartial,
+            t.paymentRef);
+    }
+
+    // The issuer withdraws an invoice nobody has paid anything towards.
+    public function cancelInvoice(Signer caller, Hash id, Hash reason)
+        changes storage, emits events
+    {
+        Invoice v = load(id);
+        require caller.address is v.issuer otherwise Unauthorized;
+        require v.state is not PartiallyPaid otherwise InvoiceHasPayments;
+        require v.state is Issued otherwise InvalidState;
+        v.state = Cancelled;
+        invoices.put(id, v);
+        emit InvoiceCancelled(Standard, ImplVersion, id, caller.address, nextSeq(), reason);
+    }
+
+    // ---- Paying ----
+
+    // An ABS-001 asset or an ABS-004 class, moved by the asset from the caller to the payee.
+    public function payInvoice(Signer caller, Hash id, UInt128 amount)
+        changes storage, emits events, calls contracts
+    {
+        Invoice v = load(id);
+        require v.asset.kind is Fungible or v.asset.kind is MultiClass otherwise InvalidInput;
+        UInt32 n = accept(id, v, caller.address, amount);
+        if v.asset.kind is Fungible {
+            FungibleAsset(v.asset.assetContract).transferFrom(caller.address, v.payee, amount,
+                paymentKey(id, n));
+        } else {
+            Bytes max MaxData noData;
+            MultiAsset(v.asset.assetContract).transferFrom(caller.address, v.payee,
+                v.asset.classId, amount, noData);
+        }
+    }
+
+    // The attached coins are the payment.
+    public function payInvoiceAey(Signer caller, Coins of AEY coins, Hash id)
+        changes storage, receives coins, sends coins, emits events
+    {
+        Invoice v = load(id);
+        require v.asset.kind is Aey otherwise InvalidInput;
+        accept(id, v, caller.address, coins.value);
+        transfer(move coins, v.payee);
+    }
+
+    public function payInvoiceAlnt(Signer caller, Coins of ALnT coins, Hash id)
+        changes storage, receives coins, sends coins, emits events
+    {
+        Invoice v = load(id);
+        require v.asset.kind is Alnt otherwise InvalidInput;
+        accept(id, v, caller.address, coins.value);
+        transfer(move coins, v.payee);
+    }
+
+    // ---- Reads ----
+
+    public view function invoiceIdOf(Address issuer, Hash paymentRef) returns Hash {
+        InvoiceKey k;
+        k.tag = "abs010.invoice";
+        k.chain = Chain.id;
+        k.service = Chain.contract;
+        k.issuer = issuer;
+        k.reference = paymentRef;
+        return hashOf(k);
+    }
+
+    // get_invoice.
+    public view function invoiceOf(Hash id) returns Invoice {
+        return load(id);
+    }
+
+    // The stored state, or Overdue or Lapsed for an open invoice past its due or expiry date.
+    public view function statusOf(Hash id) returns InvoiceState {
+        Invoice v = load(id);
+        if v.state is Paid or v.state is Cancelled {
+            return v.state;
+        }
+        if lapsed(v) {
+            return Lapsed;
+        }
+        if Chain.protocolTime >= v.dueAtMs {
+            return Overdue;
+        }
+        return v.state;
+    }
+
+    // True once the amount due has been paid in full; false for any other invoice or none.
+    public view function verifySettlement(Hash id) returns Boolean {
+        Optional of Invoice found = invoices.get(id);
+        if not found.isSome {
+            return false;
+        }
+        Invoice v = found.value;
+        return v.state is Paid and v.amountPaid is v.amountDue;
+    }
+
+    // The n-th payment towards an invoice, from 1.
+    public view function paymentOf(Hash id, UInt32 n) returns InvoicePayment {
+        Optional of InvoicePayment found = payments.get(paymentKey(id, n));
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    public view function invoiceCountOf() returns UInt64 {
+        return invoiceCount;
+    }
+
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    // ---- Internals ----
+
+    // Checks a payment against the invoice, records it and emits its events before anything
+    // moves (ABS-030 rule 4); returns the payment's number.
+    private function accept(Hash id, Invoice v, Address payer, UInt128 amount) returns UInt32
+        changes storage, emits events
+    {
+        require v.state is Issued or v.state is PartiallyPaid otherwise InvalidState;
+        require not lapsed(v) otherwise Expired;
+        Address zero;
+        if v.recipient is zero {
+            // Paying oneself would mark an invoice settled with nothing received.
+            require payer is not v.issuer otherwise InvalidInput;
+            require payer is not v.payee otherwise InvalidInput;
+        } else {
+            require payer is v.recipient otherwise Unauthorized;
+        }
+        require amount > 0 otherwise ZeroAmount;
+        UInt128 outstanding = v.amountDue - v.amountPaid;
+        require amount <= outstanding otherwise Overpayment;
+        if not v.allowPartial {
+            require amount is outstanding otherwise PartialPaymentNotAllowed;
+        }
+        UInt64 now = Chain.protocolTime;
+        v.amountPaid = v.amountPaid + amount;
+        v.payments = v.payments + 1;
+        if v.amountPaid is v.amountDue {
+            v.state = Paid;
+            v.paidAtMs = some(now);
+        } else {
+            v.state = PartiallyPaid;
+        }
+        invoices.put(id, v);
+        InvoicePayment p;
+        p.payer = payer;
+        p.amount = amount;
+        p.atMs = now;
+        payments.put(paymentKey(id, v.payments), p);
+        emit InvoicePaymentReceived(Standard, ImplVersion, id, payer, nextSeq(), v.payments,
+            amount, v.amountPaid);
+        if v.state is Paid {
+            emit InvoicePaid(Standard, ImplVersion, id, payer, nextSeq(), v.amountDue,
+                v.payments);
+        }
+        return v.payments;
+    }
+
+    private function lapsed(Invoice v) returns Boolean {
+        if v.expiresAtMs.isSome {
+            return Chain.protocolTime >= v.expiresAtMs.value;
+        }
+        return false;
+    }
+
+    private function load(Hash id) returns Invoice {
+        Optional of Invoice found = invoices.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function paymentKey(Hash invoice, UInt32 n) returns Hash {
+        PaymentKey k;
+        k.tag = "abs010.payment";
+        k.invoice = invoice;
+        k.n = n;
+        return hashOf(k);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}
