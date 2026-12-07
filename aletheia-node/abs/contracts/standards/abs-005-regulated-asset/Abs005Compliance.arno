@@ -1,0 +1,1106 @@
+// Abs005Compliance: ABS-005, the compliance controller for regulated assets
+// (docs/abs/standards/ABS-005.md).
+//
+// An ABS-001, ABS-003 or ABS-004 asset deployed with this controller as its `compliance`
+// setting asks it before every transfer, issuance and holder destruction, and moves units by
+// recovery only when this controller tells it to. The controller holds, for the assets its
+// governors register: per-asset restrictions (allow-list only, a per-transfer limit), freezes
+// of accounts with a legal basis and an optional expiry, the allow-list, and recovery orders.
+//
+// Three disjoint sets act by M-of-N approval (architecture section 8): governors register
+// assets, set restrictions, list the authorities whose orders count and replace the sets;
+// compliance officers freeze and unfreeze accounts (and, one at a time, keep the allow-list);
+// recovery agents schedule recoveries. A recovery also needs the order confirmed on chain by a
+// representative of a listed ABS-014 court or regulator, and waits a timelock, during which any
+// one governor or the authority can cancel it. Every action is recorded in each account's
+// history; nothing changes a balance except a recorded transfer at the asset.
+contract Abs005Compliance {
+    version 0.2;
+    uses Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 5;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    constant MaxMembers = 16;
+    constant MaxAuthorities = 16;
+    constant PageSize = 16;
+    constant MinApprovalWindow = 10;
+    constant MinRecoveryDelayMs = 172800000;
+    constant MaxRecoveryDelayMs = 2592000000;
+    // A scheduled recovery may be carried out for 30 days after its delay has run.
+    constant RecoveryValidityMs = 2592000000;
+    constant GovernorSet = 1;
+    constant OfficerSet = 2;
+    constant AgentSet = 3;
+
+    // Why a transfer is refused (`canTransfer`); 0 allows it.
+    constant Allowed = 0;
+    constant ReasonAssetNotRegistered = 1;
+    constant ReasonSenderFrozen = 2;
+    constant ReasonSenderNotEligible = 3;
+    constant ReasonRecipientNotEligible = 4;
+    constant ReasonAboveLimit = 5;
+
+    // History entry kinds.
+    constant KindFrozen = 1;
+    constant KindUnfrozen = 2;
+    constant KindEligible = 3;
+    constant KindIneligible = 4;
+    constant KindRecoveryScheduled = 5;
+    constant KindRecoveredFrom = 6;
+    constant KindRecoveredTo = 7;
+    constant KindRecoveryCancelled = 8;
+
+    enum RecoveryStatus {
+        Scheduled,
+        Executed,
+        Cancelled
+    }
+
+    interface Peer {
+        function absInfo() returns AbsInfo;
+    }
+
+    interface InstitutionRegistry {
+        function isRepresentative(Hash id, Address account, Hash role) returns Boolean;
+    }
+
+    // The recovery routine of each kind of regulated asset; only its controller may call it.
+    interface FungibleAsset {
+        function recover(Signer caller, Address from, Address recipient, UInt128 amount,
+            Hash order);
+    }
+
+    interface UniqueAsset {
+        function recover(Signer caller, Address from, Address recipient, Hash id, Hash order);
+    }
+
+    interface MultiAsset {
+        function recover(Signer caller, Address from, Address recipient, Hash classId,
+            UInt128 amount, Hash order);
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    // Fixed at deployment.
+    record Settings {
+        Text max 64 controllerName;
+        // The ABS-014 registry whose institutions order recoveries.
+        Address institutions;
+        UInt64 recoveryDelayMs;
+    }
+
+    record Roles {
+        List of Address max MaxMembers governors;
+        UInt8 governorThreshold;
+        List of Address max MaxMembers officers;
+        UInt8 officerThreshold;
+        List of Address max MaxMembers agents;
+        UInt8 agentThreshold;
+        UInt64 approvalWindow;
+    }
+
+    record Restriction {
+        // Only accounts on the allow-list may send and receive.
+        Boolean allowListOnly;
+        // The most one transfer may move; Nothing for no limit.
+        Optional of UInt128 maxAmount;
+        Hash basis;
+    }
+
+    record Freeze {
+        Hash basis;
+        UInt64 sinceMs;
+        Optional of UInt64 untilMs;
+    }
+
+    record Verdict {
+        Boolean allowed;
+        UInt16 reason;
+    }
+
+    record Status {
+        Boolean frozen;
+        Optional of Freeze freeze;
+        Boolean eligible;
+        UInt64 historyCount;
+    }
+
+    record Entry {
+        UInt8 kind;
+        Address asset;
+        // The basis digest, or the recovery id.
+        Hash subject;
+        Address actor;
+        UInt64 atMs;
+    }
+
+    record Page {
+        List of Entry max PageSize entries;
+        // The cursor of the next page, if there is one.
+        Optional of UInt64 next;
+    }
+
+    record HistoryKey {
+        Address account;
+        UInt64 index;
+    }
+
+    record AssetListing {
+        Address asset;
+        Boolean listed;
+        Reference basis;
+    }
+
+    record RestrictionChange {
+        Address asset;
+        Boolean allowListOnly;
+        Optional of UInt128 maxAmount;
+        Reference basis;
+    }
+
+    record AuthorityList {
+        List of Hash max MaxAuthorities institutions;
+        Reference basis;
+    }
+
+    record FreezeOrder {
+        Address account;
+        Optional of UInt64 untilMs;
+        Reference basis;
+    }
+
+    record Unfreezing {
+        Address account;
+        Reference basis;
+    }
+
+    record SetChange {
+        UInt8 set;
+        List of Address max MaxMembers members;
+        UInt8 threshold;
+        Reference basis;
+    }
+
+    record RecoveryOrder {
+        Address asset;
+        Address from;
+        Address recipient;
+        // The token (ABS-003) or class (ABS-004); zero for an ABS-001 asset.
+        Hash token;
+        UInt128 amount;
+        // The ABS-014 institution that ordered it, and its order.
+        Hash authority;
+        Reference order;
+        Reference basis;
+    }
+
+    record Recovery {
+        RecoveryOrder order;
+        UInt16 standard;
+        UInt64 readyAtMs;
+        UInt64 expiresAtMs;
+        RecoveryStatus status;
+        Optional of Address confirmedBy;
+    }
+
+    record RecoveryId {
+        Text max 48 tag;
+        UInt32 chain;
+        Address controller;
+        UInt64 seq;
+    }
+
+    record Action {
+        Text max 48 kind;
+        UInt32 chain;
+        Address controller;
+        UInt8 set;
+        UInt64 setEpoch;
+        Hash params;
+        Hash reference;
+    }
+
+    record Approval {
+        UInt8 count;
+        UInt64 firstHeight;
+    }
+
+    record ApprovalKey {
+        Hash action;
+        Address member;
+    }
+
+    record SetAction {
+        UInt8 set;
+        Hash action;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be named here.";
+    error ZeroAmount "ABS 4: The amount must be positive.";
+    error NotFound "ABS 9: No such asset, freeze, recovery or approval.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The recovery's state does not allow this.";
+    error Expired "ABS 12: The approvals or the recovery have expired.";
+    error Replay "ABS 16: This action has already been carried out.";
+    error RoleMissing "ABS 100: The caller does not represent the ordering authority.";
+    error ThresholdNotMet "ABS 102: Not enough approvals.";
+    error TimelockActive "ABS 103: The recovery delay has not run yet.";
+    error SenderFrozen "ABS 5001: The sending account is frozen.";
+    error NotEligible "ABS 5002: The account is not on the asset's allow-list.";
+    error TransferLimitExceeded "ABS 5003: The amount is above the asset's per-transfer limit.";
+    error AssetNotRegistered "ABS 5004: The asset is not registered with this compliance controller.";
+    error AuthorityNotListed "ABS 5005: The institution is not listed as an authority whose orders count.";
+    error OrderNotConfirmed "ABS 5006: The ordering authority has not confirmed the recovery.";
+    error AssetStandardUnsupported "ABS 5007: The asset is not an ABS-001, ABS-003 or ABS-004 asset.";
+
+    event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 set, UInt8 approvals);
+    event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 set, UInt8 approvals);
+    event AssetListed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address asset, UInt16 standard, Boolean listed, Hash basis);
+    event RestrictionSet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address asset, Boolean allowListOnly, Optional of UInt128 maxAmount, Hash basis);
+    event AuthoritiesSet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 count, Hash basis);
+    event AccountFrozen(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address account, Optional of UInt64 untilMs, Hash basis);
+    event AccountUnfrozen(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address account, Hash basis);
+    event EligibilitySet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address account, Boolean eligible, Hash basis);
+    event RecoveryScheduled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address asset, Address from, Address recipient, Hash token, UInt128 amount,
+        Hash authority, Hash order, UInt64 readyAtMs);
+    event RecoveryConfirmed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash authority);
+    event RecoveryCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash basis);
+    event AssetRecovered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address asset, Address from, Address recipient, Hash token, UInt128 amount, Hash order);
+    event MembersReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 set, UInt64 setEpoch, UInt8 threshold, Hash basis);
+
+    private Settings settings;
+    // Registered assets and the standard each implements (1, 3 or 4).
+    private Map of Address to UInt16 assets;
+    private Map of Address to Restriction restrictions;
+    private List of Hash max MaxAuthorities authorities;
+    private Map of Address to Freeze freezes;
+    private Map of Address to Boolean eligible;
+    private Map of Hash to Entry history;
+    private Map of Address to UInt64 historyCounts;
+    private Map of Hash to Recovery recoveries;
+    private UInt64 recoveryCount;
+    private List of Address max MaxMembers governors;
+    private UInt8 governorThreshold;
+    private UInt64 governorEpoch;
+    private List of Address max MaxMembers officers;
+    private UInt8 officerThreshold;
+    private UInt64 officerEpoch;
+    private List of Address max MaxMembers agents;
+    private UInt8 agentThreshold;
+    private UInt64 agentEpoch;
+    private UInt64 approvalWindow;
+    private Map of Hash to Approval approvals;
+    private Map of Hash to Boolean approvedBy;
+    private Map of Hash to Boolean executed;
+    private UInt64 eventSeq;
+    private Hash orderRole;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    constructor(Signer caller, Settings s, Roles r,
+        List of Hash max MaxAuthorities initialAuthorities) changes storage
+    {
+        require s.controllerName.length > 0 otherwise InvalidInput;
+        Address zero;
+        require s.institutions is not zero otherwise ZeroAddress;
+        require s.recoveryDelayMs >= MinRecoveryDelayMs otherwise InvalidInput;
+        require s.recoveryDelayMs <= MaxRecoveryDelayMs otherwise InvalidInput;
+        require r.governors.length > 0 otherwise InvalidInput;
+        checkSet(r.governors, r.governorThreshold);
+        checkSet(r.officers, r.officerThreshold);
+        checkSet(r.agents, r.agentThreshold);
+        checkDisjoint(r.governors, r.officers);
+        checkDisjoint(r.governors, r.agents);
+        checkDisjoint(r.officers, r.agents);
+        require r.approvalWindow >= MinApprovalWindow otherwise InvalidInput;
+        checkAuthorities(initialAuthorities);
+        settings = s;
+        authorities = initialAuthorities;
+        recoveryCount = 0;
+        governors = r.governors;
+        governorThreshold = r.governorThreshold;
+        governorEpoch = 1;
+        officers = r.officers;
+        officerThreshold = r.officerThreshold;
+        officerEpoch = 1;
+        agents = r.agents;
+        agentThreshold = r.agentThreshold;
+        agentEpoch = 1;
+        approvalWindow = r.approvalWindow;
+        eventSeq = 0;
+        orderRole = blake3("abs.role.compliance.order");
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("actionHash(Text max 48,UInt8,Hash,Hash)->Hash");
+        own.add("approvalOf(UInt8,Hash)->Approval");
+        own.add("approve(Signer,Hash)");
+        own.add("assetStandardOf(Address)->UInt16");
+        own.add("authorityList()->List of Hash max 16");
+        own.add("canTransfer(Address,Address,Address,UInt128)->Verdict");
+        own.add("cancelRecovery(Signer,Hash,Reference)");
+        own.add("complianceStatus(Address)->Status");
+        own.add("confirmRecovery(Signer,Hash)");
+        own.add("controllerSettings()->Settings");
+        own.add("enforce(Address,Address,Address,UInt128)->Boolean");
+        own.add("executeRecovery(Signer,Hash)");
+        own.add("freeze(Signer,FreezeOrder,Hash)");
+        own.add("isExecuted(Hash)->Boolean");
+        own.add("listAsset(Signer,AssetListing,Hash)");
+        own.add("membersOf(UInt8)->List of Address max 16");
+        own.add("recoveryIdAt(UInt64)->Hash");
+        own.add("recoveryOf(Hash)->Recovery");
+        own.add("replaceSet(Signer,SetChange,Hash)");
+        own.add("restrictionHistory(Address,UInt64)->Page");
+        own.add("restrictionOf(Address)->Optional of Restriction");
+        own.add("revokeApproval(Signer,Hash)");
+        own.add("scheduleRecovery(Signer,RecoveryOrder,Hash)");
+        own.add("setAuthorities(Signer,AuthorityList,Hash)");
+        own.add("setEligibility(Signer,Address,Boolean,Reference)");
+        own.add("setEpochOf(UInt8)->UInt64");
+        own.add("setRestriction(Signer,RestrictionChange,Hash)");
+        own.add("setThresholdOf(UInt8)->UInt8");
+        own.add("storageLayout()->UInt64");
+        own.add("unfreeze(Signer,Unfreezing,Hash)");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- What assets ask ----
+
+    // can_transfer: whether `asset` may move `amount` from `from` to `recipient`, and if not,
+    // why. `from` is zero for an issuance; `recipient` is zero for a holder's destruction.
+    public view function canTransfer(Address from, Address recipient, Address asset,
+        UInt128 amount) returns Verdict
+    {
+        Verdict v;
+        v.reason = reasonFor(asset, from, recipient, amount);
+        v.allowed = v.reason is Allowed;
+        return v;
+    }
+
+    // What a regulated asset calls before it moves anything: true, or a typed refusal.
+    public view function enforce(Address asset, Address from, Address recipient,
+        UInt128 amount) returns Boolean
+    {
+        UInt16 reason = reasonFor(asset, from, recipient, amount);
+        require reason is not ReasonAssetNotRegistered otherwise AssetNotRegistered;
+        require reason is not ReasonSenderFrozen otherwise SenderFrozen;
+        require reason is not ReasonSenderNotEligible otherwise NotEligible;
+        require reason is not ReasonRecipientNotEligible otherwise NotEligible;
+        require reason is not ReasonAboveLimit otherwise TransferLimitExceeded;
+        return true;
+    }
+
+    // ---- Approvals (architecture section 8) ----
+
+    // The sets are disjoint, so an approval counts in the one set the caller belongs to.
+    public view function actionHash(Text max 48 kind, UInt8 set, Hash params, Hash reference)
+        returns Hash
+    {
+        Action action;
+        action.kind = kind;
+        action.chain = Chain.id;
+        action.controller = Chain.contract;
+        action.set = set;
+        action.setEpoch = setEpochOf(set);
+        action.params = params;
+        action.reference = reference;
+        return hashOf(action);
+    }
+
+    public function approve(Signer caller, Hash action) changes storage, emits events {
+        UInt8 set = setOfMember(caller.address);
+        require not executed.contains(action) otherwise Replay;
+        Hash k = approvalKey(action, caller.address);
+        require not approvedBy.contains(k) otherwise AlreadyExists;
+        Hash slot = setAction(set, action);
+        Approval standing;
+        Optional of Approval found = approvals.get(slot);
+        if found.isSome {
+            standing = found.value;
+            require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+                otherwise Expired;
+        } else {
+            standing.count = 0;
+            standing.firstHeight = UInt64(Chain.height);
+        }
+        standing.count = standing.count + 1;
+        approvals.put(slot, standing);
+        approvedBy.put(k, true);
+        emit ActionApproved(Standard, ImplVersion, action, caller.address, nextSeq(), set,
+            standing.count);
+    }
+
+    public function revokeApproval(Signer caller, Hash action) changes storage, emits events {
+        UInt8 set = setOfMember(caller.address);
+        require not executed.contains(action) otherwise Replay;
+        Hash k = approvalKey(action, caller.address);
+        require approvedBy.contains(k) otherwise NotFound;
+        Hash slot = setAction(set, action);
+        Approval standing = approvals.get(slot).value;
+        standing.count = standing.count - 1;
+        approvedBy.remove(k);
+        if standing.count is 0 {
+            approvals.remove(slot);
+        } else {
+            approvals.put(slot, standing);
+        }
+        emit ApprovalRevoked(Standard, ImplVersion, action, caller.address, nextSeq(), set,
+            standing.count);
+    }
+
+    // ---- Governors ----
+
+    // An asset that names this controller but is not listed can move nothing (fail closed).
+    public function listAsset(Signer caller, AssetListing l, Hash reference)
+        changes storage, emits events, calls contracts
+    {
+        authorise(caller.address, GovernorSet, "abs005.listAsset", hashOf(l), reference);
+        require l.basis.uri.length > 0 otherwise InvalidInput;
+        Address zero;
+        require l.asset is not zero otherwise ZeroAddress;
+        UInt16 standard = 0;
+        if l.listed {
+            require not assets.contains(l.asset) otherwise AlreadyExists;
+            Optional of AbsInfo info = try Peer(l.asset).absInfo();
+            require info.isSome otherwise AssetStandardUnsupported;
+            AbsInfo i = info.value;
+            standard = i.standard;
+            require standard is 1 or standard is 3 or standard is 4
+                otherwise AssetStandardUnsupported;
+            assets.put(l.asset, standard);
+        } else {
+            Optional of UInt16 found = assets.get(l.asset);
+            require found.isSome otherwise NotFound;
+            standard = found.value;
+            assets.remove(l.asset);
+        }
+        Hash none;
+        emit AssetListed(Standard, ImplVersion, none, caller.address, nextSeq(), l.asset,
+            standard, l.listed, l.basis.digest);
+    }
+
+    // set_restriction.
+    public function setRestriction(Signer caller, RestrictionChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, GovernorSet, "abs005.setRestriction", hashOf(c), reference);
+        require c.basis.uri.length > 0 otherwise InvalidInput;
+        require assets.contains(c.asset) otherwise AssetNotRegistered;
+        if c.maxAmount.isSome {
+            require c.maxAmount.value > 0 otherwise InvalidInput;
+        }
+        Restriction rule;
+        rule.allowListOnly = c.allowListOnly;
+        rule.maxAmount = c.maxAmount;
+        rule.basis = c.basis.digest;
+        restrictions.put(c.asset, rule);
+        Hash none;
+        emit RestrictionSet(Standard, ImplVersion, none, caller.address, nextSeq(), c.asset,
+            c.allowListOnly, c.maxAmount, c.basis.digest);
+    }
+
+    public function setAuthorities(Signer caller, AuthorityList a, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, GovernorSet, "abs005.setAuthorities", hashOf(a), reference);
+        require a.basis.uri.length > 0 otherwise InvalidInput;
+        checkAuthorities(a.institutions);
+        authorities = a.institutions;
+        Hash none;
+        emit AuthoritiesSet(Standard, ImplVersion, none, caller.address, nextSeq(),
+            UInt8(a.institutions.length), a.basis.digest);
+    }
+
+    // Replaces one set; the three stay disjoint and the governors are never empty.
+    public function replaceSet(Signer caller, SetChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, GovernorSet, "abs005.replaceSet", hashOf(c), reference);
+        require c.basis.uri.length > 0 otherwise InvalidInput;
+        checkSet(c.members, c.threshold);
+        UInt64 epoch = 0;
+        if c.set is GovernorSet {
+            require c.members.length > 0 otherwise InvalidInput;
+            checkDisjoint(c.members, officers);
+            checkDisjoint(c.members, agents);
+            governors = c.members;
+            governorThreshold = c.threshold;
+            governorEpoch = governorEpoch + 1;
+            epoch = governorEpoch;
+        } else {
+            if c.set is OfficerSet {
+                checkDisjoint(c.members, governors);
+                checkDisjoint(c.members, agents);
+                officers = c.members;
+                officerThreshold = c.threshold;
+                officerEpoch = officerEpoch + 1;
+                epoch = officerEpoch;
+            } else {
+                require c.set is AgentSet otherwise InvalidInput;
+                checkDisjoint(c.members, governors);
+                checkDisjoint(c.members, officers);
+                agents = c.members;
+                agentThreshold = c.threshold;
+                agentEpoch = agentEpoch + 1;
+                epoch = agentEpoch;
+            }
+        }
+        Hash none;
+        emit MembersReplaced(Standard, ImplVersion, none, caller.address, nextSeq(), c.set, epoch,
+            c.threshold, c.basis.digest);
+    }
+
+    // ---- Compliance officers ----
+
+    // freeze(account, legal basis, expiry): the account can send nothing until unfrozen or
+    // until the expiry.
+    public function freeze(Signer caller, FreezeOrder f, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, OfficerSet, "abs005.freeze", hashOf(f), reference);
+        Address zero;
+        require f.account is not zero otherwise ZeroAddress;
+        require f.basis.uri.length > 0 otherwise InvalidInput;
+        if f.untilMs.isSome {
+            require f.untilMs.value > Chain.protocolTime otherwise InvalidInput;
+        }
+        require not isFrozen(f.account) otherwise AlreadyExists;
+        Freeze held;
+        held.basis = f.basis.digest;
+        held.sinceMs = Chain.protocolTime;
+        held.untilMs = f.untilMs;
+        freezes.put(f.account, held);
+        note(f.account, KindFrozen, zero, f.basis.digest, caller.address);
+        Hash none;
+        emit AccountFrozen(Standard, ImplVersion, none, caller.address, nextSeq(), f.account,
+            f.untilMs, f.basis.digest);
+    }
+
+    public function unfreeze(Signer caller, Unfreezing u, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, OfficerSet, "abs005.unfreeze", hashOf(u), reference);
+        require u.basis.uri.length > 0 otherwise InvalidInput;
+        require isFrozen(u.account) otherwise NotFound;
+        freezes.remove(u.account);
+        Address zero;
+        note(u.account, KindUnfrozen, zero, u.basis.digest, caller.address);
+        Hash none;
+        emit AccountUnfrozen(Standard, ImplVersion, none, caller.address, nextSeq(), u.account,
+            u.basis.digest);
+    }
+
+    // Any one officer keeps the allow-list, each change recorded with its basis.
+    public function setEligibility(Signer caller, Address account, Boolean allowed,
+        Reference basis) changes storage, emits events
+    {
+        require isIn(officers, caller.address) otherwise Unauthorized;
+        Address zero;
+        require account is not zero otherwise ZeroAddress;
+        require basis.uri.length > 0 otherwise InvalidInput;
+        UInt8 kind = KindIneligible;
+        if allowed {
+            eligible.put(account, true);
+            kind = KindEligible;
+        } else {
+            eligible.remove(account);
+        }
+        note(account, kind, zero, basis.digest, caller.address);
+        Hash none;
+        emit EligibilitySet(Standard, ImplVersion, none, caller.address, nextSeq(), account,
+            allowed, basis.digest);
+    }
+
+    // ---- Recovery ----
+
+    // Recovery agents M-of-N schedule a recovery ordered by a listed authority; it waits the
+    // recovery delay and the authority's confirmation.
+    public function scheduleRecovery(Signer caller, RecoveryOrder o, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, AgentSet, "abs005.recover", hashOf(o), reference);
+        Optional of UInt16 found = assets.get(o.asset);
+        require found.isSome otherwise AssetNotRegistered;
+        UInt16 standard = found.value;
+        Address zero;
+        Hash none;
+        require o.from is not zero otherwise ZeroAddress;
+        require o.recipient is not zero otherwise ZeroAddress;
+        require o.from is not o.recipient otherwise InvalidInput;
+        require o.recipient is not o.asset otherwise InvalidInput;
+        require o.recipient is not Chain.contract otherwise InvalidInput;
+        require o.amount > 0 otherwise ZeroAmount;
+        if standard is 1 {
+            require o.token is none otherwise InvalidInput;
+        } else {
+            require o.token is not none otherwise InvalidInput;
+        }
+        if standard is 3 {
+            require o.amount is 1 otherwise InvalidInput;
+        }
+        require isListedAuthority(o.authority) otherwise AuthorityNotListed;
+        require o.order.digest is not none otherwise InvalidInput;
+        require o.order.uri.length > 0 otherwise InvalidInput;
+        require o.basis.uri.length > 0 otherwise InvalidInput;
+        recoveryCount = recoveryCount + 1;
+        Hash id = recoveryIdAt(recoveryCount);
+        Recovery r;
+        r.order = o;
+        r.standard = standard;
+        r.readyAtMs = Chain.protocolTime + settings.recoveryDelayMs;
+        r.expiresAtMs = r.readyAtMs + RecoveryValidityMs;
+        r.status = Scheduled;
+        r.confirmedBy = Nothing;
+        recoveries.put(id, r);
+        note(o.from, KindRecoveryScheduled, o.asset, id, caller.address);
+        emit RecoveryScheduled(Standard, ImplVersion, id, caller.address, nextSeq(), o.asset,
+            o.from, o.recipient, o.token, o.amount, o.authority, o.order.digest, r.readyAtMs);
+    }
+
+    // A representative of the ordering authority (ABS-014 role abs.role.compliance.order)
+    // confirms that the order is genuine and in force.
+    public function confirmRecovery(Signer caller, Hash id)
+        changes storage, emits events, calls contracts
+    {
+        Recovery r = loadRecovery(id);
+        require r.status is Scheduled otherwise InvalidState;
+        require not r.confirmedBy.isSome otherwise AlreadyExists;
+        require Chain.protocolTime < r.expiresAtMs otherwise Expired;
+        requireAuthority(r.order.authority, caller.address);
+        r.confirmedBy = some(caller.address);
+        recoveries.put(id, r);
+        emit RecoveryConfirmed(Standard, ImplVersion, id, caller.address, nextSeq(),
+            r.order.authority);
+    }
+
+    // Any one governor, or a representative of the ordering authority.
+    public function cancelRecovery(Signer caller, Hash id, Reference basis)
+        changes storage, emits events, calls contracts
+    {
+        Recovery r = loadRecovery(id);
+        require r.status is Scheduled otherwise InvalidState;
+        require basis.uri.length > 0 otherwise InvalidInput;
+        if not isIn(governors, caller.address) {
+            requireAuthority(r.order.authority, caller.address);
+        }
+        r.status = Cancelled;
+        recoveries.put(id, r);
+        note(r.order.from, KindRecoveryCancelled, r.order.asset, id, caller.address);
+        emit RecoveryCancelled(Standard, ImplVersion, id, caller.address, nextSeq(),
+            basis.digest);
+    }
+
+    // Anyone, once confirmed and after the delay: the asset moves the units, recorded there as
+    // a transfer and here in both accounts' histories.
+    public function executeRecovery(Signer caller, Hash id)
+        changes storage, emits events, calls contracts
+    {
+        Recovery r = loadRecovery(id);
+        require r.status is Scheduled otherwise InvalidState;
+        require r.confirmedBy.isSome otherwise OrderNotConfirmed;
+        require Chain.protocolTime >= r.readyAtMs otherwise TimelockActive;
+        require Chain.protocolTime < r.expiresAtMs otherwise Expired;
+        RecoveryOrder o = r.order;
+        require assets.contains(o.asset) otherwise AssetNotRegistered;
+        r.status = Executed;
+        recoveries.put(id, r);
+        note(o.from, KindRecoveredFrom, o.asset, id, caller.address);
+        note(o.recipient, KindRecoveredTo, o.asset, id, caller.address);
+        emit AssetRecovered(Standard, ImplVersion, id, caller.address, nextSeq(), o.asset, o.from,
+            o.recipient, o.token, o.amount, o.order.digest);
+        if r.standard is 1 {
+            FungibleAsset(o.asset).recover(o.from, o.recipient, o.amount, id);
+        } else {
+            if r.standard is 3 {
+                UniqueAsset(o.asset).recover(o.from, o.recipient, o.token, id);
+            } else {
+                MultiAsset(o.asset).recover(o.from, o.recipient, o.token, o.amount, id);
+            }
+        }
+    }
+
+    // ---- Reads ----
+
+    public view function controllerSettings() returns Settings {
+        return settings;
+    }
+
+    // 0 if the asset is not registered.
+    public view function assetStandardOf(Address asset) returns UInt16 {
+        Optional of UInt16 found = assets.get(asset);
+        if found.isSome {
+            return found.value;
+        }
+        return 0;
+    }
+
+    public view function restrictionOf(Address asset) returns Optional of Restriction {
+        return restrictions.get(asset);
+    }
+
+    public view function authorityList() returns List of Hash max MaxAuthorities {
+        return authorities;
+    }
+
+    // compliance_status.
+    public view function complianceStatus(Address account) returns Status {
+        Status s;
+        s.frozen = isFrozen(account);
+        s.freeze = freezes.get(account);
+        s.eligible = eligible.contains(account);
+        s.historyCount = historyCountOf(account);
+        return s;
+    }
+
+    // restriction_history: up to 16 entries from `cursor` (0 for the first page).
+    public view function restrictionHistory(Address account, UInt64 cursor) returns Page {
+        Page p;
+        UInt64 count = historyCountOf(account);
+        UInt64 at = cursor;
+        UInt64 taken = 0;
+        while at < count and taken < PageSize at most 16 times {
+            p.entries.add(history.get(historyKey(account, at)).value);
+            at = at + 1;
+            taken = taken + 1;
+        }
+        if at < count {
+            p.next = some(at);
+        } else {
+            p.next = Nothing;
+        }
+        return p;
+    }
+
+    public view function recoveryOf(Hash id) returns Recovery {
+        return loadRecovery(id);
+    }
+
+    // The id of the n-th recovery scheduled (from 1).
+    public view function recoveryIdAt(UInt64 n) returns Hash {
+        RecoveryId seed;
+        seed.tag = "abs005.recovery";
+        seed.chain = Chain.id;
+        seed.controller = Chain.contract;
+        seed.seq = n;
+        return hashOf(seed);
+    }
+
+    public view function membersOf(UInt8 set) returns List of Address max MaxMembers {
+        if set is OfficerSet {
+            return officers;
+        }
+        if set is AgentSet {
+            return agents;
+        }
+        return governors;
+    }
+
+    public view function setThresholdOf(UInt8 set) returns UInt8 {
+        if set is OfficerSet {
+            return officerThreshold;
+        }
+        if set is AgentSet {
+            return agentThreshold;
+        }
+        return governorThreshold;
+    }
+
+    public view function setEpochOf(UInt8 set) returns UInt64 {
+        if set is OfficerSet {
+            return officerEpoch;
+        }
+        if set is AgentSet {
+            return agentEpoch;
+        }
+        return governorEpoch;
+    }
+
+    public view function approvalOf(UInt8 set, Hash action) returns Approval {
+        Optional of Approval found = approvals.get(setAction(set, action));
+        if found.isSome {
+            return found.value;
+        }
+        Approval none;
+        return none;
+    }
+
+    public view function isExecuted(Hash action) returns Boolean {
+        return executed.contains(action);
+    }
+
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    // ---- Internals ----
+
+    private function reasonFor(Address asset, Address from, Address recipient, UInt128 amount)
+        returns UInt16
+    {
+        if not assets.contains(asset) {
+            return ReasonAssetNotRegistered;
+        }
+        Address zero;
+        if from is not zero and isFrozen(from) {
+            return ReasonSenderFrozen;
+        }
+        Optional of Restriction found = restrictions.get(asset);
+        if not found.isSome {
+            return Allowed;
+        }
+        Restriction rule = found.value;
+        if rule.allowListOnly {
+            if from is not zero and not eligible.contains(from) {
+                return ReasonSenderNotEligible;
+            }
+            if recipient is not zero and not eligible.contains(recipient) {
+                return ReasonRecipientNotEligible;
+            }
+        }
+        if rule.maxAmount.isSome and from is not zero and recipient is not zero {
+            if amount > rule.maxAmount.value {
+                return ReasonAboveLimit;
+            }
+        }
+        return Allowed;
+    }
+
+    private function isFrozen(Address account) returns Boolean {
+        Optional of Freeze found = freezes.get(account);
+        if not found.isSome {
+            return false;
+        }
+        Freeze f = found.value;
+        if f.untilMs.isSome {
+            return Chain.protocolTime < f.untilMs.value;
+        }
+        return true;
+    }
+
+    private function isListedAuthority(Hash institution) returns Boolean {
+        for each listed in authorities {
+            if listed is institution {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function requireAuthority(Hash institution, Address account) calls contracts {
+        require isListedAuthority(institution) otherwise AuthorityNotListed;
+        Boolean represents = InstitutionRegistry(settings.institutions).isRepresentative(
+            institution, account, orderRole);
+        require represents otherwise RoleMissing;
+    }
+
+    private function loadRecovery(Hash id) returns Recovery {
+        Optional of Recovery found = recoveries.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function note(Address account, UInt8 kind, Address asset, Hash subject,
+        Address actor) changes storage
+    {
+        Entry e;
+        e.kind = kind;
+        e.asset = asset;
+        e.subject = subject;
+        e.actor = actor;
+        e.atMs = Chain.protocolTime;
+        UInt64 n = historyCountOf(account);
+        history.put(historyKey(account, n), e);
+        historyCounts.put(account, n + 1);
+    }
+
+    private function historyCountOf(Address account) returns UInt64 {
+        Optional of UInt64 found = historyCounts.get(account);
+        if found.isSome {
+            return found.value;
+        }
+        return 0;
+    }
+
+    private function historyKey(Address account, UInt64 index) returns Hash {
+        HistoryKey k;
+        k.account = account;
+        k.index = index;
+        return hashOf(k);
+    }
+
+    private function checkAuthorities(List of Hash max MaxAuthorities list) {
+        Hash none;
+        UInt64 i = 0;
+        for each institution in list {
+            i = i + 1;
+            require institution is not none otherwise InvalidInput;
+            UInt64 j = 0;
+            for each other in list {
+                j = j + 1;
+                if j > i {
+                    require institution is not other otherwise AlreadyExists;
+                }
+            }
+        }
+    }
+
+    private function authorise(Address caller, UInt8 set, Text max 48 kind, Hash params,
+        Hash reference) changes storage
+    {
+        UInt8 needed = setThresholdOf(set);
+        require needed > 0 otherwise Unauthorized;
+        require isIn(membersOf(set), caller) otherwise Unauthorized;
+        Hash action = actionHash(kind, set, params, reference);
+        require not executed.contains(action) otherwise Replay;
+        Hash slot = setAction(set, action);
+        Optional of Approval found = approvals.get(slot);
+        require found.isSome otherwise ThresholdNotMet;
+        Approval standing = found.value;
+        require standing.count >= needed otherwise ThresholdNotMet;
+        require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+            otherwise Expired;
+        executed.put(action, true);
+        approvals.remove(slot);
+    }
+
+    private function setOfMember(Address account) returns UInt8 {
+        if isIn(governors, account) {
+            return GovernorSet;
+        }
+        if isIn(officers, account) {
+            return OfficerSet;
+        }
+        require isIn(agents, account) otherwise Unauthorized;
+        return AgentSet;
+    }
+
+    private function isIn(List of Address max MaxMembers set, Address account) returns Boolean {
+        for each member in set {
+            if member is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function setAction(UInt8 set, Hash action) returns Hash {
+        SetAction a;
+        a.set = set;
+        a.action = action;
+        return hashOf(a);
+    }
+
+    private function approvalKey(Hash action, Address member) returns Hash {
+        ApprovalKey key;
+        key.action = action;
+        key.member = member;
+        return hashOf(key);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    // Empty with threshold 0 (the set's powers unused), or 1 <= threshold <= members, all
+    // distinct and non-zero.
+    private function checkSet(List of Address max MaxMembers set, UInt8 m) {
+        if set.length is 0 {
+            require m is 0 otherwise InvalidInput;
+        } else {
+            require m >= 1 otherwise InvalidInput;
+        }
+        require UInt64(m) <= set.length otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each member in set {
+            i = i + 1;
+            require member is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in set {
+                j = j + 1;
+                if j > i {
+                    require member is not other otherwise AlreadyExists;
+                }
+            }
+        }
+    }
+
+    private function checkDisjoint(List of Address max MaxMembers a,
+        List of Address max MaxMembers b)
+    {
+        for each member in a {
+            require not isIn(b, member) otherwise InvalidInput;
+        }
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

@@ -11,14 +11,18 @@
 // deployment allows it); the governors administer (replace either set, renounce issuance, and
 // retire the asset to a successor after a delay any one governor can stop). A deployment with
 // no issuers has a fixed supply; one with no governors can never change hands or retire.
+//
+// A regulated asset (ABS-005) names its compliance controller at deployment: every transfer,
+// issuance and holder destruction is screened by the controller first, and the controller alone
+// can move units by a recovery order.
 contract Abs001FungibleAsset {
     version 0.2;
     uses Auth, Chain, Crypto, Contracts;
 
     constant Standard = 1;
-    // 1.0.0, packed major << 32 | minor << 16 | patch.
-    constant SpecVersion = 4294967296;
-    constant ImplVersion = 4294967296;
+    // 1.1.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4295032832;
+    constant ImplVersion = 4295032832;
     constant LayoutVersion = 1;
 
     constant MaxMembers = 16;
@@ -45,6 +49,12 @@ contract Abs001FungibleAsset {
         function release(Signer caller, Address holder, UInt128 amount);
     }
 
+    // ABS-005: the compliance controller of a regulated asset.
+    interface Compliance {
+        function enforce(Address asset, Address from, Address recipient, UInt128 amount)
+            returns Boolean;
+    }
+
     record Reference {
         Hash digest;
         Text max 200 uri;
@@ -65,6 +75,8 @@ contract Abs001FungibleAsset {
         Boolean holderDestroy;
         // The issuers may destroy units of any holder, with a basis, by M-of-N.
         Boolean authorityDestroy;
+        // ABS-005: the compliance controller; Nothing for an unregulated asset.
+        Optional of Address compliance;
     }
 
     record Roles {
@@ -179,14 +191,15 @@ contract Abs001FungibleAsset {
     error Replay "ABS 16: This reference or action has already been used.";
     error InsufficientBalance "ABS 17: The holder does not hold enough.";
     error InsufficientAllowance "ABS 18: The allowance does not cover the amount.";
+    error Unsupported "ABS 20: The asset has no compliance controller.";
     error ThresholdNotMet "ABS 102: Not enough approvals.";
     error TimelockActive "ABS 103: The retirement delay has not run yet.";
     error AllowanceChanged "ABS 1001: The allowance is not the value the caller expected.";
     error SupplyCapExceeded "ABS 1002: The supply would exceed the asset's cap.";
-    error AssetRetired "ABS 1003: The asset has been retired recipient its successor.";
+    error AssetRetired "ABS 1003: The asset has been retired to its successor.";
     error IssuanceDisabled "ABS 1004: The asset has no issuance capability.";
     error DestructionDisabled "ABS 1005: The asset does not allow this destruction.";
-    error SelfTransfer "ABS 1006: The asset refuses transfers recipient the sender.";
+    error SelfTransfer "ABS 1006: The asset refuses transfers to the sender.";
     error SuccessorUnverified "ABS 1007: The successor is not an ABS-001 asset with the code named that succeeds this one.";
 
     event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
@@ -215,6 +228,8 @@ contract Abs001FungibleAsset {
         Address holder, UInt128 amount);
     event Migrated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
         Address holder, UInt128 amount);
+    event Recovered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address from, Address recipient, UInt128 amount);
     event PredecessorRetired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, Address predecessor);
 
@@ -267,6 +282,10 @@ contract Abs001FungibleAsset {
         Address zero;
         if predecessorAsset.isSome {
             require predecessorAsset.value is not zero otherwise ZeroAddress;
+        }
+        if s.compliance.isSome {
+            require s.compliance.value is not zero otherwise ZeroAddress;
+            require codeHashOf(s.compliance.value).isSome otherwise InvalidInput;
         }
         settings = s;
         supply = 0;
@@ -322,6 +341,7 @@ contract Abs001FungibleAsset {
         own.add("name()->Text max 64");
         own.add("pendingRetirementOf()->Optional of PendingRetirement");
         own.add("predecessorOf()->Optional of Address");
+        own.add("recover(Signer,Address,Address,UInt128,Hash)");
         own.add("release(Signer,Address,UInt128)");
         own.add("renounceIssuance(Signer,Renunciation,Hash)");
         own.add("replaceGovernors(Signer,MemberChange,Hash)");
@@ -359,9 +379,10 @@ contract Abs001FungibleAsset {
 
     // `ref`, if not zero, is the caller's own reference for the transfer; each is used once.
     public function transferTo(Signer caller, Address recipient, UInt128 amount, Hash ref)
-        changes storage, emits events
+        changes storage, emits events, calls contracts
     {
         requireLive();
+        screen(caller.address, recipient, amount);
         useRef(caller.address, ref);
         shift(caller.address, recipient, amount, ref, caller.address);
     }
@@ -369,9 +390,10 @@ contract Abs001FungibleAsset {
     // Spends exactly `amount` of the holder's allowance to the caller, unless the allowance is
     // unlimited and the deployment allows that.
     public function transferFrom(Signer caller, Address holder, Address recipient, UInt128 amount,
-        Hash ref) changes storage, emits events
+        Hash ref) changes storage, emits events, calls contracts
     {
         requireLive();
+        screen(holder, recipient, amount);
         useRef(caller.address, ref);
         Hash key = allowanceKey(holder, caller.address);
         UInt128 allowed = allowance(holder, caller.address);
@@ -412,15 +434,34 @@ contract Abs001FungibleAsset {
     }
 
     public function destroy(Signer caller, UInt128 amount, Hash ref)
-        changes storage, emits events
+        changes storage, emits events, calls contracts
     {
         requireLive();
         require settings.holderDestroy otherwise DestructionDisabled;
+        Address zero;
+        screen(caller.address, zero, amount);
         useRef(caller.address, ref);
         debit(caller.address, amount);
         Hash none;
         emit Destroyed(Standard, ImplVersion, ref, caller.address, nextSeq(), caller.address,
             amount, false, none);
+    }
+
+    // ---- Regulated assets (ABS-005) ----
+
+    // Moves units by recovery order of the compliance controller, its only caller. Allowances,
+    // freezes and the allow-list do not apply; the move is recorded as a transfer whose subject
+    // is the controller's recovery id.
+    public function recover(Signer caller, Address from, Address recipient, UInt128 amount,
+        Hash order) changes storage, emits events
+    {
+        require settings.compliance.isSome otherwise Unsupported;
+        Address controller = settings.compliance.value;
+        require caller.address is controller otherwise Unauthorized;
+        requireLive();
+        shift(from, recipient, amount, order, caller.address);
+        emit Recovered(Standard, ImplVersion, order, caller.address, nextSeq(), from, recipient,
+            amount);
     }
 
     // ---- Approvals (architecture section 8) ----
@@ -484,13 +525,15 @@ contract Abs001FungibleAsset {
     // ---- Issuers ----
 
     public function issue(Signer caller, Issuance i, Hash reference)
-        changes storage, emits events
+        changes storage, emits events, calls contracts
     {
         requireLive();
         require issuers.length > 0 otherwise IssuanceDisabled;
         authorise(caller.address, IssuerSet, "abs001.issue", hashOf(i), reference);
         require i.amount > 0 otherwise ZeroAmount;
         require i.basis.uri.length > 0 otherwise InvalidInput;
+        Address zero;
+        screen(zero, i.recipient, i.amount);
         credit(i.recipient, i.amount);
         emit Issued(Standard, ImplVersion, i.ref, caller.address, nextSeq(), i.recipient, i.amount,
             i.basis.digest);
@@ -778,6 +821,17 @@ contract Abs001FungibleAsset {
 
     private function requireLive() {
         require not successor.isSome otherwise AssetRetired;
+    }
+
+    // A regulated asset asks its controller; a refusal there is the caller's typed refusal
+    // (ADR-081). `from` is zero for issuance, `recipient` zero for destruction.
+    private function screen(Address from, Address recipient, UInt128 amount) calls contracts {
+        if settings.compliance.isSome {
+            Address controller = settings.compliance.value;
+            Boolean allowed = Compliance(controller).enforce(Chain.contract, from, recipient,
+                amount);
+            require allowed otherwise Unauthorized;
+        }
     }
 
     private function shift(Address from, Address recipient, UInt128 amount, Hash ref, Address actor)

@@ -12,14 +12,18 @@
 // replace either set, renounce issuance, and retire the contract to a successor after a delay
 // any one governor can stop. Holders then move to the successor, owner by owner and class by
 // class; each class is copied there the first time it is claimed.
+//
+// A regulated contract (ABS-005) names its compliance controller at deployment: every transfer
+// (each batch item), issuance and owner's destruction is screened by the controller first, and
+// the controller alone can move units by a recovery order.
 contract Abs004MultiAsset {
     version 0.2;
     uses Auth, Chain, Crypto, Contracts;
 
     constant Standard = 4;
-    // 1.0.0, packed major << 32 | minor << 16 | patch.
-    constant SpecVersion = 4294967296;
-    constant ImplVersion = 4294967296;
+    // 1.1.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4295032832;
+    constant ImplVersion = 4295032832;
     constant LayoutVersion = 1;
 
     constant MaxMembers = 16;
@@ -61,6 +65,12 @@ contract Abs004MultiAsset {
         function release(Signer caller, Address owner, Hash classId, UInt128 amount);
     }
 
+    // ABS-005: the compliance controller of a regulated contract.
+    interface Compliance {
+        function enforce(Address asset, Address from, Address recipient, UInt128 amount)
+            returns Boolean;
+    }
+
     record Reference {
         Hash digest;
         Text max 200 uri;
@@ -74,6 +84,8 @@ contract Abs004MultiAsset {
         Boolean holderDestroy;
         // The issuers may destroy any owner's units, with a basis, by M-of-N.
         Boolean authorityDestroy;
+        // ABS-005: the compliance controller; Nothing for an unregulated contract.
+        Optional of Address compliance;
     }
 
     record Roles {
@@ -210,6 +222,7 @@ contract Abs004MultiAsset {
     error Expired "ABS 12: The approvals have expired.";
     error Replay "ABS 16: This action has already been carried out.";
     error InsufficientBalance "ABS 17: The balance is below the amount.";
+    error Unsupported "ABS 20: The contract has no compliance controller.";
     error ThresholdNotMet "ABS 102: Not enough approvals.";
     error TimelockActive "ABS 103: The retirement delay has not run yet.";
     error ClassIdUsed "ABS 4001: This class id has been used before; class ids are never reused.";
@@ -252,6 +265,8 @@ contract Abs004MultiAsset {
         Address predecessor, UInt128 outstanding);
     event Migrated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
         Address owner, UInt128 amount);
+    event Recovered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address from, Address recipient, UInt128 amount, Hash order);
     event PredecessorRetired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, Address predecessor);
 
@@ -298,6 +313,10 @@ contract Abs004MultiAsset {
         Address zero;
         if predecessorRegistry.isSome {
             require predecessorRegistry.value is not zero otherwise ZeroAddress;
+        }
+        if s.compliance.isSome {
+            require s.compliance.value is not zero otherwise ZeroAddress;
+            require codeHashOf(s.compliance.value).isSome otherwise InvalidInput;
         }
         settings = s;
         classCount = 0;
@@ -354,6 +373,7 @@ contract Abs004MultiAsset {
         own.add("pendingRetirementOf()->Optional of PendingRetirement");
         own.add("predecessorOf()->Optional of Address");
         own.add("receiverInterface()->Hash");
+        own.add("recover(Signer,Address,Address,Hash,UInt128,Hash)");
         own.add("release(Signer,Address,Hash,UInt128)");
         own.add("renounceIssuance(Signer,Renunciation,Hash)");
         own.add("replaceGovernors(Signer,MemberChange,Hash)");
@@ -395,6 +415,7 @@ contract Abs004MultiAsset {
         Bytes max MaxData data) changes storage, emits events, calls contracts
     {
         requireLive();
+        screen(caller.address, recipient, amount);
         shift(caller.address, caller.address, recipient, classId, amount);
         deliverOne(caller.address, caller.address, recipient, classId, amount, data);
     }
@@ -405,6 +426,7 @@ contract Abs004MultiAsset {
     {
         requireLive();
         requireMayMove(from, caller.address);
+        screen(from, recipient, amount);
         shift(caller.address, from, recipient, classId, amount);
         deliverOne(caller.address, from, recipient, classId, amount, data);
     }
@@ -448,14 +470,33 @@ contract Abs004MultiAsset {
     }
 
     public function destroy(Signer caller, Hash classId, UInt128 amount)
-        changes storage, emits events
+        changes storage, emits events, calls contracts
     {
         requireLive();
         require settings.holderDestroy otherwise DestructionNotAllowed;
+        Address zero;
+        screen(caller.address, zero, amount);
         debit(caller.address, classId, amount);
         Hash none;
         emit Destroyed(Standard, ImplVersion, classId, caller.address, nextSeq(), caller.address,
             amount, false, none);
+    }
+
+    // ---- Regulated contracts (ABS-005) ----
+
+    // Moves units by recovery order of the compliance controller, its only caller. Operators,
+    // freezes and the allow-list do not apply, and no receiver is asked; the move is recorded as
+    // a transfer.
+    public function recover(Signer caller, Address from, Address recipient, Hash classId,
+        UInt128 amount, Hash order) changes storage, emits events
+    {
+        require settings.compliance.isSome otherwise Unsupported;
+        Address controller = settings.compliance.value;
+        require caller.address is controller otherwise Unauthorized;
+        requireLive();
+        shift(caller.address, from, recipient, classId, amount);
+        emit Recovered(Standard, ImplVersion, classId, caller.address, nextSeq(), from, recipient,
+            amount, order);
     }
 
     // ---- Approvals (architecture section 8) ----
@@ -571,6 +612,7 @@ contract Abs004MultiAsset {
         Address zero;
         require i.recipient is not zero otherwise ZeroAddress;
         require i.recipient is not Chain.contract otherwise InvalidInput;
+        screen(zero, i.recipient, i.amount);
         ClassInfo info = loadClass(i.classId);
         require i.amount <= ceiling() - info.issued otherwise Overflow;
         require i.amount <= ceiling() - info.supply - unclaimedOf(i.classId)
@@ -889,6 +931,17 @@ contract Abs004MultiAsset {
         require not successor.isSome otherwise RegistryRetired;
     }
 
+    // A regulated contract asks its controller; a refusal there is the caller's typed refusal
+    // (ADR-081). `from` is zero for issuance, `recipient` zero for destruction.
+    private function screen(Address from, Address recipient, UInt128 amount) calls contracts {
+        if settings.compliance.isSome {
+            Address controller = settings.compliance.value;
+            Boolean allowed = Compliance(controller).enforce(Chain.contract, from, recipient,
+                amount);
+            require allowed otherwise Unauthorized;
+        }
+    }
+
     // A successor creates and issues only once its predecessor can do neither, so no class id
     // is used in both and copied classes keep their caps.
     private function requireIssuingHere() {
@@ -924,7 +977,7 @@ contract Abs004MultiAsset {
 
     private function shiftBatch(Address actor, Address from, Address recipient,
         List of Hash max MaxBatch classIds, List of UInt128 max MaxBatch amounts)
-        changes storage, emits events
+        changes storage, emits events, calls contracts
     {
         require classIds.length > 0 otherwise BatchMismatch;
         require classIds.length is amounts.length otherwise BatchMismatch;
@@ -933,6 +986,7 @@ contract Abs004MultiAsset {
             UInt64 j = 0;
             for each amount in amounts {
                 if j is i {
+                    screen(from, recipient, amount);
                     shift(actor, from, recipient, classId, amount);
                 }
                 j = j + 1;

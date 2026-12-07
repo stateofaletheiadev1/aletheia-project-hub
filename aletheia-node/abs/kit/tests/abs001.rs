@@ -94,6 +94,7 @@ struct Config {
     unlimited: bool,
     holder_destroy: bool,
     authority_destroy: bool,
+    compliance: Option<[u8; 20]>,
     governors: Vec<[u8; 20]>,
     governor_threshold: u8,
     issuers: Vec<[u8; 20]>,
@@ -116,6 +117,10 @@ impl Config {
             .boolean(self.unlimited)
             .boolean(self.holder_destroy)
             .boolean(self.authority_destroy);
+        match self.compliance {
+            Some(c) => e.some().address(&c),
+            None => e.nothing(),
+        };
         e.finish()
     }
 
@@ -231,6 +236,7 @@ fn base_config(net: &aletheia_test_harness::Devnet) -> Config {
         unlimited: true,
         holder_destroy: true,
         authority_destroy: true,
+        compliance: None,
         governors: vec![a(G1), a(G2), a(G3)],
         governor_threshold: 2,
         issuers: vec![a(I1), a(I2), a(I3)],
@@ -405,8 +411,8 @@ fn c01_deploys_with_its_settings_conventions_and_interfaces() {
     assert_eq!(w.view("predecessorOf", Vec::new()), vec![0]);
     let mut info = Encoder::new();
     info.u16(1)
-        .u64(1 << 32)
-        .u64(1 << 32)
+        .u64((1 << 32) | (1 << 16))
+        .u64((1 << 32) | (1 << 16))
         .count(2)
         .hash(&interface::core_id())
         .hash(&interface::standard_id(&w.package, 1, 1).unwrap());

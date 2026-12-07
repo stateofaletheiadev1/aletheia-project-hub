@@ -12,14 +12,18 @@
 // minters mint (and burn, where the deployment allows it); the governors replace either set,
 // renounce minting, and retire the collection to a successor after a delay any one governor can
 // stop. Holders then move their tokens to the successor with the same ids and references.
+//
+// A regulated collection (ABS-005) names its compliance controller at deployment: every
+// transfer, mint and owner's burn is screened by the controller first, and the controller alone
+// can move a token by a recovery order.
 contract Abs003NonFungibleAsset {
     version 0.2;
     uses Auth, Chain, Crypto, Contracts;
 
     constant Standard = 3;
-    // 1.0.0, packed major << 32 | minor << 16 | patch.
-    constant SpecVersion = 4294967296;
-    constant ImplVersion = 4294967296;
+    // 1.1.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4295032832;
+    constant ImplVersion = 4295032832;
     constant LayoutVersion = 1;
 
     constant MaxMembers = 16;
@@ -52,6 +56,12 @@ contract Abs003NonFungibleAsset {
         function release(Signer caller, Hash id);
     }
 
+    // ABS-005: the compliance controller of a regulated collection.
+    interface Compliance {
+        function enforce(Address asset, Address from, Address recipient, UInt128 amount)
+            returns Boolean;
+    }
+
     record Reference {
         Hash digest;
         Text max 200 uri;
@@ -68,6 +78,8 @@ contract Abs003NonFungibleAsset {
         Boolean holderBurn;
         // The minters may burn any token, with a basis, by M-of-N.
         Boolean authorityBurn;
+        // ABS-005: the compliance controller; Nothing for an unregulated collection.
+        Optional of Address compliance;
     }
 
     record Roles {
@@ -176,6 +188,7 @@ contract Abs003NonFungibleAsset {
     error InvalidState "ABS 11: The collection's state does not allow this.";
     error Expired "ABS 12: The approvals have expired.";
     error Replay "ABS 16: This action has already been carried out.";
+    error Unsupported "ABS 20: The collection has no compliance controller.";
     error ThresholdNotMet "ABS 102: Not enough approvals.";
     error TimelockActive "ABS 103: The retirement delay has not run yet.";
     error TokenIdUsed "ABS 3001: This id has been minted before; ids are never reused.";
@@ -214,6 +227,8 @@ contract Abs003NonFungibleAsset {
         Address owner);
     event NftMigrated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
         Address owner);
+    event NftRecovered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address from, Address recipient, Hash order);
     event PredecessorRetired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, Address predecessor);
 
@@ -268,6 +283,10 @@ contract Abs003NonFungibleAsset {
         Address zero;
         if predecessorCollection.isSome {
             require predecessorCollection.value is not zero otherwise ZeroAddress;
+        }
+        if s.compliance.isSome {
+            require s.compliance.value is not zero otherwise ZeroAddress;
+            require codeHashOf(s.compliance.value).isSome otherwise InvalidInput;
         }
         settings = s;
         liveCount = 0;
@@ -324,6 +343,7 @@ contract Abs003NonFungibleAsset {
         own.add("pendingRetirementOf()->Optional of PendingRetirement");
         own.add("predecessorOf()->Optional of Address");
         own.add("receiverInterface()->Hash");
+        own.add("recover(Signer,Address,Address,Hash,Hash)");
         own.add("release(Signer,Hash)");
         own.add("renounceMinting(Signer,Renunciation,Hash)");
         own.add("replaceGovernors(Signer,MemberChange,Hash)");
@@ -365,22 +385,24 @@ contract Abs003NonFungibleAsset {
     // ---- Owners ----
 
     public function transferTo(Signer caller, Address recipient, Hash id)
-        changes storage, emits events
+        changes storage, emits events, calls contracts
     {
         requireLive();
         Token t = load(id);
         require t.owner is caller.address otherwise Unauthorized;
+        screen(t.owner, recipient);
         shift(t, id, recipient, caller.address, false);
     }
 
     // By the owner, the token's approved address, or an operator of the owner.
     public function transferFrom(Signer caller, Address from, Address recipient, Hash id)
-        changes storage, emits events
+        changes storage, emits events, calls contracts
     {
         requireLive();
         Token t = load(id);
         require t.owner is from otherwise InvalidInput;
         requireMayMove(t, id, caller.address);
+        screen(t.owner, recipient);
         shift(t, id, recipient, caller.address, false);
     }
 
@@ -391,6 +413,7 @@ contract Abs003NonFungibleAsset {
         Token t = load(id);
         require t.owner is caller.address otherwise Unauthorized;
         Address from = t.owner;
+        screen(from, recipient);
         shift(t, id, recipient, caller.address, true);
         deliver(caller.address, from, recipient, id, data);
     }
@@ -402,6 +425,7 @@ contract Abs003NonFungibleAsset {
         Token t = load(id);
         require t.owner is from otherwise InvalidInput;
         requireMayMove(t, id, caller.address);
+        screen(from, recipient);
         shift(t, id, recipient, caller.address, true);
         deliver(caller.address, from, recipient, id, data);
     }
@@ -444,15 +468,38 @@ contract Abs003NonFungibleAsset {
             approved);
     }
 
-    public function burn(Signer caller, Hash id) changes storage, emits events {
+    public function burn(Signer caller, Hash id)
+        changes storage, emits events, calls contracts
+    {
         requireLive();
         require settings.holderBurn otherwise BurnDisabled;
         Token t = load(id);
         require t.owner is caller.address otherwise Unauthorized;
+        Address zero;
+        screen(t.owner, zero);
         remove(id, t.owner);
         Hash none;
         emit NftBurned(Standard, ImplVersion, id, caller.address, nextSeq(), t.owner, false,
             none);
+    }
+
+    // ---- Regulated collections (ABS-005) ----
+
+    // Moves a token by recovery order of the compliance controller, its only caller. Approvals,
+    // freezes and the allow-list do not apply, and no receiver is asked; the move clears the
+    // token's approval and is recorded as a transfer.
+    public function recover(Signer caller, Address from, Address recipient, Hash id, Hash order)
+        changes storage, emits events
+    {
+        require settings.compliance.isSome otherwise Unsupported;
+        Address controller = settings.compliance.value;
+        require caller.address is controller otherwise Unauthorized;
+        requireLive();
+        Token t = load(id);
+        require t.owner is from otherwise InvalidInput;
+        shift(t, id, recipient, caller.address, false);
+        emit NftRecovered(Standard, ImplVersion, id, caller.address, nextSeq(), from, recipient,
+            order);
     }
 
     // ---- Approvals (architecture section 8) ----
@@ -539,6 +586,8 @@ contract Abs003NonFungibleAsset {
                 Boolean usedThere = Peer(from).wasMinted(n.id);
                 require not usedThere otherwise TokenIdUsed;
             }
+            Address zero;
+            screen(zero, n.owner);
             create(n.id, n.owner, n.reference);
             emit NftMinted(Standard, ImplVersion, n.id, caller.address, nextSeq(), n.owner,
                 n.reference.digest, m.basis.digest);
@@ -826,6 +875,16 @@ contract Abs003NonFungibleAsset {
 
     private function requireLive() {
         require not successor.isSome otherwise CollectionRetired;
+    }
+
+    // A regulated collection asks its controller about one token; a refusal there is the
+    // caller's typed refusal (ADR-081). `from` is zero for a mint, `recipient` zero for a burn.
+    private function screen(Address from, Address recipient) calls contracts {
+        if settings.compliance.isSome {
+            Address controller = settings.compliance.value;
+            Boolean allowed = Compliance(controller).enforce(Chain.contract, from, recipient, 1);
+            require allowed otherwise Unauthorized;
+        }
     }
 
     private function load(Hash id) returns Token {

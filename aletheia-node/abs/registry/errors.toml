@@ -326,6 +326,48 @@ owner = "abs-004"
 meaning = "A batch's lists are empty or of different lengths."
 
 [[error]]
+code = 5001
+name = "SenderFrozen"
+owner = "abs-005"
+meaning = "The sending account is frozen by the asset's compliance controller."
+
+[[error]]
+code = 5002
+name = "NotEligible"
+owner = "abs-005"
+meaning = "The sender or recipient is not on the allow-list the asset's restriction requires."
+
+[[error]]
+code = 5003
+name = "TransferLimitExceeded"
+owner = "abs-005"
+meaning = "The amount is above the asset's per-transfer limit."
+
+[[error]]
+code = 5004
+name = "AssetNotRegistered"
+owner = "abs-005"
+meaning = "The asset is not registered with the compliance controller."
+
+[[error]]
+code = 5005
+name = "AuthorityNotListed"
+owner = "abs-005"
+meaning = "The institution is not listed as an authority whose recovery orders count."
+
+[[error]]
+code = 5006
+name = "OrderNotConfirmed"
+owner = "abs-005"
+meaning = "The ordering authority has not confirmed the recovery on chain."
+
+[[error]]
+code = 5007
+name = "AssetStandardUnsupported"
+owner = "abs-005"
+meaning = "The asset is not an ABS-001, ABS-003 or ABS-004 asset."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"

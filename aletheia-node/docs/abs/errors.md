@@ -85,6 +85,18 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 4007 | `SuccessorRejected` | The successor is not an ABS-004 contract of the same major version, with the code named, that names this contract as its predecessor. |
 | 4008 | `BatchMismatch` | A batch's lists are empty or of different lengths. |
 
+## ABS-005
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 5001 | `SenderFrozen` | The sending account is frozen by the asset's compliance controller. |
+| 5002 | `NotEligible` | The sender or recipient is not on the allow-list the asset's restriction requires. |
+| 5003 | `TransferLimitExceeded` | The amount is above the asset's per-transfer limit. |
+| 5004 | `AssetNotRegistered` | The asset is not registered with the compliance controller. |
+| 5005 | `AuthorityNotListed` | The institution is not listed as an authority whose recovery orders count. |
+| 5006 | `OrderNotConfirmed` | The ordering authority has not confirmed the recovery on chain. |
+| 5007 | `AssetStandardUnsupported` | The asset is not an ABS-001, ABS-003 or ABS-004 asset. |
+
 ## ABS-013
 
 | Code | Name | Meaning |

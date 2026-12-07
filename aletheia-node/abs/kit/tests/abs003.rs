@@ -161,6 +161,7 @@ struct Config {
     cap: Option<u64>,
     holder_burn: bool,
     authority_burn: bool,
+    compliance: Option<[u8; 20]>,
     governors: Vec<[u8; 20]>,
     governor_threshold: u8,
     minters: Vec<[u8; 20]>,
@@ -179,6 +180,10 @@ impl Config {
             None => e.nothing(),
         };
         e.boolean(self.holder_burn).boolean(self.authority_burn);
+        match self.compliance {
+            Some(c) => e.some().address(&c),
+            None => e.nothing(),
+        };
         e.finish()
     }
 
@@ -349,6 +354,7 @@ fn base_config(net: &aletheia_test_harness::Devnet) -> Config {
         cap: Some(CAP),
         holder_burn: true,
         authority_burn: true,
+        compliance: None,
         governors: vec![a(G1), a(G2), a(G3)],
         governor_threshold: 2,
         minters: vec![a(M1), a(M2), a(M3)],
@@ -546,8 +552,8 @@ fn c01_deploys_with_its_settings_conventions_and_interfaces() {
     );
     let mut info = Encoder::new();
     info.u16(3)
-        .u64(1 << 32)
-        .u64(1 << 32)
+        .u64((1 << 32) | (1 << 16))
+        .u64((1 << 32) | (1 << 16))
         .count(2)
         .hash(&interface::core_id())
         .hash(&interface::standard_id(&w.package, 3, 1).unwrap());
