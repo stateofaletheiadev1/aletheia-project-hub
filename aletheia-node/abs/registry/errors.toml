@@ -518,6 +518,12 @@ owner = "abs-011"
 meaning = "The coins attached to a refund's execution are not exactly its amount."
 
 [[error]]
+code = 12001
+name = "NothingDue"
+owner = "abs-012"
+meaning = "Every period of the mandate due so far has already been paid or dropped."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"

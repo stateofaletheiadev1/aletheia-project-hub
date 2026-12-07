@@ -1,0 +1,564 @@
+// Abs012Mandates: ABS-012, recurring payments of ABS-001 assets and ABS-004 fungible classes
+// under mandates the payer creates (docs/abs/standards/ABS-012.md).
+//
+// A payer creates a mandate: who is paid, how much per period, the period's length, when it
+// starts and optionally ends, the most it may ever pay, and what happens to periods nobody
+// collected in time (skipped, or accrued up to a limit). Period k falls due at start + k
+// periods. Anyone may then execute a mandate: it pays, in one transfer from the payer under
+// the payer's allowance or operator approval, the periods due and owed under the mandate's
+// policy, and never a period twice, before the start, at or after the end, beyond the maximum
+// total, while paused or after revocation. Periods that fall due while a mandate is paused are
+// not owed. The payer pauses, resumes and revokes; the payee may revoke too. Every execution is
+// kept as history. Nothing is held here; there is no administrator, no fee and no issuance
+// capability.
+contract Abs012Mandates {
+    version 0.2;
+    uses Coins, Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 12;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    constant MinPeriodMs = 3600000;
+    constant MaxPeriodMs = 31622400000;
+    // A mandate starts within a year and runs at most thirty years.
+    constant MaxStartDelayMs = 31536000000;
+    constant MaxRunMs = 946080000000;
+    constant MaxAccrued = 12;
+    constant PageSize = 16;
+    constant MaxData = 256;
+
+    enum MandateAsset {
+        Fungible,
+        MultiClass
+    }
+
+    enum MissedPolicy {
+        // An execution pays only the latest period due; earlier uncollected ones are dropped.
+        Skip,
+        // An execution pays up to maxAccrued periods due; older uncollected ones are dropped.
+        Accrue
+    }
+
+    enum MandateState {
+        Active,
+        Paused,
+        Revoked,
+        Completed
+    }
+
+    // ABS-001: the payer approved this contract as a spender.
+    interface FungibleAsset {
+        function transferFrom(Signer caller, Address holder, Address recipient, UInt128 amount,
+            Hash ref);
+    }
+
+    // ABS-004: the payer appointed this contract as an operator.
+    interface MultiAsset {
+        function transferFrom(Signer caller, Address from, Address recipient, Hash classId,
+            UInt128 amount, Bytes max MaxData data);
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    // An ABS-001 asset (class zero) or a class of an ABS-004 contract.
+    record AssetRef {
+        MandateAsset kind;
+        Address assetContract;
+        Hash classId;
+    }
+
+    record MandateTerms {
+        Address payee;
+        AssetRef asset;
+        UInt128 amountPerPeriod;
+        UInt128 maxTotal;
+        UInt64 periodMs;
+        UInt64 startMs;
+        // No period falling due at or after this is paid, and nothing executes after it.
+        Optional of UInt64 endMs;
+        MissedPolicy missedPolicy;
+        // Accrue only: 1 to 12. Skip: 0.
+        UInt8 maxAccrued;
+        // The payer's reference; (payer, reference) is used once.
+        Hash reference;
+        // The contract or subscription the mandate carries out.
+        Optional of Reference memo;
+    }
+
+    record Mandate {
+        Address payer;
+        Address payee;
+        AssetRef asset;
+        UInt128 amountPerPeriod;
+        UInt128 maxTotal;
+        UInt64 periodMs;
+        UInt64 startMs;
+        Optional of UInt64 endMs;
+        MissedPolicy missedPolicy;
+        UInt8 maxAccrued;
+        Hash reference;
+        Optional of Hash memo;
+        // The first period not yet paid or dropped.
+        UInt64 nextPeriod;
+        UInt64 periodsPaid;
+        UInt64 periodsDropped;
+        UInt128 totalPaid;
+        UInt32 executions;
+        MandateState state;
+    }
+
+    record Execution {
+        UInt64 atMs;
+        // The periods paid are firstPeriod .. firstPeriod + periods - 1.
+        UInt64 firstPeriod;
+        UInt8 periods;
+        UInt128 amount;
+        // Uncollected periods dropped by this execution under the missed-period policy.
+        UInt64 dropped;
+    }
+
+    record HistoryPage {
+        List of Execution max PageSize items;
+        // The cursor of the next page; 0 when there is none.
+        UInt32 next;
+    }
+
+    // What executing the mandate now would do.
+    record Due {
+        // Periods due by now that are not yet paid or dropped.
+        UInt64 owed;
+        UInt8 periods;
+        UInt128 amount;
+        UInt64 dropped;
+    }
+
+    record MandateKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address service;
+        Address payer;
+        Hash reference;
+    }
+
+    // The n-th execution of a mandate, from 1; also the single-use reference given to an
+    // ABS-001 asset for it.
+    record ExecutionKey {
+        Text max 32 tag;
+        Hash mandate;
+        UInt32 n;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be named here.";
+    error ZeroAmount "ABS 4: The amount must be positive.";
+    error NotFound "ABS 9: No such mandate or execution.";
+    error InvalidState "ABS 11: The mandate's state does not allow this.";
+    error NotYetValid "ABS 13: The mandate has not started.";
+    error Replay "ABS 16: The payer has already used this mandate reference.";
+    error NothingDue "ABS 12001: Every period due so far has been paid or dropped.";
+
+    event MandateCreated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address payee, MandateAsset kind, Address assetContract, Hash classId,
+        UInt128 amountPerPeriod, UInt128 maxTotal, UInt64 periodMs, UInt64 startMs,
+        MissedPolicy missedPolicy, UInt8 maxAccrued, Hash reference);
+    event MandateExecuted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt32 n, UInt64 firstPeriod, UInt8 periods, UInt128 amount,
+        UInt64 dropped, UInt128 totalPaid);
+    event MandatePaused(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq);
+    event MandateResumed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt64 dropped);
+    event MandateRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash reason);
+    event MandateCompleted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt128 totalPaid);
+
+    private Map of Hash to Mandate mandates;
+    private Map of Hash to Execution executions;
+    private UInt64 mandateCount;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    constructor(Signer caller) changes storage {
+        mandateCount = 0;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("createMandate(Signer,MandateTerms)");
+        own.add("dueOf(Hash)->Due");
+        own.add("executeDue(Signer,Hash)");
+        own.add("history(Hash,UInt32)->HistoryPage");
+        own.add("mandateCountOf()->UInt64");
+        own.add("mandateIdOf(Address,Hash)->Hash");
+        own.add("mandateOf(Hash)->Mandate");
+        own.add("pause(Signer,Hash)");
+        own.add("resume(Signer,Hash)");
+        own.add("revoke(Signer,Hash,Hash)");
+        own.add("storageLayout()->UInt64");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Creating ----
+
+    // The payer signs the transaction that creates its mandate; the id is
+    // mandateIdOf(caller, t.reference).
+    public function createMandate(Signer caller, MandateTerms t) changes storage, emits events {
+        Address zero;
+        Hash none;
+        Address payer = caller.address;
+        AssetRef a = t.asset;
+        require a.assetContract is not zero otherwise ZeroAddress;
+        require a.assetContract is not Chain.contract otherwise InvalidInput;
+        if a.kind is Fungible {
+            require a.classId is none otherwise InvalidInput;
+        } else {
+            require a.classId is not none otherwise InvalidInput;
+        }
+        require t.payee is not zero otherwise ZeroAddress;
+        require t.payee is not payer otherwise InvalidInput;
+        require t.payee is not Chain.contract otherwise InvalidInput;
+        require t.payee is not a.assetContract otherwise InvalidInput;
+        require t.amountPerPeriod > 0 otherwise ZeroAmount;
+        require t.maxTotal >= t.amountPerPeriod otherwise InvalidInput;
+        require t.periodMs >= MinPeriodMs and t.periodMs <= MaxPeriodMs otherwise InvalidInput;
+        UInt64 now = Chain.protocolTime;
+        require t.startMs >= now and t.startMs <= now + MaxStartDelayMs otherwise InvalidInput;
+        if t.endMs.isSome {
+            require t.endMs.value > t.startMs otherwise InvalidInput;
+            require t.endMs.value <= t.startMs + MaxRunMs otherwise InvalidInput;
+        }
+        if t.missedPolicy is Skip {
+            require t.maxAccrued is 0 otherwise InvalidInput;
+        } else {
+            require t.maxAccrued >= 1 and t.maxAccrued <= MaxAccrued otherwise InvalidInput;
+        }
+        require t.reference is not none otherwise InvalidInput;
+        if t.memo.isSome {
+            Reference memo = t.memo.value;
+            require memo.digest is not none otherwise InvalidInput;
+        }
+        Hash id = mandateIdOf(payer, t.reference);
+        require not mandates.contains(id) otherwise Replay;
+
+        Mandate m;
+        m.payer = payer;
+        m.payee = t.payee;
+        m.asset = a;
+        m.amountPerPeriod = t.amountPerPeriod;
+        m.maxTotal = t.maxTotal;
+        m.periodMs = t.periodMs;
+        m.startMs = t.startMs;
+        m.endMs = t.endMs;
+        m.missedPolicy = t.missedPolicy;
+        m.maxAccrued = t.maxAccrued;
+        m.reference = t.reference;
+        if t.memo.isSome {
+            Reference given = t.memo.value;
+            m.memo = some(given.digest);
+        } else {
+            m.memo = Nothing;
+        }
+        m.nextPeriod = 0;
+        m.periodsPaid = 0;
+        m.periodsDropped = 0;
+        m.totalPaid = 0;
+        m.executions = 0;
+        m.state = Active;
+        mandates.put(id, m);
+        mandateCount = mandateCount + 1;
+        emit MandateCreated(Standard, ImplVersion, id, payer, nextSeq(), t.payee, a.kind,
+            a.assetContract, a.classId, t.amountPerPeriod, t.maxTotal, t.periodMs, t.startMs,
+            t.missedPolicy, t.maxAccrued, t.reference);
+    }
+
+    // ---- Executing ----
+
+    // execute_due: anyone collects what is owed now. At or after the end, or once no whole
+    // period fits under the maximum total, the mandate is completed instead and nothing moves.
+    public function executeDue(Signer caller, Hash id)
+        changes storage, emits events, calls contracts
+    {
+        Mandate m = load(id);
+        require m.state is Active otherwise InvalidState;
+        UInt64 now = Chain.protocolTime;
+        if m.endMs.isSome {
+            if now >= m.endMs.value {
+                complete(id, m, caller.address);
+                return;
+            }
+        }
+        require now >= m.startMs otherwise NotYetValid;
+        Due d = assess(m, now);
+        require d.owed > 0 otherwise NothingDue;
+        // Unreachable while every execution completes a mandate it leaves without room for a
+        // period; kept so that no execution can ever move nothing.
+        if d.periods is 0 {
+            complete(id, m, caller.address);
+            return;
+        }
+        UInt64 first = m.nextPeriod + d.dropped;
+        m.nextPeriod = m.nextPeriod + d.owed;
+        m.periodsPaid = m.periodsPaid + UInt64(d.periods);
+        m.periodsDropped = m.periodsDropped + d.dropped;
+        m.totalPaid = m.totalPaid + d.amount;
+        m.executions = m.executions + 1;
+        Execution x;
+        x.atMs = now;
+        x.firstPeriod = first;
+        x.periods = d.periods;
+        x.amount = d.amount;
+        x.dropped = d.dropped;
+        Hash key = executionKey(id, m.executions);
+        executions.put(key, x);
+        mandates.put(id, m);
+        emit MandateExecuted(Standard, ImplVersion, id, caller.address, nextSeq(), m.executions,
+            first, d.periods, d.amount, d.dropped, m.totalPaid);
+        if finished(m) {
+            complete(id, m, caller.address);
+        }
+        if m.asset.kind is Fungible {
+            FungibleAsset(m.asset.assetContract).transferFrom(m.payer, m.payee, d.amount, key);
+        } else {
+            Bytes max MaxData noData;
+            MultiAsset(m.asset.assetContract).transferFrom(m.payer, m.payee, m.asset.classId,
+                d.amount, noData);
+        }
+    }
+
+    // ---- The payer's controls ----
+
+    public function pause(Signer caller, Hash id) changes storage, emits events {
+        Mandate m = load(id);
+        require caller.address is m.payer otherwise Unauthorized;
+        require m.state is Active otherwise InvalidState;
+        m.state = Paused;
+        mandates.put(id, m);
+        emit MandatePaused(Standard, ImplVersion, id, caller.address, nextSeq());
+    }
+
+    // Periods that fell due while paused, and any left uncollected before the pause, are
+    // dropped: the next period owed is the first falling due after now.
+    public function resume(Signer caller, Hash id) changes storage, emits events {
+        Mandate m = load(id);
+        require caller.address is m.payer otherwise Unauthorized;
+        require m.state is Paused otherwise InvalidState;
+        UInt64 due = periodsDueBy(m, Chain.protocolTime);
+        UInt64 dropped = 0;
+        if due > m.nextPeriod {
+            dropped = due - m.nextPeriod;
+            m.nextPeriod = due;
+            m.periodsDropped = m.periodsDropped + dropped;
+        }
+        m.state = Active;
+        mandates.put(id, m);
+        emit MandateResumed(Standard, ImplVersion, id, caller.address, nextSeq(), dropped);
+    }
+
+    // The payer revokes at once; the payee may also give up the mandate.
+    public function revoke(Signer caller, Hash id, Hash reason) changes storage, emits events {
+        Mandate m = load(id);
+        require caller.address is m.payer or caller.address is m.payee otherwise Unauthorized;
+        require m.state is Active or m.state is Paused otherwise InvalidState;
+        m.state = Revoked;
+        mandates.put(id, m);
+        emit MandateRevoked(Standard, ImplVersion, id, caller.address, nextSeq(), reason);
+    }
+
+    // ---- Reads ----
+
+    public view function mandateIdOf(Address payer, Hash reference) returns Hash {
+        MandateKey k;
+        k.tag = "abs012.mandate";
+        k.chain = Chain.id;
+        k.service = Chain.contract;
+        k.payer = payer;
+        k.reference = reference;
+        return hashOf(k);
+    }
+
+    public view function mandateOf(Hash id) returns Mandate {
+        return load(id);
+    }
+
+    // What executeDue would pay now; nothing unless the mandate is active, started and not
+    // ended.
+    public view function dueOf(Hash id) returns Due {
+        Mandate m = load(id);
+        UInt64 now = Chain.protocolTime;
+        Due none;
+        if m.state is not Active or now < m.startMs {
+            return none;
+        }
+        if m.endMs.isSome {
+            if now >= m.endMs.value {
+                return none;
+            }
+        }
+        return assess(m, now);
+    }
+
+    // Executions from `cursor` (from 1), at most 16.
+    public view function history(Hash id, UInt32 cursor) returns HistoryPage {
+        Mandate m = load(id);
+        require cursor >= 1 otherwise InvalidInput;
+        HistoryPage page;
+        UInt32 n = cursor;
+        while n <= m.executions and page.items.length < PageSize at most 16 times {
+            Optional of Execution x = executions.get(executionKey(id, n));
+            page.items.add(x.value);
+            n = n + 1;
+        }
+        if n <= m.executions {
+            page.next = n;
+        } else {
+            page.next = 0;
+        }
+        return page;
+    }
+
+    public view function mandateCountOf() returns UInt64 {
+        return mandateCount;
+    }
+
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    // ---- Internals ----
+
+    // The periods due by `now` and still owed, and what the policy and the maximum total let
+    // one execution pay: always the most recent periods, older owed ones dropped.
+    private function assess(Mandate m, UInt64 now) returns Due {
+        Due d;
+        UInt64 due = periodsDueBy(m, now);
+        if due <= m.nextPeriod {
+            return d;
+        }
+        d.owed = due - m.nextPeriod;
+        UInt64 pay = 1;
+        if m.missedPolicy is Accrue {
+            pay = UInt64(m.maxAccrued);
+            if d.owed < pay {
+                pay = d.owed;
+            }
+        }
+        UInt128 fit = (m.maxTotal - m.totalPaid) div m.amountPerPeriod;
+        if fit < UInt128(pay) {
+            pay = UInt64(fit);
+        }
+        d.periods = UInt8(pay);
+        d.amount = m.amountPerPeriod * UInt128(pay);
+        d.dropped = d.owed - pay;
+        return d;
+    }
+
+    // How many periods have fallen due by `now`: period k falls due at start + k periods, and
+    // none at or after the end.
+    private function periodsDueBy(Mandate m, UInt64 now) returns UInt64 {
+        if now < m.startMs {
+            return 0;
+        }
+        UInt64 due = (now - m.startMs) div m.periodMs + 1;
+        if m.endMs.isSome {
+            UInt64 last = (m.endMs.value - m.startMs - 1) div m.periodMs + 1;
+            if due > last {
+                due = last;
+            }
+        }
+        return due;
+    }
+
+    // No further period can be paid: the next would exceed the maximum total, or none falls
+    // due before the end.
+    private function finished(Mandate m) returns Boolean {
+        if m.maxTotal - m.totalPaid < m.amountPerPeriod {
+            return true;
+        }
+        if m.endMs.isSome {
+            UInt64 last = (m.endMs.value - m.startMs - 1) div m.periodMs + 1;
+            return m.nextPeriod >= last;
+        }
+        return false;
+    }
+
+    private function complete(Hash id, Mandate m, Address actor) changes storage, emits events {
+        m.state = Completed;
+        mandates.put(id, m);
+        emit MandateCompleted(Standard, ImplVersion, id, actor, nextSeq(), m.totalPaid);
+    }
+
+    private function load(Hash id) returns Mandate {
+        Optional of Mandate found = mandates.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function executionKey(Hash mandate, UInt32 n) returns Hash {
+        ExecutionKey k;
+        k.tag = "abs012.execution";
+        k.mandate = mandate;
+        k.n = n;
+        return hashOf(k);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

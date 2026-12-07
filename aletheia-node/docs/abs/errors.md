@@ -152,6 +152,12 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 11002 | `OriginalNotSettled` | The original payment is pending, failed or cancelled; only a settled payment is refunded. |
 | 11003 | `AttachmentNotRefund` | The coins attached to a refund's execution are not exactly its amount. |
 
+## ABS-012
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 12001 | `NothingDue` | Every period of the mandate due so far has already been paid or dropped. |
+
 ## ABS-013
 
 | Code | Name | Meaning |
