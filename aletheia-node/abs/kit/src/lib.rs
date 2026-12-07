@@ -6,8 +6,10 @@
 //! ([`registry`]), the convention checker run on every compiled ABS package
 //! ([`conventions`]), and the InterfaceId derivation of ABS-027 ([`interface`]). It also
 //! computes the digests a contract computes with `hashOf`, so that off-chain tools and
-//! approvers agree with the chain ([`digest`]).
+//! approvers agree with the chain ([`digest`]), and the ABS-030 identifiers and refusals of
+//! cross-contract calls ([`calls`]).
 
+pub mod calls;
 pub mod conventions;
 pub mod digest;
 pub mod interface;

@@ -4,7 +4,7 @@
 //! conventions in its own source. This checker reads the compiled package, not the source,
 //! so it sees exactly what will be deployed.
 
-use aletheia_vm::package::{FLAG_ENTRY, FLAG_VIEW};
+use aletheia_vm::package::{FLAG_ENTRY, FLAG_REENTRANT, FLAG_VIEW};
 use aletheia_vm::{Package, TypeDef};
 
 use crate::interface;
@@ -105,6 +105,23 @@ pub fn check(package: &Package, standard: u16, registry: &Registry) -> Vec<Strin
                  subject, actor, seq (ABS Part 5.4)"
             ));
         }
+        // ABS-030 rule 6: a correlation id sits right after the envelope, so indexers find
+        // it at the same place in every event that carries one.
+        let correlation = event
+            .fields
+            .iter()
+            .position(|(n, _)| package.text(*n) == Some("correlationId"));
+        if let Some(at) = correlation {
+            let ty = event
+                .fields
+                .get(at)
+                .and_then(|(_, ty)| interface::spell(package, *ty));
+            if at != ENVELOPE.len() || ty.as_deref() != Some("Hash") {
+                problems.push(format!(
+                    "event {event_name}: correlationId must be the Hash right after the envelope (ABS-030)"
+                ));
+            }
+        }
     }
 
     let routine = |wanted: &str| {
@@ -159,6 +176,12 @@ pub fn check(package: &Package, standard: u16, registry: &Registry) -> Vec<Strin
         let routine_name = package.text(f.name).unwrap_or("?");
         if reachable && interface::signature(package, f).is_none() {
             problems.push(format!("routine {routine_name}: a type does not resolve"));
+        }
+        // ABS-030 rule 4: the VM's reentrancy guard stays on for every routine.
+        if f.flags & FLAG_REENTRANT != 0 {
+            problems.push(format!(
+                "routine {routine_name}: marked reentrant; ABS contracts keep the reentrancy                  guard on every routine (ABS-030)"
+            ));
         }
     }
     problems

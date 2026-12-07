@@ -164,6 +164,35 @@ contract Abs014Sample {
             14,
             "no public view supportsInterface",
         ),
+        (
+            base.replace(
+                "public function act(Signer caller)",
+                "public reentrant function act(Signer caller)",
+            ),
+            14,
+            "marked reentrant",
+        ),
+        (
+            base.replace("UInt64 seq);", "UInt64 seq, Hash correlationId);")
+                .replace(
+                    "emit Done(14, 1, none, caller.address, 1)",
+                    "emit Done(14, 1, none, caller.address, 1, none)",
+                ),
+            14,
+            "",
+        ),
+        (
+            base.replace(
+                "UInt64 seq);",
+                "UInt64 seq, UInt8 kind, Hash correlationId);",
+            )
+            .replace(
+                "emit Done(14, 1, none, caller.address, 1)",
+                "emit Done(14, 1, none, caller.address, 1, 0, none)",
+            ),
+            14,
+            "correlationId must be the Hash right after the envelope",
+        ),
     ];
     for (source, standard, wanted) in cases {
         let problems = check(&source, standard);
