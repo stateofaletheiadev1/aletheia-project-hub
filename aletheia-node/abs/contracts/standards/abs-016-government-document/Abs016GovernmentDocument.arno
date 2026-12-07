@@ -1,0 +1,710 @@
+// Abs016GovernmentDocument: ABS-016, the register of documents the State issues: certificates,
+// licences, permits, notices and records (docs/abs/standards/ABS-016.md).
+//
+// The document itself stays off chain. The chain keeps its content hash and the minimum a
+// reader needs to rely on it: which institution issued it, of what kind, valid from and until
+// when, its version, and whether it still stands. A holder or a third party checks a copy by
+// hashing it and asking verify. A new version supersedes the old one and links back to it;
+// every version keeps its record, so an old copy reports that it was superseded and by what.
+//
+// Only a representative of an active ABS-014 institution holding the document issuer role can
+// issue, supersede, suspend, reinstate or revoke that institution's documents. The governors,
+// by M-of-N approval, can revoke any document, for example one whose issuer was dissolved.
+// Revocation and supersession are final.
+contract Abs016GovernmentDocument {
+    version 0.2;
+    uses Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 16;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+
+    constant MaxGovernors = 16;
+    constant MinApprovalWindow = 10;
+    constant MaxReason = 6;
+    constant HistoryPage = 16;
+
+    interface InstitutionRegistry {
+        function isRepresentative(Hash id, Address account, Hash role) returns Boolean;
+    }
+
+    enum DocumentKind {
+        Certificate,
+        Licence,
+        Permit,
+        Notice,
+        Record,
+        Other
+    }
+
+    enum DocumentStatus {
+        Valid,
+        Superseded,
+        Suspended,
+        Revoked
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    record Document {
+        Hash id;
+        Hash issuer;
+        DocumentKind kind;
+        // A finer type, blake3 of a code such as "abs.doc.birth-certificate"; zero if none.
+        Hash typeCode;
+        Hash contentHash;
+        // Salted per document; Nothing for documents about no one in particular.
+        Optional of Hash subjectCommitment;
+        UInt64 issuedAtMs;
+        UInt64 validFromMs;
+        // Exclusive; Nothing means until withdrawn.
+        Optional of UInt64 validToMs;
+        DocumentStatus status;
+        // 1 for the first version.
+        UInt32 revision;
+        // The first version's id: the document's identity across versions.
+        Hash root;
+        Optional of Hash previousVersion;
+        Optional of Hash supersededBy;
+        Reference schema;
+        UInt16 reasonCode;
+        UInt64 changedAtMs;
+    }
+
+    record Issuance {
+        Hash issuer;
+        // The issuer's own reference for the document (a hash of its file number), unique per
+        // issuer; the id is derived from it, so it is known before issue.
+        Hash reference;
+        DocumentKind kind;
+        Hash typeCode;
+        Hash contentHash;
+        Optional of Hash subjectCommitment;
+        UInt64 validFromMs;
+        Optional of UInt64 validToMs;
+        Reference schema;
+    }
+
+    record Supersession {
+        Hash document;
+        Hash contentHash;
+        UInt64 validFromMs;
+        Optional of UInt64 validToMs;
+        Reference schema;
+    }
+
+    record Verification {
+        // The copy's hash matches, the document stands, and today is within its validity.
+        Boolean valid;
+        DocumentStatus status;
+        Hash issuer;
+        UInt32 revision;
+        // The newest version of the same document.
+        Hash latest;
+    }
+
+    record HistoryPageResult {
+        List of Hash max HistoryPage versions;
+        Optional of UInt32 next;
+    }
+
+    record Revocation {
+        Hash document;
+        UInt16 reasonCode;
+        Reference basis;
+    }
+
+    record DocumentSeed {
+        Text max 32 tag;
+        UInt32 chain;
+        Address register;
+        Hash issuer;
+        Hash reference;
+    }
+
+    record VersionSeed {
+        Text max 32 tag;
+        UInt32 chain;
+        Address register;
+        Hash root;
+        UInt32 revision;
+    }
+
+    record GovernorChange {
+        List of Address max MaxGovernors governors;
+        UInt8 threshold;
+        Reference basis;
+    }
+
+    record Action {
+        Text max 48 kind;
+        UInt32 chain;
+        Address register;
+        UInt64 governorEpoch;
+        Hash params;
+        Hash reference;
+    }
+
+    record Approval {
+        UInt8 count;
+        UInt64 firstHeight;
+    }
+
+    record ApprovalKey {
+        Hash action;
+        Address governor;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot hold a role.";
+    error NotFound "ABS 9: No such document or approval.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The document's status does not allow this.";
+    error Expired "ABS 12: The approvals have expired.";
+    error Replay "ABS 16: This action has already been carried out.";
+    error RoleMissing "ABS 100: The caller is not a document issuer of this institution.";
+    error ThresholdNotMet "ABS 102: Not enough approvals.";
+    error SubjectCommitmentReused "ABS 16001: This subject commitment is already in use.";
+
+    event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 approvals);
+    event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 approvals);
+    event DocumentIssued(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash issuer, DocumentKind kind, Hash typeCode, Hash contentHash);
+    event DocumentSuperseded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash previousVersion, UInt32 revision, Hash contentHash);
+    event DocumentStatusChanged(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, DocumentStatus previous, DocumentStatus current, UInt16 reasonCode,
+        Hash basis);
+    event GovernorsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis);
+
+    private List of Address max MaxGovernors governors;
+    private UInt8 threshold;
+    private UInt64 epoch;
+    private UInt64 approvalWindow;
+    private Address institutions;
+    private Map of Hash to Document documents;
+    // Root id to the number of versions.
+    private Map of Hash to UInt32 versionCount;
+    // Every subject commitment ever used; never removed.
+    private Map of Hash to Boolean commitments;
+    private Map of Hash to Approval approvals;
+    private Map of Hash to Boolean approvedBy;
+    private Map of Hash to Boolean executed;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    // The genesis governor set and threshold, the approval window in blocks, and the ABS-014
+    // registry issuers belong to.
+    constructor(Signer caller, List of Address max MaxGovernors genesisGovernors,
+        UInt8 genesisThreshold, UInt64 window, Address registryAddress) changes storage
+    {
+        checkGovernorSet(genesisGovernors, genesisThreshold);
+        require window >= MinApprovalWindow otherwise InvalidInput;
+        Address zero;
+        require registryAddress is not zero otherwise ZeroAddress;
+        governors = genesisGovernors;
+        threshold = genesisThreshold;
+        epoch = 1;
+        approvalWindow = window;
+        institutions = registryAddress;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("actionHash(Text max 48,Hash,Hash)->Hash");
+        own.add("approvalOf(Hash)->Approval");
+        own.add("approvalWindowBlocks()->UInt64");
+        own.add("approve(Signer,Hash)");
+        own.add("document(Hash)->Document");
+        own.add("documentId(Hash,Hash)->Hash");
+        own.add("governorEpoch()->UInt64");
+        own.add("governorSet()->List of Address max 16");
+        own.add("governorThreshold()->UInt8");
+        own.add("history(Hash,UInt32)->HistoryPageResult");
+        own.add("institutionRegistry()->Address");
+        own.add("isCommitmentUsed(Hash)->Boolean");
+        own.add("isExecuted(Hash)->Boolean");
+        own.add("isGovernor(Address)->Boolean");
+        own.add("issueDocument(Signer,Issuance)");
+        own.add("issuerRole()->Hash");
+        own.add("latestVersion(Hash)->Hash");
+        own.add("reinstate(Signer,Hash)");
+        own.add("replaceGovernors(Signer,GovernorChange,Hash)");
+        own.add("revoke(Signer,Hash,UInt16)");
+        own.add("revokeApproval(Signer,Hash)");
+        own.add("revokeByGovernors(Signer,Revocation,Hash)");
+        own.add("supersede(Signer,Supersession)");
+        own.add("suspend(Signer,Hash,UInt16)");
+        own.add("verify(Hash,Hash)->Verification");
+        own.add("versionId(Hash,UInt32)->Hash");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Governor approvals (architecture section 8) ----
+
+    public view function actionHash(Text max 48 kind, Hash params, Hash reference) returns Hash {
+        Action action;
+        action.kind = kind;
+        action.chain = Chain.id;
+        action.register = Chain.contract;
+        action.governorEpoch = epoch;
+        action.params = params;
+        action.reference = reference;
+        return hashOf(action);
+    }
+
+    public function approve(Signer caller, Hash action) changes storage, emits events {
+        require isGovernor(caller.address) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, caller.address);
+        require not approvedBy.contains(key) otherwise AlreadyExists;
+        Approval standing;
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            standing = found.value;
+            require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+                otherwise Expired;
+        } else {
+            standing.count = 0;
+            standing.firstHeight = UInt64(Chain.height);
+        }
+        standing.count = standing.count + 1;
+        approvals.put(action, standing);
+        approvedBy.put(key, true);
+        emit ActionApproved(Standard, ImplVersion, action, caller.address, nextSeq(),
+            standing.count);
+    }
+
+    public function revokeApproval(Signer caller, Hash action) changes storage, emits events {
+        require isGovernor(caller.address) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, caller.address);
+        require approvedBy.contains(key) otherwise NotFound;
+        Approval standing = approvals.get(action).value;
+        standing.count = standing.count - 1;
+        approvedBy.remove(key);
+        if standing.count is 0 {
+            approvals.remove(action);
+        } else {
+            approvals.put(action, standing);
+        }
+        emit ApprovalRevoked(Standard, ImplVersion, action, caller.address, nextSeq(),
+            standing.count);
+    }
+
+    // ---- Governance ----
+
+    // Revokes any document that has not been superseded or revoked, for example one whose
+    // issuer was dissolved.
+    public function revokeByGovernors(Signer caller, Revocation v, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs016.revoke", hashOf(v), reference);
+        require v.basis.uri.length > 0 otherwise InvalidInput;
+        checkReason(v.reasonCode);
+        Document d = load(v.document);
+        require d.status is Valid or d.status is Suspended otherwise InvalidState;
+        change(d, Revoked, v.reasonCode, caller.address, v.basis.digest);
+    }
+
+    public function replaceGovernors(Signer caller, GovernorChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs016.replaceGovernors", hashOf(c), reference);
+        checkGovernorSet(c.governors, c.threshold);
+        governors = c.governors;
+        threshold = c.threshold;
+        epoch = epoch + 1;
+        Hash none;
+        emit GovernorsReplaced(Standard, ImplVersion, none, caller.address, nextSeq(), epoch,
+            c.threshold, c.basis.digest);
+    }
+
+    // ---- Documents (issuers) ----
+
+    public function issueDocument(Signer caller, Issuance s)
+        changes storage, emits events, calls contracts
+    {
+        requireIssuer(caller.address, s.issuer);
+        Hash zero;
+        require s.reference is not zero otherwise InvalidInput;
+        require s.contentHash is not zero otherwise InvalidInput;
+        require s.schema.uri.length > 0 otherwise InvalidInput;
+        checkValidity(s.validFromMs, s.validToMs);
+        Hash id = documentId(s.issuer, s.reference);
+        require not documents.contains(id) otherwise AlreadyExists;
+        if s.subjectCommitment.isSome {
+            Hash commitment = s.subjectCommitment.value;
+            require commitment is not zero otherwise InvalidInput;
+            require not commitments.contains(commitment) otherwise SubjectCommitmentReused;
+            commitments.put(commitment, true);
+        }
+        UInt64 now = Chain.protocolTime;
+        Document d;
+        d.id = id;
+        d.issuer = s.issuer;
+        d.kind = s.kind;
+        d.typeCode = s.typeCode;
+        d.contentHash = s.contentHash;
+        d.subjectCommitment = s.subjectCommitment;
+        d.issuedAtMs = now;
+        d.validFromMs = s.validFromMs;
+        d.validToMs = s.validToMs;
+        d.status = Valid;
+        d.revision = 1;
+        d.root = id;
+        d.previousVersion = Nothing;
+        d.supersededBy = Nothing;
+        d.schema = s.schema;
+        d.reasonCode = 0;
+        d.changedAtMs = now;
+        documents.put(id, d);
+        versionCount.put(id, 1);
+        emit DocumentIssued(Standard, ImplVersion, id, caller.address, nextSeq(), s.issuer,
+            s.kind, s.typeCode, s.contentHash);
+    }
+
+    // Issues the next version of a valid document. The old version becomes Superseded and
+    // points to the new one; the new one points back. Kind, type, issuer and subject carry over.
+    public function supersede(Signer caller, Supersession s)
+        changes storage, emits events, calls contracts
+    {
+        Document old = load(s.document);
+        requireIssuer(caller.address, old.issuer);
+        require old.status is Valid otherwise InvalidState;
+        Hash zero;
+        require s.contentHash is not zero otherwise InvalidInput;
+        require s.schema.uri.length > 0 otherwise InvalidInput;
+        checkValidity(s.validFromMs, s.validToMs);
+        UInt32 revision = old.revision + 1;
+        Hash id = versionId(old.root, revision);
+        UInt64 now = Chain.protocolTime;
+        Document d;
+        d.id = id;
+        d.issuer = old.issuer;
+        d.kind = old.kind;
+        d.typeCode = old.typeCode;
+        d.contentHash = s.contentHash;
+        d.subjectCommitment = old.subjectCommitment;
+        d.issuedAtMs = now;
+        d.validFromMs = s.validFromMs;
+        d.validToMs = s.validToMs;
+        d.status = Valid;
+        d.revision = revision;
+        d.root = old.root;
+        d.previousVersion = some(old.id);
+        d.supersededBy = Nothing;
+        d.schema = s.schema;
+        d.reasonCode = 0;
+        d.changedAtMs = now;
+        documents.put(id, d);
+        versionCount.put(old.root, revision);
+        old.status = Superseded;
+        old.supersededBy = some(id);
+        old.changedAtMs = now;
+        documents.put(old.id, old);
+        emit DocumentSuperseded(Standard, ImplVersion, id, caller.address, nextSeq(), old.id,
+            revision, s.contentHash);
+    }
+
+    public function suspend(Signer caller, Hash id, UInt16 reasonCode)
+        changes storage, emits events, calls contracts
+    {
+        Document d = load(id);
+        requireIssuer(caller.address, d.issuer);
+        checkReason(reasonCode);
+        require d.status is Valid otherwise InvalidState;
+        Hash none;
+        change(d, Suspended, reasonCode, caller.address, none);
+    }
+
+    public function reinstate(Signer caller, Hash id)
+        changes storage, emits events, calls contracts
+    {
+        Document d = load(id);
+        requireIssuer(caller.address, d.issuer);
+        require d.status is Suspended otherwise InvalidState;
+        Hash none;
+        change(d, Valid, 0, caller.address, none);
+    }
+
+    // Final: a revoked document never returns.
+    public function revoke(Signer caller, Hash id, UInt16 reasonCode)
+        changes storage, emits events, calls contracts
+    {
+        Document d = load(id);
+        requireIssuer(caller.address, d.issuer);
+        checkReason(reasonCode);
+        require d.status is Valid or d.status is Suspended otherwise InvalidState;
+        Hash none;
+        change(d, Revoked, reasonCode, caller.address, none);
+    }
+
+    // ---- Reads ----
+
+    public view function document(Hash id) returns Document {
+        return load(id);
+    }
+
+    // Whether a copy whose hash is `contentHash` is this document, in force today.
+    public view function verify(Hash id, Hash contentHash) returns Verification {
+        Document d = load(id);
+        UInt64 now = Chain.protocolTime;
+        Boolean inWindow = now >= d.validFromMs;
+        if d.validToMs.isSome {
+            inWindow = inWindow and now < d.validToMs.value;
+        }
+        Verification v;
+        v.valid = d.contentHash is contentHash and d.status is Valid and inWindow;
+        v.status = d.status;
+        v.issuer = d.issuer;
+        v.revision = d.revision;
+        v.latest = latestVersion(d.root);
+        return v;
+    }
+
+    // The ids of a document's versions, oldest first, from version `from` (1 for the first
+    // page), at most 16 per page.
+    public view function history(Hash root, UInt32 from) returns HistoryPageResult {
+        require from >= 1 otherwise InvalidInput;
+        Optional of UInt32 found = versionCount.get(root);
+        require found.isSome otherwise NotFound;
+        UInt32 count = found.value;
+        HistoryPageResult page;
+        UInt32 revision = from;
+        for i from 1 to HistoryPage {
+            if revision <= count {
+                page.versions.add(versionId(root, revision));
+                revision = revision + 1;
+            }
+        }
+        if revision <= count {
+            page.next = some(revision);
+        }
+        return page;
+    }
+
+    // The newest version of the document whose first version is `root`.
+    public view function latestVersion(Hash root) returns Hash {
+        Optional of UInt32 found = versionCount.get(root);
+        require found.isSome otherwise NotFound;
+        return versionId(root, found.value);
+    }
+
+    // The id a document will have, from its issuer and the issuer's reference.
+    public view function documentId(Hash issuer, Hash reference) returns Hash {
+        DocumentSeed seed;
+        seed.tag = "abs016.document";
+        seed.chain = Chain.id;
+        seed.register = Chain.contract;
+        seed.issuer = issuer;
+        seed.reference = reference;
+        return hashOf(seed);
+    }
+
+    // The id of a version: the root itself for version 1.
+    public view function versionId(Hash root, UInt32 revision) returns Hash {
+        if revision <= 1 {
+            return root;
+        }
+        VersionSeed seed;
+        seed.tag = "abs016.revision";
+        seed.chain = Chain.id;
+        seed.register = Chain.contract;
+        seed.root = root;
+        seed.revision = revision;
+        return hashOf(seed);
+    }
+
+    public view function isCommitmentUsed(Hash commitment) returns Boolean {
+        return commitments.contains(commitment);
+    }
+
+    // The ABS-014 role an institution's representative needs to act on its documents.
+    public view function issuerRole() returns Hash {
+        return blake3("abs.role.document.issuer");
+    }
+
+    public view function isGovernor(Address account) returns Boolean {
+        for each governor in governors {
+            if governor is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public view function governorSet() returns List of Address max MaxGovernors {
+        return governors;
+    }
+
+    public view function governorThreshold() returns UInt8 {
+        return threshold;
+    }
+
+    public view function governorEpoch() returns UInt64 {
+        return epoch;
+    }
+
+    public view function approvalWindowBlocks() returns UInt64 {
+        return approvalWindow;
+    }
+
+    public view function institutionRegistry() returns Address {
+        return institutions;
+    }
+
+    public view function approvalOf(Hash action) returns Approval {
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            return found.value;
+        }
+        Approval none;
+        return none;
+    }
+
+    public view function isExecuted(Hash action) returns Boolean {
+        return executed.contains(action);
+    }
+
+    // ---- Internals ----
+
+    private function requireIssuer(Address caller, Hash issuer) calls contracts {
+        Boolean representative = InstitutionRegistry(institutions).isRepresentative(issuer,
+            caller, issuerRole());
+        require representative otherwise RoleMissing;
+    }
+
+    private function change(Document d, DocumentStatus next, UInt16 reasonCode, Address actor,
+        Hash basis) changes storage, emits events
+    {
+        DocumentStatus previous = d.status;
+        d.status = next;
+        d.reasonCode = reasonCode;
+        d.changedAtMs = Chain.protocolTime;
+        documents.put(d.id, d);
+        emit DocumentStatusChanged(Standard, ImplVersion, d.id, actor, nextSeq(), previous,
+            next, reasonCode, basis);
+    }
+
+    private function checkValidity(UInt64 validFromMs, Optional of UInt64 validToMs) {
+        if validToMs.isSome {
+            require validToMs.value > validFromMs otherwise InvalidInput;
+            require validToMs.value > Chain.protocolTime otherwise InvalidInput;
+        }
+    }
+
+    private function checkReason(UInt16 reasonCode) {
+        require reasonCode >= 1 otherwise InvalidInput;
+        require reasonCode <= MaxReason otherwise InvalidInput;
+    }
+
+    private function load(Hash id) returns Document {
+        Optional of Document found = documents.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function authorise(Address caller, Text max 48 kind, Hash params, Hash reference)
+        changes storage
+    {
+        require isGovernor(caller) otherwise Unauthorized;
+        Hash action = actionHash(kind, params, reference);
+        require not executed.contains(action) otherwise Replay;
+        Optional of Approval found = approvals.get(action);
+        require found.isSome otherwise ThresholdNotMet;
+        Approval standing = found.value;
+        require standing.count >= threshold otherwise ThresholdNotMet;
+        require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+            otherwise Expired;
+        executed.put(action, true);
+        approvals.remove(action);
+    }
+
+    private function approvalKey(Hash action, Address governor) returns Hash {
+        ApprovalKey key;
+        key.action = action;
+        key.governor = governor;
+        return hashOf(key);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function checkGovernorSet(List of Address max MaxGovernors set, UInt8 m) {
+        require set.length > 0 otherwise InvalidInput;
+        require m >= 1 otherwise InvalidInput;
+        require UInt64(m) <= set.length otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each governor in set {
+            i = i + 1;
+            require governor is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in set {
+                j = j + 1;
+                if j > i {
+                    require governor is not other otherwise AlreadyExists;
+                }
+            }
+        }
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

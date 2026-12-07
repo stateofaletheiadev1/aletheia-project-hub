@@ -218,6 +218,12 @@ owner = "abs-015"
 meaning = "A delegation would exceed the delegator's resource or validity."
 
 [[error]]
+code = 16001
+name = "SubjectCommitmentReused"
+owner = "abs-016"
+meaning = "The subject commitment is already used by another document; commitments are salted per document."
+
+[[error]]
 code = 27001
 name = "CodeHashMismatch"
 owner = "abs-027"

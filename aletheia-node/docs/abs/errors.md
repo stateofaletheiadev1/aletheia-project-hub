@@ -62,6 +62,12 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 15003 | `NamespaceMismatch` | A role's administrator role must be in the same namespace as the role. |
 | 15004 | `ScopeExceeded` | A delegation would exceed the delegator's resource or validity. |
 
+## ABS-016
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 16001 | `SubjectCommitmentReused` | The subject commitment is already used by another document; commitments are salted per document. |
+
 ## ABS-027
 
 | Code | Name | Meaning |
