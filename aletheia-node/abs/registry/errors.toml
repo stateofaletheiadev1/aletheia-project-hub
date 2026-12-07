@@ -368,6 +368,24 @@ owner = "abs-005"
 meaning = "The asset is not an ABS-001, ABS-003 or ABS-004 asset."
 
 [[error]]
+code = 6001
+name = "PayeeTermsChanged"
+owner = "abs-006"
+meaning = "The payee's confirmation terms differ from those the payment was made under."
+
+[[error]]
+code = 6002
+name = "AttachedAmountMismatch"
+owner = "abs-006"
+meaning = "The coins attached to a payment differ from its stated amount."
+
+[[error]]
+code = 6003
+name = "IntentKeyMissing"
+owner = "abs-006"
+meaning = "The payer has no intent key registered, so no signed intent of theirs can be accepted."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"

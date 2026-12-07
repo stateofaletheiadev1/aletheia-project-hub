@@ -97,6 +97,14 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 5006 | `OrderNotConfirmed` | The ordering authority has not confirmed the recovery on chain. |
 | 5007 | `AssetStandardUnsupported` | The asset is not an ABS-001, ABS-003 or ABS-004 asset. |
 
+## ABS-006
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 6001 | `PayeeTermsChanged` | The payee's confirmation terms differ from those the payment was made under. |
+| 6002 | `AttachedAmountMismatch` | The coins attached to a payment differ from its stated amount. |
+| 6003 | `IntentKeyMissing` | The payer has no intent key registered, so no signed intent of theirs can be accepted. |
+
 ## ABS-013
 
 | Code | Name | Meaning |

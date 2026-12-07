@@ -1,0 +1,649 @@
+// Abs006Payments: ABS-006, payments in AEY, ALnT, ABS-001 assets and ABS-004 fungible
+// classes, each identified by the payer's own payment reference
+// (docs/abs/standards/ABS-006.md).
+//
+// A payment settles in the call that makes it, unless the payee has asked to confirm the
+// payments it receives: then the amount is held here until the payee confirms it (it moves to
+// the payee), rejects it (it goes back to the payer) or lets the hold lapse (the payer takes it
+// back). The pair (payer, payment reference) is used once, ever; the payment's id is derived
+// from it. A payer may instead sign a payment intent with a key it registered here, and anyone
+// may submit it. Native coins arrive attached to the call; ABS-001 and ABS-004 units are moved
+// by the asset itself, through the allowance or operator approval the payer gave this
+// contract. A fee fixed at deployment, at most 10%, is taken out of the amount, so the payer
+// is debited exactly the amount, the payee credited the amount less the fee and the collector
+// the fee. Nothing here can issue any asset, and there is no administrator.
+contract Abs006Payments {
+    version 0.2;
+    uses Coins, Auth, Chain, Crypto, Contracts, Math;
+
+    constant Standard = 6;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    constant MaxFeeBps = 1000;
+    constant BpsScale = 10000;
+    constant MinHoldMs = 3600000;
+    constant MaxHoldMs = 2592000000;
+    constant MaxIntentValidityMs = 2592000000;
+    constant MaxData = 256;
+
+    enum PayAsset {
+        Aey,
+        Alnt,
+        Fungible,
+        MultiClass
+    }
+
+    enum PaymentStatus {
+        Pending,
+        Settled,
+        Failed,
+        Cancelled
+    }
+
+    // ABS-001: the payer approved this contract as a spender; held units come back by
+    // transferTo.
+    interface FungibleAsset {
+        function transferFrom(Signer caller, Address holder, Address recipient, UInt128 amount,
+            Hash ref);
+        function transferTo(Signer caller, Address recipient, UInt128 amount, Hash ref);
+    }
+
+    // ABS-004: the payer appointed this contract as an operator.
+    interface MultiAsset {
+        function transferFrom(Signer caller, Address from, Address recipient, Hash classId,
+            UInt128 amount, Bytes max MaxData data);
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    // Fixed at deployment.
+    record Settings {
+        Text max 64 serviceName;
+        UInt16 feeBps;
+        Address feeCollector;
+    }
+
+    // What is paid: a native coin (contract and class zero), an ABS-001 asset (class zero) or
+    // a class of an ABS-004 contract.
+    record AssetRef {
+        PayAsset kind;
+        Address assetContract;
+        Hash classId;
+    }
+
+    record PaymentOrder {
+        Address payee;
+        AssetRef asset;
+        UInt128 amount;
+        // The payer's reference; (payer, paymentRef) is used once.
+        Hash paymentRef;
+        Optional of Reference memo;
+        // Must match the payee's terms when the payment is made.
+        Boolean twoStep;
+    }
+
+    // A payment signed off chain by the payer's registered intent key. The payment reference
+    // is the intent's nonce.
+    record Intent {
+        Address payer;
+        PaymentOrder order;
+        UInt64 expiresAtMs;
+        Bytes[64] signature;
+    }
+
+    record IntentDigest {
+        Text max 48 tag;
+        UInt32 chain;
+        Address service;
+        Address payer;
+        Hash nonce;
+        UInt64 expiresAtMs;
+        Hash params;
+    }
+
+    record PayeeTerms {
+        Boolean confirmationRequired;
+        UInt64 holdMs;
+    }
+
+    record Payment {
+        Address payer;
+        Address payee;
+        AssetRef asset;
+        UInt128 amount;
+        UInt128 fee;
+        Hash reference;
+        Optional of Hash memo;
+        PaymentStatus status;
+        UInt64 createdAtMs;
+        Optional of UInt64 settledAtMs;
+        // Pending payments only: after this the payer may take the amount back.
+        Optional of UInt64 expiresAtMs;
+    }
+
+    record PaymentKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address service;
+        Address payer;
+        Hash reference;
+    }
+
+    // The single-use reference this contract gives an ABS-001 asset for each leg.
+    record LegRef {
+        Text max 32 leg;
+        Hash payment;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be named here.";
+    error ZeroAmount "ABS 4: The amount must be positive.";
+    error NotFound "ABS 9: No such payment or intent key.";
+    error InvalidState "ABS 11: The payment's state does not allow this.";
+    error Expired "ABS 12: The intent or the payment's hold has expired.";
+    error InvalidSignature "ABS 15: The intent's signature does not verify.";
+    error Replay "ABS 16: The payer has already used this payment reference.";
+    error Unsupported "ABS 20: This asset cannot be paid this way.";
+    error TimelockActive "ABS 103: The payment's hold has not lapsed yet.";
+    error PayeeTermsChanged "ABS 6001: The payee's confirmation terms differ from the payment's.";
+    error AttachedAmountMismatch "ABS 6002: The attached coins differ from the payment's amount.";
+    error IntentKeyMissing "ABS 6003: The payer has no intent key registered.";
+
+    event PaymentSettled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address payer, Address payee, PayAsset kind, Address assetContract, Hash classId,
+        UInt128 amount, UInt128 fee, Hash paymentRef);
+    event PaymentPending(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address payer, Address payee, PayAsset kind, Address assetContract, Hash classId,
+        UInt128 amount, UInt64 expiresAtMs, Hash paymentRef);
+    event PaymentFailed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address payer, UInt128 amount);
+    event PaymentCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address payer, UInt128 amount, Hash reason);
+    event PayeeTermsSet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Boolean confirmationRequired, UInt64 holdMs);
+    event IntentKeySet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Bytes[32] key, Boolean active);
+
+    private Settings settings;
+    private Map of Hash to Payment payments;
+    private UInt64 paymentCount;
+    private Map of Address to PayeeTerms terms;
+    private Map of Address to Bytes[32] intentKeys;
+    // Native coins of pending payments.
+    private Vault of AEY aey;
+    private Vault of ALnT alnt;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    constructor(Signer caller, Settings s) changes storage {
+        require s.serviceName.length > 0 otherwise InvalidInput;
+        require s.feeBps <= MaxFeeBps otherwise InvalidInput;
+        Address zero;
+        if s.feeBps > 0 {
+            require s.feeCollector is not zero otherwise ZeroAddress;
+        } else {
+            require s.feeCollector is zero otherwise InvalidInput;
+        }
+        settings = s;
+        paymentCount = 0;
+        aey = Vault.Empty;
+        alnt = Vault.Empty;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("cancel(Signer,Hash,Hash)");
+        own.add("confirm(Signer,Hash)");
+        own.add("feeOf(UInt128)->UInt128");
+        own.add("heldOf(UInt8)->UInt128");
+        own.add("intentKeyOf(Address)->Optional of Bytes[32]");
+        own.add("isReferenceUsed(Address,Hash)->Boolean");
+        own.add("pay(Signer,PaymentOrder)");
+        own.add("payAey(Signer,Coins of AEY,PaymentOrder)");
+        own.add("payAlnt(Signer,Coins of ALnT,PaymentOrder)");
+        own.add("payWithAuthorisation(Signer,Intent)");
+        own.add("payeeTermsOf(Address)->PayeeTerms");
+        own.add("paymentCountOf()->UInt64");
+        own.add("paymentIdOf(Address,Hash)->Hash");
+        own.add("paymentOf(Hash)->Payment");
+        own.add("removeIntentKey(Signer)");
+        own.add("serviceSettings()->Settings");
+        own.add("setIntentKey(Signer,Bytes[32])");
+        own.add("setPayeeTerms(Signer,Boolean,UInt64)");
+        own.add("storageLayout()->UInt64");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Paying ----
+
+    // An ABS-001 asset or an ABS-004 class, moved by the asset from the caller.
+    public function pay(Signer caller, PaymentOrder o)
+        changes storage, emits events, calls contracts
+    {
+        require o.asset.kind is Fungible or o.asset.kind is MultiClass otherwise InvalidInput;
+        Payment p = open(caller.address, o, caller.address);
+        pull(p, paymentIdOf(caller.address, o.paymentRef));
+    }
+
+    // AEY attached to the call; the order's amount must be the attached amount.
+    public function payAey(Signer caller, Coins of AEY coins, PaymentOrder o)
+        changes storage, receives coins, sends coins, emits events
+    {
+        require o.asset.kind is Aey otherwise InvalidInput;
+        require coins.value is o.amount otherwise AttachedAmountMismatch;
+        Payment p = open(caller.address, o, caller.address);
+        if p.status is Pending {
+            aey.deposit(move coins);
+        } else {
+            if p.fee > 0 {
+                Coins of AEY cut = split(coins, p.fee);
+                transfer(move cut, settings.feeCollector);
+            }
+            transfer(move coins, p.payee);
+        }
+    }
+
+    public function payAlnt(Signer caller, Coins of ALnT coins, PaymentOrder o)
+        changes storage, receives coins, sends coins, emits events
+    {
+        require o.asset.kind is Alnt otherwise InvalidInput;
+        require coins.value is o.amount otherwise AttachedAmountMismatch;
+        Payment p = open(caller.address, o, caller.address);
+        if p.status is Pending {
+            alnt.deposit(move coins);
+        } else {
+            if p.fee > 0 {
+                Coins of ALnT cut = split(coins, p.fee);
+                transfer(move cut, settings.feeCollector);
+            }
+            transfer(move coins, p.payee);
+        }
+    }
+
+    // pay_with_authorisation: anyone submits an intent signed by the payer's intent key. Only
+    // assets this contract moves through the payer's approval can be paid so; native coins
+    // need the payer's own transaction.
+    public function payWithAuthorisation(Signer caller, Intent i)
+        changes storage, emits events, calls contracts
+    {
+        PaymentOrder o = i.order;
+        require o.asset.kind is Fungible or o.asset.kind is MultiClass otherwise Unsupported;
+        UInt64 now = Chain.protocolTime;
+        require i.expiresAtMs > now otherwise Expired;
+        require i.expiresAtMs <= now + MaxIntentValidityMs otherwise InvalidInput;
+        Optional of Bytes[32] key = intentKeys.get(i.payer);
+        require key.isSome otherwise IntentKeyMissing;
+        IntentDigest d;
+        d.tag = "abs006.payWithAuthorisation";
+        d.chain = Chain.id;
+        d.service = Chain.contract;
+        d.payer = i.payer;
+        d.nonce = o.paymentRef;
+        d.expiresAtMs = i.expiresAtMs;
+        d.params = hashOf(o);
+        require verifyEd25519(key.value, hashOf(d), i.signature) otherwise InvalidSignature;
+        Payment p = open(i.payer, o, caller.address);
+        pull(p, paymentIdOf(i.payer, o.paymentRef));
+    }
+
+    // ---- Two-step payments ----
+
+    // The payee takes a pending payment before its hold lapses. If the asset refuses to
+    // deliver it (for example the payee is now frozen under ABS-005), the payment fails and
+    // the amount goes back to the payer.
+    public function confirm(Signer caller, Hash id)
+        changes storage, sends coins, emits events, calls contracts
+    {
+        Payment p = load(id);
+        require p.status is Pending otherwise InvalidState;
+        require caller.address is p.payee otherwise Unauthorized;
+        require Chain.protocolTime < p.expiresAtMs.value otherwise Expired;
+        p.status = Settled;
+        p.settledAtMs = some(Chain.protocolTime);
+        payments.put(id, p);
+        if p.asset.kind is Aey {
+            Coins of AEY out = aey.withdraw(p.amount);
+            if p.fee > 0 {
+                Coins of AEY cut = split(out, p.fee);
+                transfer(move cut, settings.feeCollector);
+            }
+            transfer(move out, p.payee);
+            settled(id, p, caller.address);
+            return;
+        }
+        if p.asset.kind is Alnt {
+            Coins of ALnT outAlnt = alnt.withdraw(p.amount);
+            if p.fee > 0 {
+                Coins of ALnT cutAlnt = split(outAlnt, p.fee);
+                transfer(move cutAlnt, settings.feeCollector);
+            }
+            transfer(move outAlnt, p.payee);
+            settled(id, p, caller.address);
+            return;
+        }
+        Boolean delivered = try FungibleAsset(p.asset.assetContract).transferTo(p.payee,
+            p.amount - p.fee, legRef("abs006.payee", id));
+        if delivered {
+            if p.fee > 0 {
+                FungibleAsset(p.asset.assetContract).transferTo(settings.feeCollector, p.fee,
+                    legRef("abs006.fee", id));
+            }
+            settled(id, p, caller.address);
+            return;
+        }
+        p.status = Failed;
+        p.settledAtMs = Nothing;
+        payments.put(id, p);
+        emit PaymentFailed(Standard, ImplVersion, id, caller.address, nextSeq(), p.payer,
+            p.amount);
+        FungibleAsset(p.asset.assetContract).transferTo(p.payer, p.amount,
+            legRef("abs006.refund", id));
+    }
+
+    // The payee rejects a pending payment at any time; the payer takes it back once its hold
+    // has lapsed. The whole amount goes back to the payer; no fee is taken.
+    public function cancel(Signer caller, Hash id, Hash reason)
+        changes storage, sends coins, emits events, calls contracts
+    {
+        Payment p = load(id);
+        require p.status is Pending otherwise InvalidState;
+        if caller.address is not p.payee {
+            require caller.address is p.payer otherwise Unauthorized;
+            require Chain.protocolTime >= p.expiresAtMs.value otherwise TimelockActive;
+        }
+        p.status = Cancelled;
+        payments.put(id, p);
+        emit PaymentCancelled(Standard, ImplVersion, id, caller.address, nextSeq(), p.payer,
+            p.amount, reason);
+        if p.asset.kind is Aey {
+            transfer(aey.withdraw(p.amount), p.payer);
+        } else {
+            if p.asset.kind is Alnt {
+                transfer(alnt.withdraw(p.amount), p.payer);
+            } else {
+                FungibleAsset(p.asset.assetContract).transferTo(p.payer, p.amount,
+                    legRef("abs006.refund", id));
+            }
+        }
+    }
+
+    // A payee asks to confirm the payments it receives, holding each for `holdMs` (1 hour to
+    // 30 days), or stops asking (holdMs 0). Pending payments keep their own hold.
+    public function setPayeeTerms(Signer caller, Boolean confirmationRequired, UInt64 holdMs)
+        changes storage, emits events
+    {
+        if confirmationRequired {
+            require holdMs >= MinHoldMs otherwise InvalidInput;
+            require holdMs <= MaxHoldMs otherwise InvalidInput;
+            PayeeTerms t;
+            t.confirmationRequired = true;
+            t.holdMs = holdMs;
+            terms.put(caller.address, t);
+        } else {
+            require holdMs is 0 otherwise InvalidInput;
+            terms.remove(caller.address);
+        }
+        Hash none;
+        emit PayeeTermsSet(Standard, ImplVersion, none, caller.address, nextSeq(),
+            confirmationRequired, holdMs);
+    }
+
+    // ---- Intent keys ----
+
+    // The Ed25519 key whose signatures authorise this payer's intents; replacing it voids
+    // every intent signed by the old one.
+    public function setIntentKey(Signer caller, Bytes[32] key) changes storage, emits events {
+        Bytes[32] blank;
+        require key is not blank otherwise InvalidInput;
+        intentKeys.put(caller.address, key);
+        Hash none;
+        emit IntentKeySet(Standard, ImplVersion, none, caller.address, nextSeq(), key, true);
+    }
+
+    public function removeIntentKey(Signer caller) changes storage, emits events {
+        Optional of Bytes[32] key = intentKeys.get(caller.address);
+        require key.isSome otherwise NotFound;
+        intentKeys.remove(caller.address);
+        Hash none;
+        emit IntentKeySet(Standard, ImplVersion, none, caller.address, nextSeq(), key.value,
+            false);
+    }
+
+    // ---- Reads ----
+
+    public view function serviceSettings() returns Settings {
+        return settings;
+    }
+
+    // The payment id of (payer, reference), whether or not it has been used.
+    public view function paymentIdOf(Address payer, Hash reference) returns Hash {
+        PaymentKey k;
+        k.tag = "abs006.payment";
+        k.chain = Chain.id;
+        k.service = Chain.contract;
+        k.payer = payer;
+        k.reference = reference;
+        return hashOf(k);
+    }
+
+    public view function isReferenceUsed(Address payer, Hash reference) returns Boolean {
+        return payments.contains(paymentIdOf(payer, reference));
+    }
+
+    // get_payment.
+    public view function paymentOf(Hash id) returns Payment {
+        return load(id);
+    }
+
+    public view function paymentCountOf() returns UInt64 {
+        return paymentCount;
+    }
+
+    // The fee on `amount`, rounded down.
+    public view function feeOf(UInt128 amount) returns UInt128 {
+        return mulDiv(amount, UInt128(settings.feeBps), BpsScale, RoundDown);
+    }
+
+    // Terms with confirmationRequired false and holdMs 0 if the payee set none.
+    public view function payeeTermsOf(Address payee) returns PayeeTerms {
+        Optional of PayeeTerms found = terms.get(payee);
+        if found.isSome {
+            return found.value;
+        }
+        PayeeTerms none;
+        return none;
+    }
+
+    public view function intentKeyOf(Address payer) returns Optional of Bytes[32] {
+        return intentKeys.get(payer);
+    }
+
+    // Native coins held for pending payments: 0 AEY, 1 ALnT.
+    public view function heldOf(UInt8 asset) returns UInt128 {
+        if asset is 0 {
+            return aey.balance;
+        }
+        return alnt.balance;
+    }
+
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    // ---- Internals ----
+
+    // Checks the order, records the payment (Settled, or Pending under the payee's terms) and
+    // emits its event; every move happens after this (ABS-030 rule 4).
+    private function open(Address payer, PaymentOrder o, Address actor) returns Payment
+        changes storage, emits events
+    {
+        Address zero;
+        Hash none;
+        require o.payee is not zero otherwise ZeroAddress;
+        require o.payee is not payer otherwise InvalidInput;
+        require o.payee is not Chain.contract otherwise InvalidInput;
+        require o.amount > 0 otherwise ZeroAmount;
+        require o.paymentRef is not none otherwise InvalidInput;
+        AssetRef a = o.asset;
+        if a.kind is Aey or a.kind is Alnt {
+            require a.assetContract is zero otherwise InvalidInput;
+            require a.classId is none otherwise InvalidInput;
+        } else {
+            require a.assetContract is not zero otherwise ZeroAddress;
+            require a.assetContract is not Chain.contract otherwise InvalidInput;
+            if a.kind is Fungible {
+                require a.classId is none otherwise InvalidInput;
+            } else {
+                require a.classId is not none otherwise InvalidInput;
+            }
+        }
+        if o.memo.isSome {
+            Reference memo = o.memo.value;
+            require memo.digest is not none otherwise InvalidInput;
+        }
+        PayeeTerms t = payeeTermsOf(o.payee);
+        require o.twoStep is t.confirmationRequired otherwise PayeeTermsChanged;
+        if o.twoStep {
+            require a.kind is not MultiClass otherwise Unsupported;
+        }
+        Hash id = paymentIdOf(payer, o.paymentRef);
+        require not payments.contains(id) otherwise Replay;
+        UInt64 now = Chain.protocolTime;
+        Payment p;
+        p.payer = payer;
+        p.payee = o.payee;
+        p.asset = a;
+        p.amount = o.amount;
+        p.fee = feeOf(o.amount);
+        p.reference = o.paymentRef;
+        if o.memo.isSome {
+            Reference given = o.memo.value;
+            p.memo = some(given.digest);
+        } else {
+            p.memo = Nothing;
+        }
+        p.createdAtMs = now;
+        if o.twoStep {
+            p.status = Pending;
+            p.settledAtMs = Nothing;
+            p.expiresAtMs = some(now + t.holdMs);
+        } else {
+            p.status = Settled;
+            p.settledAtMs = some(now);
+            p.expiresAtMs = Nothing;
+        }
+        payments.put(id, p);
+        paymentCount = paymentCount + 1;
+        if o.twoStep {
+            emit PaymentPending(Standard, ImplVersion, id, actor, nextSeq(), payer, o.payee,
+                a.kind, a.assetContract, a.classId, o.amount, now + t.holdMs, o.paymentRef);
+        } else {
+            settled(id, p, actor);
+        }
+        return p;
+    }
+
+    // Moves a recorded token payment out of the payer's holding: to the payee and the fee
+    // collector, or here to be held.
+    private function pull(Payment p, Hash id) changes storage, calls contracts {
+        if p.asset.kind is MultiClass {
+            Bytes max MaxData noData;
+            MultiAsset(p.asset.assetContract).transferFrom(p.payer, p.payee, p.asset.classId,
+                p.amount - p.fee, noData);
+            if p.fee > 0 {
+                MultiAsset(p.asset.assetContract).transferFrom(p.payer, settings.feeCollector,
+                    p.asset.classId, p.fee, noData);
+            }
+            return;
+        }
+        if p.status is Pending {
+            FungibleAsset(p.asset.assetContract).transferFrom(p.payer, Chain.contract, p.amount,
+                legRef("abs006.hold", id));
+            return;
+        }
+        FungibleAsset(p.asset.assetContract).transferFrom(p.payer, p.payee, p.amount - p.fee,
+            legRef("abs006.payee", id));
+        if p.fee > 0 {
+            FungibleAsset(p.asset.assetContract).transferFrom(p.payer, settings.feeCollector, p.fee,
+                legRef("abs006.fee", id));
+        }
+    }
+
+    private function settled(Hash id, Payment p, Address actor) changes storage, emits events {
+        emit PaymentSettled(Standard, ImplVersion, id, actor, nextSeq(), p.payer, p.payee,
+            p.asset.kind, p.asset.assetContract, p.asset.classId, p.amount, p.fee, p.reference);
+    }
+
+    private function load(Hash id) returns Payment {
+        Optional of Payment found = payments.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function legRef(Text max 32 leg, Hash payment) returns Hash {
+        LegRef r;
+        r.leg = leg;
+        r.payment = payment;
+        return hashOf(r);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}
