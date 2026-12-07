@@ -278,6 +278,54 @@ owner = "abs-003"
 meaning = "The successor is not an ABS-003 collection of the same major version, with the code named, that names this collection as its predecessor and has room for its tokens."
 
 [[error]]
+code = 4001
+name = "ClassIdUsed"
+owner = "abs-004"
+meaning = "The class id has been used before in this contract or its predecessor; class ids are never reused."
+
+[[error]]
+code = 4002
+name = "ClassSupplyExceeded"
+owner = "abs-004"
+meaning = "The issuance would exceed the class's maximum supply (for a unique class, one unit ever)."
+
+[[error]]
+code = 4003
+name = "ReceiverRejected"
+owner = "abs-004"
+meaning = "A recipient contract does not declare the ABS-004 receiver interface."
+
+[[error]]
+code = 4004
+name = "RegistryRetired"
+owner = "abs-004"
+meaning = "The multi-asset contract has been retired to its successor and accepts no changes."
+
+[[error]]
+code = 4005
+name = "NoIssuers"
+owner = "abs-004"
+meaning = "The multi-asset contract has no issuers: none at deployment, or issuance renounced."
+
+[[error]]
+code = 4006
+name = "DestructionNotAllowed"
+owner = "abs-004"
+meaning = "The deployment does not allow this kind of destruction."
+
+[[error]]
+code = 4007
+name = "SuccessorRejected"
+owner = "abs-004"
+meaning = "The successor is not an ABS-004 contract of the same major version, with the code named, that names this contract as its predecessor."
+
+[[error]]
+code = 4008
+name = "BatchMismatch"
+owner = "abs-004"
+meaning = "A batch's lists are empty or of different lengths."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"

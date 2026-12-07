@@ -72,6 +72,19 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 3006 | `BurnDisabled` | The deployment does not allow this kind of burn. |
 | 3007 | `SuccessorInvalid` | The successor is not an ABS-003 collection of the same major version, with the code named, that names this collection as its predecessor and has room for its tokens. |
 
+## ABS-004
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 4001 | `ClassIdUsed` | The class id has been used before in this contract or its predecessor; class ids are never reused. |
+| 4002 | `ClassSupplyExceeded` | The issuance would exceed the class's maximum supply (for a unique class, one unit ever). |
+| 4003 | `ReceiverRejected` | A recipient contract does not declare the ABS-004 receiver interface. |
+| 4004 | `RegistryRetired` | The multi-asset contract has been retired to its successor and accepts no changes. |
+| 4005 | `NoIssuers` | The multi-asset contract has no issuers: none at deployment, or issuance renounced. |
+| 4006 | `DestructionNotAllowed` | The deployment does not allow this kind of destruction. |
+| 4007 | `SuccessorRejected` | The successor is not an ABS-004 contract of the same major version, with the code named, that names this contract as its predecessor. |
+| 4008 | `BatchMismatch` | A batch's lists are empty or of different lengths. |
+
 ## ABS-013
 
 | Code | Name | Meaning |
