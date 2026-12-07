@@ -1,0 +1,749 @@
+// Abs008ConditionalPayment: ABS-008, payments locked until a condition holds
+// (docs/abs/standards/ABS-008.md).
+//
+// Anyone registers a condition: an attestation condition reads an ABS-029 feed and compares
+// its value, needing at least the stated number of agreeing providers; a time condition holds
+// from a moment on; an approval condition holds once enough of its named approvers approve; a
+// composite condition combines up to 8 conditions of the other kinds with AND or OR. One source
+// (one provider or one approver) is never enough unless the condition records why. Conditions
+// cannot change and can gate any number of payments.
+//
+// A payer locks AEY, ALnT or an ABS-001 asset for a payee under a condition. Anyone may
+// evaluate the payment: if the condition holds, from on-chain data only, the payment is marked
+// met, and anyone may then execute it to the payee. Before that the payer may cancel, but not
+// while the condition holds; after the payment's deadline, or once its condition can no longer
+// hold, anyone may expire it. Cancelled and expired payments go back to the payer. There is no
+// administrator and no issuance capability.
+contract Abs008ConditionalPayment {
+    version 0.2;
+    uses Coins, Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 8;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    constant MaxApprovers = 16;
+    constant MaxChildren = 8;
+    constant MaxTermMs = 315360000000;
+
+    enum ConditionKind {
+        Attestation,
+        Time,
+        Approval,
+        Composite
+    }
+
+    enum Comparison {
+        // The feed's value hash equals the condition's.
+        HashEquals,
+        AtLeast,
+        AtMost
+    }
+
+    enum PayAsset {
+        Aey,
+        Alnt,
+        Fungible
+    }
+
+    enum PaymentState {
+        Locked,
+        Met,
+        Executed,
+        Cancelled,
+        // The prompt's Expired; enumeration variants and errors share one namespace.
+        Lapsed
+    }
+
+    interface Peer {
+        function absInfo() returns AbsInfo;
+    }
+
+    // ABS-029: fails (and `try` gives Nothing) unless enough fresh attestations agree.
+    interface Oracle {
+        function latest(Hash topic) returns Latest;
+    }
+
+    interface FungibleAsset {
+        function transferFrom(Signer caller, Address holder, Address recipient, UInt128 amount,
+            Hash ref);
+        function transferTo(Signer caller, Address recipient, UInt128 amount, Hash ref);
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    record Latest {
+        UInt128 value;
+        Hash valueHash;
+        UInt8 providersAgreeing;
+        UInt64 asOfMs;
+    }
+
+    record AttestationRule {
+        Address oracle;
+        Hash topic;
+        Comparison comparison;
+        UInt128 value;
+        Hash valueHash;
+        // At least this many providers must agree on the feed's value.
+        UInt8 minProviders;
+        // Observations before this moment do not count.
+        UInt64 notBeforeMs;
+    }
+
+    record ApprovalRule {
+        List of Address max MaxApprovers approvers;
+        UInt8 threshold;
+    }
+
+    record CompositeRule {
+        // AND when true, OR when false.
+        Boolean all;
+        List of Hash max MaxChildren children;
+    }
+
+    record Condition {
+        ConditionKind kind;
+        Address creator;
+        UInt64 createdAtMs;
+        // After this the condition never holds.
+        UInt64 expiresAtMs;
+        Optional of AttestationRule attestation;
+        UInt64 afterMs;
+        Optional of ApprovalRule approval;
+        Optional of CompositeRule composite;
+        // Why one provider or one approver is enough, where the condition allows that.
+        Optional of Hash singleSourceReason;
+    }
+
+    record AssetRef {
+        PayAsset kind;
+        Address assetContract;
+    }
+
+    record PaymentTerms {
+        Address payee;
+        AssetRef asset;
+        UInt128 amount;
+        Hash condition;
+        UInt64 expiresAtMs;
+        Optional of Reference memo;
+    }
+
+    record Payment {
+        Address payer;
+        Address payee;
+        AssetRef asset;
+        UInt128 amount;
+        Hash condition;
+        UInt64 createdAtMs;
+        UInt64 expiresAtMs;
+        Optional of UInt64 metAtMs;
+        Optional of Hash memo;
+        PaymentState state;
+    }
+
+    record RecordKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address service;
+        Address creator;
+        UInt64 nonce;
+    }
+
+    record ApprovalKey {
+        Hash condition;
+        Address approver;
+    }
+
+    record MoveRef {
+        Text max 32 leg;
+        Hash payment;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be named here.";
+    error ZeroAmount "ABS 4: The amount must be positive.";
+    error NotFound "ABS 9: No such condition or payment.";
+    error AlreadyExists "ABS 10: This approval already exists.";
+    error InvalidState "ABS 11: The payment's state does not allow this.";
+    error Expired "ABS 12: The payment's deadline has passed.";
+    error TimelockActive "ABS 103: The payment's deadline has not passed and its condition can still hold.";
+    error ConditionNotMet "ABS 8001: The payment's condition does not hold.";
+    error ConditionHolds "ABS 8002: The payment's condition holds, so the payer can no longer cancel.";
+    error SingleSourceUnjustified "ABS 8003: One provider or approver is enough only with a recorded reason.";
+    error CompositeTooDeep "ABS 8004: A composite condition combines only attestation, time and approval conditions.";
+    error NotAnOracle "ABS 8005: The address is not an ABS-029 oracle.";
+    error AttachedAmountDiffers "ABS 8006: The attached coins differ from the payment's amount.";
+
+    event ConditionRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, ConditionKind kind, UInt64 expiresAtMs);
+    event ConditionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 approvals, Boolean given);
+    event PaymentLocked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address payee, PayAsset kind, Address assetContract, UInt128 amount, Hash condition,
+        UInt64 expiresAtMs);
+    event PaymentConditionMet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash condition);
+    event PaymentExecuted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address payee, UInt128 amount);
+    event PaymentCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash reason);
+    event PaymentExpired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address payer, UInt128 amount);
+
+    private Map of Hash to Condition conditions;
+    private Map of Address to UInt64 conditionCounts;
+    private Map of Hash to UInt8 approvals;
+    private Map of Hash to Boolean approvedBy;
+    private Map of Hash to Payment payments;
+    private Map of Address to UInt64 paymentCounts;
+    private Vault of AEY aey;
+    private Vault of ALnT alnt;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    constructor(Signer caller) changes storage {
+        aey = Vault.Empty;
+        alnt = Vault.Empty;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("approvalsOf(Hash)->UInt8");
+        own.add("approveCondition(Signer,Hash)");
+        own.add("cancel(Signer,Hash,Hash)");
+        own.add("conditionCountOf(Address)->UInt64");
+        own.add("conditionIdOf(Address,UInt64)->Hash");
+        own.add("conditionOf(Hash)->Condition");
+        own.add("createPayment(Signer,PaymentTerms)");
+        own.add("createPaymentAey(Signer,Coins of AEY,PaymentTerms)");
+        own.add("createPaymentAlnt(Signer,Coins of ALnT,PaymentTerms)");
+        own.add("evaluate(Signer,Hash)");
+        own.add("execute(Signer,Hash)");
+        own.add("expire(Signer,Hash)");
+        own.add("hasApproved(Hash,Address)->Boolean");
+        own.add("paymentCountOf(Address)->UInt64");
+        own.add("paymentIdOf(Address,UInt64)->Hash");
+        own.add("paymentOf(Hash)->Payment");
+        own.add("registerApprovalCondition(Signer,ApprovalRule,UInt64,Optional of Reference)");
+        own.add("registerAttestationCondition(Signer,AttestationRule,UInt64,Optional of Reference)");
+        own.add("registerCompositeCondition(Signer,CompositeRule,UInt64)");
+        own.add("registerTimeCondition(Signer,UInt64,UInt64)");
+        own.add("revokeConditionApproval(Signer,Hash)");
+        own.add("storageLayout()->UInt64");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Conditions (register_condition) ----
+
+    // Holds while enough providers of the ABS-029 feed agree on a value that satisfies the
+    // comparison, observed no earlier than notBeforeMs.
+    public function registerAttestationCondition(Signer caller, AttestationRule rule,
+        UInt64 expiresAtMs, Optional of Reference singleSourceReason)
+        changes storage, emits events, calls contracts
+    {
+        Address zero;
+        Hash none;
+        require rule.oracle is not zero otherwise ZeroAddress;
+        Optional of AbsInfo info = try Peer(rule.oracle).absInfo();
+        require info.isSome otherwise NotAnOracle;
+        AbsInfo i = info.value;
+        require i.standard is 29 otherwise NotAnOracle;
+        require rule.topic is not none otherwise InvalidInput;
+        require rule.minProviders >= 1 otherwise InvalidInput;
+        if rule.comparison is HashEquals {
+            require rule.valueHash is not none otherwise InvalidInput;
+        }
+        Condition c = fresh(caller.address, Attestation, expiresAtMs);
+        c.singleSourceReason = justify(rule.minProviders, singleSourceReason);
+        c.attestation = some(rule);
+        store(caller.address, c);
+    }
+
+    // Holds from afterMs until the condition expires.
+    public function registerTimeCondition(Signer caller, UInt64 afterMs, UInt64 expiresAtMs)
+        changes storage, emits events
+    {
+        require afterMs < expiresAtMs otherwise InvalidInput;
+        Condition c = fresh(caller.address, Time, expiresAtMs);
+        c.afterMs = afterMs;
+        store(caller.address, c);
+    }
+
+    // Holds once `threshold` of the approvers have approved and not withdrawn.
+    public function registerApprovalCondition(Signer caller, ApprovalRule rule,
+        UInt64 expiresAtMs, Optional of Reference singleSourceReason)
+        changes storage, emits events
+    {
+        require rule.approvers.length > 0 otherwise InvalidInput;
+        require rule.threshold >= 1 otherwise InvalidInput;
+        require UInt64(rule.threshold) <= rule.approvers.length otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each a in rule.approvers {
+            i = i + 1;
+            require a is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in rule.approvers {
+                j = j + 1;
+                if j > i {
+                    require a is not other otherwise InvalidInput;
+                }
+            }
+        }
+        Condition c = fresh(caller.address, Approval, expiresAtMs);
+        c.singleSourceReason = justify(rule.threshold, singleSourceReason);
+        c.approval = some(rule);
+        store(caller.address, c);
+    }
+
+    // AND or OR of 2 to 8 registered attestation, time or approval conditions (depth 2:
+    // Arno has no recursion, so composites do not nest).
+    public function registerCompositeCondition(Signer caller, CompositeRule rule,
+        UInt64 expiresAtMs) changes storage, emits events
+    {
+        require rule.children.length >= 2 otherwise InvalidInput;
+        UInt64 i = 0;
+        for each child in rule.children {
+            i = i + 1;
+            Condition part = loadCondition(child);
+            require part.kind is not Composite otherwise CompositeTooDeep;
+            UInt64 j = 0;
+            for each other in rule.children {
+                j = j + 1;
+                if j > i {
+                    require child is not other otherwise InvalidInput;
+                }
+            }
+        }
+        Condition c = fresh(caller.address, Composite, expiresAtMs);
+        c.composite = some(rule);
+        store(caller.address, c);
+    }
+
+    public function approveCondition(Signer caller, Hash id) changes storage, emits events {
+        Condition c = loadCondition(id);
+        require c.kind is Approval otherwise InvalidInput;
+        require isApprover(c, caller.address) otherwise Unauthorized;
+        Hash k = approvalKey(id, caller.address);
+        require not approvedBy.contains(k) otherwise AlreadyExists;
+        approvedBy.put(k, true);
+        UInt8 count = approvalsOf(id) + 1;
+        approvals.put(id, count);
+        emit ConditionApproved(Standard, ImplVersion, id, caller.address, nextSeq(), count, true);
+    }
+
+    // Withdrawing an approval does not undo a payment already marked met.
+    public function revokeConditionApproval(Signer caller, Hash id)
+        changes storage, emits events
+    {
+        Hash k = approvalKey(id, caller.address);
+        require approvedBy.contains(k) otherwise NotFound;
+        approvedBy.remove(k);
+        UInt8 count = approvalsOf(id) - 1;
+        approvals.put(id, count);
+        emit ConditionApproved(Standard, ImplVersion, id, caller.address, nextSeq(), count,
+            false);
+    }
+
+    // ---- Payments ----
+
+    // create_payment for an ABS-001 asset: the asset moves the amount here, under the
+    // allowance the payer gave this contract.
+    public function createPayment(Signer caller, PaymentTerms t)
+        changes storage, emits events, calls contracts
+    {
+        require t.asset.kind is Fungible otherwise InvalidInput;
+        Hash id = lock(caller.address, t);
+        FungibleAsset(t.asset.assetContract).transferFrom(caller.address, Chain.contract,
+            t.amount, moveRef("abs008.lock", id));
+    }
+
+    public function createPaymentAey(Signer caller, Coins of AEY coins, PaymentTerms t)
+        changes storage, receives coins, emits events
+    {
+        require t.asset.kind is Aey otherwise InvalidInput;
+        require coins.value is t.amount otherwise AttachedAmountDiffers;
+        lock(caller.address, t);
+        aey.deposit(move coins);
+    }
+
+    public function createPaymentAlnt(Signer caller, Coins of ALnT coins, PaymentTerms t)
+        changes storage, receives coins, emits events
+    {
+        require t.asset.kind is Alnt otherwise InvalidInput;
+        require coins.value is t.amount otherwise AttachedAmountDiffers;
+        lock(caller.address, t);
+        alnt.deposit(move coins);
+    }
+
+    // Anyone, before the payment's deadline: marks the payment met if its condition holds now.
+    public function evaluate(Signer caller, Hash id)
+        changes storage, emits events, calls contracts
+    {
+        Payment p = loadPayment(id);
+        require p.state is Locked otherwise InvalidState;
+        require Chain.protocolTime < p.expiresAtMs otherwise Expired;
+        require holds(p.condition) otherwise ConditionNotMet;
+        p.state = Met;
+        p.metAtMs = some(Chain.protocolTime);
+        payments.put(id, p);
+        emit PaymentConditionMet(Standard, ImplVersion, id, caller.address, nextSeq(),
+            p.condition);
+    }
+
+    // Anyone: pays a met payment to its payee.
+    public function execute(Signer caller, Hash id)
+        changes storage, sends coins, emits events, calls contracts
+    {
+        Payment p = loadPayment(id);
+        require p.state is Met otherwise InvalidState;
+        p.state = Executed;
+        payments.put(id, p);
+        emit PaymentExecuted(Standard, ImplVersion, id, caller.address, nextSeq(), p.payee,
+            p.amount);
+        payOut(p, p.payee, id, "abs008.pay");
+    }
+
+    // The payer, while the payment is locked and its condition does not hold.
+    public function cancel(Signer caller, Hash id, Hash reason)
+        changes storage, sends coins, emits events, calls contracts
+    {
+        Payment p = loadPayment(id);
+        require p.state is Locked otherwise InvalidState;
+        require caller.address is p.payer otherwise Unauthorized;
+        require not holds(p.condition) otherwise ConditionHolds;
+        p.state = Cancelled;
+        payments.put(id, p);
+        emit PaymentCancelled(Standard, ImplVersion, id, caller.address, nextSeq(), reason);
+        payOut(p, p.payer, id, "abs008.refund");
+    }
+
+    // Anyone, once the payment's deadline has passed or its condition has expired.
+    public function expire(Signer caller, Hash id)
+        changes storage, sends coins, emits events, calls contracts
+    {
+        Payment p = loadPayment(id);
+        require p.state is Locked otherwise InvalidState;
+        UInt64 now = Chain.protocolTime;
+        Condition c = loadCondition(p.condition);
+        require now >= p.expiresAtMs or now >= c.expiresAtMs otherwise TimelockActive;
+        p.state = Lapsed;
+        payments.put(id, p);
+        emit PaymentExpired(Standard, ImplVersion, id, caller.address, nextSeq(), p.payer,
+            p.amount);
+        payOut(p, p.payer, id, "abs008.refund");
+    }
+
+    // ---- Reads ----
+
+    public view function conditionIdOf(Address creator, UInt64 n) returns Hash {
+        return recordId("abs008.condition", creator, n);
+    }
+
+    public view function conditionCountOf(Address creator) returns UInt64 {
+        return countOf(conditionCounts.get(creator));
+    }
+
+    public view function conditionOf(Hash id) returns Condition {
+        return loadCondition(id);
+    }
+
+    public view function approvalsOf(Hash id) returns UInt8 {
+        Optional of UInt8 found = approvals.get(id);
+        if found.isSome {
+            return found.value;
+        }
+        return 0;
+    }
+
+    public view function hasApproved(Hash id, Address approver) returns Boolean {
+        return approvedBy.contains(approvalKey(id, approver));
+    }
+
+    public view function paymentIdOf(Address payer, UInt64 n) returns Hash {
+        return recordId("abs008.payment", payer, n);
+    }
+
+    public view function paymentCountOf(Address payer) returns UInt64 {
+        return countOf(paymentCounts.get(payer));
+    }
+
+    public view function paymentOf(Hash id) returns Payment {
+        return loadPayment(id);
+    }
+
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    // ---- Internals ----
+
+    // Whether the condition holds now, from on-chain data only.
+    private function holds(Hash id) returns Boolean calls contracts {
+        Condition c = loadCondition(id);
+        if c.kind is not Composite {
+            return leafHolds(id, c);
+        }
+        if Chain.protocolTime >= c.expiresAtMs {
+            return false;
+        }
+        CompositeRule rule = c.composite.value;
+        for each child in rule.children {
+            Boolean met = leafHolds(child, loadCondition(child));
+            if rule.all and not met {
+                return false;
+            }
+            if not rule.all and met {
+                return true;
+            }
+        }
+        return rule.all;
+    }
+
+    private function leafHolds(Hash id, Condition c) returns Boolean calls contracts {
+        UInt64 now = Chain.protocolTime;
+        if now >= c.expiresAtMs {
+            return false;
+        }
+        if c.kind is Time {
+            return now >= c.afterMs;
+        }
+        if c.kind is Approval {
+            ApprovalRule quorum = c.approval.value;
+            return approvalsOf(id) >= quorum.threshold;
+        }
+        AttestationRule rule = c.attestation.value;
+        Optional of Latest read = try Oracle(rule.oracle).latest(rule.topic);
+        if not read.isSome {
+            return false;
+        }
+        Latest l = read.value;
+        if l.providersAgreeing < rule.minProviders or l.asOfMs < rule.notBeforeMs {
+            return false;
+        }
+        if rule.comparison is HashEquals {
+            return l.valueHash is rule.valueHash;
+        }
+        if rule.comparison is AtLeast {
+            return l.value >= rule.value;
+        }
+        return l.value <= rule.value;
+    }
+
+    private function fresh(Address creator, ConditionKind kind, UInt64 expiresAtMs)
+        returns Condition
+    {
+        UInt64 now = Chain.protocolTime;
+        require expiresAtMs > now otherwise InvalidInput;
+        require expiresAtMs <= now + MaxTermMs otherwise InvalidInput;
+        Condition c;
+        c.kind = kind;
+        c.creator = creator;
+        c.createdAtMs = now;
+        c.expiresAtMs = expiresAtMs;
+        c.attestation = Nothing;
+        c.afterMs = 0;
+        c.approval = Nothing;
+        c.composite = Nothing;
+        c.singleSourceReason = Nothing;
+        return c;
+    }
+
+    // One source needs a recorded reason; more than one needs none.
+    private function justify(UInt8 sources, Optional of Reference reason) returns Optional of Hash {
+        if sources >= 2 {
+            require not reason.isSome otherwise InvalidInput;
+            return Nothing;
+        }
+        require reason.isSome otherwise SingleSourceUnjustified;
+        Reference r = reason.value;
+        Hash none;
+        require r.digest is not none otherwise InvalidInput;
+        require r.uri.length > 0 otherwise InvalidInput;
+        return some(r.digest);
+    }
+
+    private function store(Address creator, Condition c) changes storage, emits events {
+        UInt64 n = conditionCountOf(creator) + 1;
+        conditionCounts.put(creator, n);
+        Hash id = conditionIdOf(creator, n);
+        conditions.put(id, c);
+        emit ConditionRegistered(Standard, ImplVersion, id, creator, nextSeq(), c.kind,
+            c.expiresAtMs);
+    }
+
+    // Checks the terms and records the locked payment before any coins or units move.
+    private function lock(Address payer, PaymentTerms t) returns Hash
+        changes storage, emits events
+    {
+        Address zero;
+        Hash none;
+        require t.payee is not zero otherwise ZeroAddress;
+        require t.payee is not payer otherwise InvalidInput;
+        require t.payee is not Chain.contract otherwise InvalidInput;
+        require t.amount > 0 otherwise ZeroAmount;
+        if t.asset.kind is Fungible {
+            require t.asset.assetContract is not zero otherwise ZeroAddress;
+            require t.asset.assetContract is not Chain.contract otherwise InvalidInput;
+        } else {
+            require t.asset.assetContract is zero otherwise InvalidInput;
+        }
+        Condition c = loadCondition(t.condition);
+        UInt64 now = Chain.protocolTime;
+        require c.expiresAtMs > now otherwise InvalidInput;
+        require t.expiresAtMs > now otherwise InvalidInput;
+        require t.expiresAtMs <= now + MaxTermMs otherwise InvalidInput;
+        Payment p;
+        p.payer = payer;
+        p.payee = t.payee;
+        p.asset = t.asset;
+        p.amount = t.amount;
+        p.condition = t.condition;
+        p.createdAtMs = now;
+        p.expiresAtMs = t.expiresAtMs;
+        p.metAtMs = Nothing;
+        if t.memo.isSome {
+            Reference memo = t.memo.value;
+            require memo.digest is not none otherwise InvalidInput;
+            p.memo = some(memo.digest);
+        } else {
+            p.memo = Nothing;
+        }
+        p.state = Locked;
+        UInt64 n = paymentCountOf(payer) + 1;
+        paymentCounts.put(payer, n);
+        Hash id = paymentIdOf(payer, n);
+        payments.put(id, p);
+        emit PaymentLocked(Standard, ImplVersion, id, payer, nextSeq(), t.payee, t.asset.kind,
+            t.asset.assetContract, t.amount, t.condition, t.expiresAtMs);
+        return id;
+    }
+
+    private function payOut(Payment p, Address recipient, Hash id, Text max 32 leg)
+        changes storage, sends coins, calls contracts
+    {
+        if p.asset.kind is Aey {
+            transfer(aey.withdraw(p.amount), recipient);
+            return;
+        }
+        if p.asset.kind is Alnt {
+            transfer(alnt.withdraw(p.amount), recipient);
+            return;
+        }
+        FungibleAsset(p.asset.assetContract).transferTo(recipient, p.amount, moveRef(leg, id));
+    }
+
+    private function isApprover(Condition c, Address account) returns Boolean {
+        ApprovalRule rule = c.approval.value;
+        for each a in rule.approvers {
+            if a is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function loadCondition(Hash id) returns Condition {
+        Optional of Condition found = conditions.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function loadPayment(Hash id) returns Payment {
+        Optional of Payment found = payments.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function countOf(Optional of UInt64 found) returns UInt64 {
+        if found.isSome {
+            return found.value;
+        }
+        return 0;
+    }
+
+    private function recordId(Text max 32 tag, Address creator, UInt64 n) returns Hash {
+        RecordKey k;
+        k.tag = tag;
+        k.chain = Chain.id;
+        k.service = Chain.contract;
+        k.creator = creator;
+        k.nonce = n;
+        return hashOf(k);
+    }
+
+    private function approvalKey(Hash condition, Address approver) returns Hash {
+        ApprovalKey k;
+        k.condition = condition;
+        k.approver = approver;
+        return hashOf(k);
+    }
+
+    private function moveRef(Text max 32 leg, Hash payment) returns Hash {
+        MoveRef r;
+        r.leg = leg;
+        r.payment = payment;
+        return hashOf(r);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

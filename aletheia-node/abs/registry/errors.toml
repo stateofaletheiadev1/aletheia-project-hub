@@ -422,6 +422,42 @@ owner = "abs-007"
 meaning = "The escrow names no arbiter, so it cannot be disputed."
 
 [[error]]
+code = 8001
+name = "ConditionNotMet"
+owner = "abs-008"
+meaning = "The payment's condition does not hold now."
+
+[[error]]
+code = 8002
+name = "ConditionHolds"
+owner = "abs-008"
+meaning = "The payment's condition holds, so the payer can no longer cancel it."
+
+[[error]]
+code = 8003
+name = "SingleSourceUnjustified"
+owner = "abs-008"
+meaning = "One provider or one approver is enough only when the condition records why."
+
+[[error]]
+code = 8004
+name = "CompositeTooDeep"
+owner = "abs-008"
+meaning = "A composite condition combines only attestation, time and approval conditions."
+
+[[error]]
+code = 8005
+name = "NotAnOracle"
+owner = "abs-008"
+meaning = "The address does not answer as an ABS-029 oracle."
+
+[[error]]
+code = 8006
+name = "AttachedAmountDiffers"
+owner = "abs-008"
+meaning = "The coins attached to a conditional payment differ from its amount."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"

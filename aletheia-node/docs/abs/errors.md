@@ -116,6 +116,17 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 7005 | `NothingOwed` | Nothing of this asset is owed to the caller. |
 | 7006 | `NoArbiter` | The escrow names no arbiter, so it cannot be disputed. |
 
+## ABS-008
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 8001 | `ConditionNotMet` | The payment's condition does not hold now. |
+| 8002 | `ConditionHolds` | The payment's condition holds, so the payer can no longer cancel it. |
+| 8003 | `SingleSourceUnjustified` | One provider or one approver is enough only when the condition records why. |
+| 8004 | `CompositeTooDeep` | A composite condition combines only attestation, time and approval conditions. |
+| 8005 | `NotAnOracle` | The address does not answer as an ABS-029 oracle. |
+| 8006 | `AttachedAmountDiffers` | The coins attached to a conditional payment differ from its amount. |
+
 ## ABS-013
 
 | Code | Name | Meaning |
