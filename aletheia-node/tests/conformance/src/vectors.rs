@@ -436,6 +436,7 @@ const VECTOR_CHAIN: aletheia_vm::ChainInfo = aletheia_vm::ChainInfo {
     tx_id: [0x11; 32],
     chain_id: 7770,
     contract: [0x22; 20],
+    wide_constants: false,
 };
 
 impl aletheia_vm::Host for VectorHost {

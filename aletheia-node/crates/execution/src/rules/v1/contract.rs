@@ -259,6 +259,8 @@ fn invoke(
             tx_id: verified.tx_id().hash().into_bytes(),
             chain_id: verified.transaction().body.chain_id.get(),
             contract: contract.to_bytes(),
+            // Versions 1 to 3 keep their constant loading (ADR-082).
+            wide_constants: false,
         },
         event_names: package
             .events

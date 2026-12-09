@@ -609,6 +609,7 @@ fn invoke(
         tx_id: verified.tx_id().hash().into_bytes(),
         chain_id: verified.transaction().body.chain_id.get(),
         contract: contract.to_bytes(),
+        wide_constants: true,
     };
     let mut host = OverlayHost::new(
         records,

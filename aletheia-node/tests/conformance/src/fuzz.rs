@@ -289,6 +289,7 @@ impl aletheia_vm::Host for NullHost {
             tx_id: [0; 32],
             chain_id: 7770,
             contract: [0x22; 20],
+            wide_constants: false,
         }
     }
     fn storage_contains(&mut self, slot: u16, key: &[u8]) -> Result<bool, aletheia_vm::Trap> {

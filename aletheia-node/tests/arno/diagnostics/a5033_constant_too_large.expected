@@ -1,0 +1,2 @@
+a5033_constant_too_large.arno(13,15): error A5033: The number 340282366920938463463374607431768211455 is 2^127 or more, which a contract cannot load as a constant. Compute it from smaller numbers, for example 170141183460469231731687303715884105727 * 2 + 1.
+a5033_constant_too_large.arno(14,16): error A5033: The number 170141183460469231731687303715884105728 is 2^127 or more, which a contract cannot load as a constant. Compute it from smaller numbers, for example 170141183460469231731687303715884105727 * 2 + 1.

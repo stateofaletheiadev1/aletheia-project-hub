@@ -280,6 +280,7 @@ impl AceEncode for Execute {
         out.fixed(&self.chain.tx_id);
         out.u32(self.chain.chain_id);
         out.fixed(&self.chain.contract);
+        out.bool(self.chain.wide_constants);
         out.u64(self.tx_memory);
     }
 }
@@ -308,6 +309,7 @@ impl AceDecode for Execute {
                 tx_id: input.array()?,
                 chain_id: input.u32()?,
                 contract: input.array()?,
+                wide_constants: input.bool()?,
             },
             tx_memory: input.u64()?,
         })

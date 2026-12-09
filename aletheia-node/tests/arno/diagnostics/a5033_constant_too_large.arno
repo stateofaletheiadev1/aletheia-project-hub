@@ -1,0 +1,20 @@
+// A5033: the VM loads integer constants through a signed 128-bit value, so 2^127 and more
+// cannot be constants; the largest UInt128 is computed from smaller numbers instead.
+contract Ceiling {
+    version 0.2;
+    uses Auth;
+
+    constant Half = 170141183460469231731687303715884105728;
+
+    private UInt128 top;
+    private UInt128 half;
+
+    constructor(Signer caller) changes storage {
+        top = 340282366920938463463374607431768211455;
+        half = Half;
+    }
+
+    public function ok(Signer caller) changes storage {
+        top = 170141183460469231731687303715884105727 * 2 + 1;
+    }
+}

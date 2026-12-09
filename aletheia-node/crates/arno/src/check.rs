@@ -992,6 +992,7 @@ impl Checker<'_> {
                     for label in &arm.labels {
                         let value = self.case_label(body, label, &subject.ty);
                         if let Some(value) = value {
+                            self.loadable(value, label.span);
                             if !seen.insert(value) {
                                 self.error(
                                     "A4011",
@@ -1399,7 +1400,23 @@ impl Checker<'_> {
                 format!("The number {value} does not fit in {described}."),
             );
         }
+        self.loadable(value, span);
         Self::typed(ExprKind::Int(value), ty, span)
+    }
+
+    /// The VM loads integer constants through a signed 128-bit value (LoadK), so a constant of
+    /// 2^127 or more would compile and then fail every time it runs. Refused here until a
+    /// protocol version loads such constants (B-15).
+    fn loadable(&mut self, value: u128, span: Span) {
+        if i128::try_from(value).is_err() {
+            self.error(
+                "A5033",
+                span,
+                format!(
+                    "The number {value} is 2^127 or more, which a contract cannot load as a constant. Compute it from smaller numbers, for example 170141183460469231731687303715884105727 * 2 + 1."
+                ),
+            );
+        }
     }
 
     fn expr(&mut self, body: &mut Body, expr: &ast::Expr, expected: Option<&Ty>) -> Expr {

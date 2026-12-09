@@ -4,7 +4,8 @@
 use aletheia_core::block::Proposal;
 use aletheia_core::tx::SignedTransaction;
 use aletheia_core::{
-    AceDecode, AceEncode, Address, AletheiaError, AssetId, Hash32, Height, NetworkIdentity,
+    AceDecode, AceEncode, Address, AletheiaError, AssetId, ErrorCode, Hash32, Height,
+    NetworkIdentity,
 };
 use aletheia_execution::Receipt;
 use aletheia_execution::model::{Account, AssetConfig, Balance, ValidatorRecord};
@@ -224,8 +225,24 @@ pub(crate) fn answer<S: KvStore>(
         RpcQuery::Events(filter, before, limit) => {
             RpcAnswer::Events(events(ledger, filter, before, limit)?)
         }
-        RpcQuery::Simulate(bytes) => RpcAnswer::Simulated(Box::new(ledger.simulate(&bytes)?)),
+        RpcQuery::Simulate(bytes) => {
+            RpcAnswer::Simulated(Box::new(ledger.simulate(&bytes).map_err(simulation_fault)?))
+        }
     })
+}
+
+/// A simulation runs on a throwaway overlay, so a VM fault in it ends the simulation, not
+/// the node (ADR-082): `VmInternal` is fail-stop for blocks, and a fail-stop answer would end
+/// the chain thread. Storage faults met outside the VM keep their codes; one met inside it
+/// surfaces here as `VmInternal`, and the next block to read that state stops the node.
+fn simulation_fault(error: AletheiaError) -> AletheiaError {
+    if error.code() == ErrorCode::VmInternal {
+        return AletheiaError::new(
+            ErrorCode::BlkInvalidTransaction,
+            format!("the simulation stopped in the VM: {}", error.detail()),
+        );
+    }
+    error
 }
 
 /// The RPC backend of a running node.
@@ -401,5 +418,25 @@ impl Backend for NodeBackend {
             RpcAnswer::Simulated(r) => Ok(*r),
             _ => Err(unexpected()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::simulation_fault;
+    use aletheia_core::{AletheiaError, ErrorCode};
+
+    #[test]
+    fn a_vm_fault_in_a_simulation_does_not_stop_the_node() {
+        let vm = AletheiaError::new(ErrorCode::VmInternal, "constant too large".to_owned());
+        assert!(vm.is_fail_stop());
+        let answered = simulation_fault(vm);
+        assert_eq!(answered.code(), ErrorCode::BlkInvalidTransaction);
+        assert!(!answered.is_fail_stop());
+        // Storage faults outside the VM still stop it.
+        let disk = AletheiaError::new(ErrorCode::StoCorrupt, "bad page".to_owned());
+        assert_eq!(simulation_fault(disk).code(), ErrorCode::StoCorrupt);
+        let ordinary = AletheiaError::new(ErrorCode::TxNonceTooLow, "nonce".to_owned());
+        assert_eq!(simulation_fault(ordinary).code(), ErrorCode::TxNonceTooLow);
     }
 }

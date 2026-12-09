@@ -32,6 +32,10 @@ pub struct ChainInfo {
     pub chain_id: u32,
     /// The running contract (format-2 `Chain.contract`).
     pub contract: [u8; ADDRESS_BYTES],
+    /// Whether a UInt128 constant of 2^127 or more loads as itself: true from protocol
+    /// version 4 (ADR-082). Before it, such a constant raises an internal error, as it always
+    /// did, so earlier versions keep their behaviour.
+    pub wide_constants: bool,
 }
 
 /// A call to another contract, as the caller's VM hands it to the node (ADR-079).
@@ -130,6 +134,8 @@ struct Machine<'a, H: Host + ?Sized> {
     eu_used: u64,
     eu_limit: u64,
     tx_memory: u64,
+    /// [`ChainInfo::wide_constants`] for this run.
+    wide_constants: bool,
 }
 
 struct Frame {
@@ -494,11 +500,17 @@ impl<H: Host + ?Sized> Machine<'_, H> {
             Op::LoadK => {
                 let ty = self.reg_ty(frame, a)?;
                 let value = match (package.constants.get(usize::from(bx)), self.ty(ty)?) {
+                    // From version 4 any UInt128 constant loads as itself (ADR-082). Through
+                    // the signed path below, 2^127 and above raise an internal error, which
+                    // stops the node instead of the transaction; below 2^127 both paths give
+                    // the same value.
+                    (Some(Constant::Int(v)), TypeDef::U128) if self.wide_constants => {
+                        Value::U128(*v)
+                    }
                     (Some(Constant::Int(v)), def) => from_wide(
                         def,
                         i128::try_from(*v).map_err(|_| internal("constant too large"))?,
                     )
-                    .or_else(|| matches!(def, TypeDef::U128).then_some(Value::U128(*v)))
                     .ok_or(internal("constant does not fit"))?,
                     (Some(Constant::Text(t)), TypeDef::Text { .. }) => Value::Text(t.clone()),
                     (Some(Constant::Bytes(bytes)), TypeDef::Address) => Value::Address(
@@ -1034,6 +1046,7 @@ pub fn run_with<H: Host + ?Sized>(
             }
         }
     }
+    let wide_constants = host.chain().wide_constants;
     let mut machine = Machine {
         package,
         zero_sizes: value::zero_sizes(package),
@@ -1042,6 +1055,7 @@ pub fn run_with<H: Host + ?Sized>(
         eu_used: 0,
         eu_limit,
         tx_memory,
+        wide_constants,
     };
     match machine.call(function, args, 0) {
         Ok(returned) => Ok(Outcome {

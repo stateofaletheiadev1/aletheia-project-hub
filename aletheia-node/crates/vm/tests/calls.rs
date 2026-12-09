@@ -205,6 +205,7 @@ impl Host for CallHost {
             tx_id: [0; 32],
             chain_id: 7770,
             contract: SELF,
+            wide_constants: true,
         }
     }
     fn storage_contains(&mut self, _: u16, _: &[u8]) -> Result<bool, Trap> {

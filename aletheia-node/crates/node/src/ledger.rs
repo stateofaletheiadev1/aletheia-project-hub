@@ -60,6 +60,52 @@ const ACCOUNT_KEY_LEN: usize = 1 + 20 + 8 + 4;
 /// Most entries one history read loads; older ones page from the cursor.
 pub const ACCOUNT_HISTORY_SCAN: usize = 10_000;
 
+/// The protocol version from which UInt128 constants of 2^127 or more load (ADR-082).
+const WIDE_CONSTANTS_VERSION: u16 = 4;
+
+/// Admission policy for protocol versions 1 to 3 (ADR-082), not a consensus rule. Under
+/// those versions a UInt128 constant of 2^127 or more raises `VM_INTERNAL`, a fail-stop, when
+/// it loads, so this node admits no deploy of a package holding one and no call to a deployed
+/// contract holding one, and therefore never proposes either. Those versions have no
+/// contract-to-contract calls, so a direct call is the only way to reach such code. Packages
+/// that do not decode are left to the verifier.
+fn refuse_wide_constants(
+    records: &Records,
+    view: &dyn StateView,
+    payload: &aletheia_core::Payload,
+) -> Result<(), AletheiaError> {
+    let code = match payload {
+        aletheia_core::Payload::ContractDeploy(deploy) => Some(deploy.package.clone()),
+        aletheia_core::Payload::ContractCall(call) => {
+            match records.contract_meta(view, &call.contract)? {
+                Some(meta) => view
+                    .get(&records.contract_code_key(&meta.code_hash))?
+                    .map(|bytes| bytes.to_vec()),
+                None => None,
+            }
+        }
+        _ => None,
+    };
+    let Some(code) = code else {
+        return Ok(());
+    };
+    let Ok(package) = aletheia_vm::Package::from_bytes(&code) else {
+        return Ok(());
+    };
+    let wide = package
+        .constants
+        .iter()
+        .any(|c| matches!(c, aletheia_vm::Constant::Int(v) if i128::try_from(*v).is_err()));
+    if wide {
+        return Err(AletheiaError::new(
+            ErrorCode::VmVerifyFailed,
+            "this node does not admit a contract with an integer constant of 2^127 or more              before protocol version 4 (ADR-082)"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn account_key(
     address: &aletheia_core::Address,
     height: Height,
@@ -1314,9 +1360,12 @@ impl<S: KvStore> Ledger<S> {
     pub fn admit(&self, bytes: &[u8]) -> Result<(VerifiedTransaction, u64), AletheiaError> {
         let records = Records::new(self.network);
         let view = self.tip_view();
-        let (rules, _) = rules_for_height(&records, &view, self.tip.height.next()?)?;
+        let (rules, entry) = rules_for_height(&records, &view, self.tip.height.next()?)?;
         let verified = StatelessValidator::new(self.network, rules).validate(bytes)?;
         let body = &verified.transaction().body;
+        if entry.protocol_version < WIDE_CONSTANTS_VERSION {
+            refuse_wide_constants(&records, &view, &body.payload)?;
+        }
         let next_nonce = records
             .account(&view, &body.sender)?
             .map_or(0, |account| account.next_nonce);
@@ -1937,5 +1986,91 @@ impl<S: KvStore> crate::bootstrap::History for Ledger<S> {
             version,
         };
         Records::new(self.network).validator_set(&view, epoch)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refuse_wide_constants;
+    use aletheia_core::monetary::{ContractCall, ContractDeploy};
+    use aletheia_core::{ErrorCode, Payload};
+    use aletheia_execution::ReceiptStatus;
+    use aletheia_test_harness::{Devnet, ONE_AEY, ONE_ALNT};
+    use aletheia_vm::{Constant, Package};
+
+    const SOURCE: &str = "contract P { version 0.1;
+uses Auth;
+private UInt128 v;
+        constructor(Signer caller) changes storage { v = 0; }
+        public function F(Signer caller) changes storage {
+          v = 170141183460469231731687303715884105727;
+} }";
+
+    /// The test contract, with its one large constant replaced by `value`.
+    fn package(value: u128) -> Vec<u8> {
+        let file = aletheia_arno::SourceFile::new("p.arno", SOURCE);
+        let mut p = Package::from_bytes(&aletheia_arno::compile(&file).unwrap()).unwrap();
+        for c in &mut p.constants {
+            if let Constant::Int(v) = c
+                && *v == u128::MAX >> 1
+            {
+                *v = value;
+            }
+        }
+        p.to_bytes()
+    }
+
+    fn deploy(bytes: Vec<u8>) -> Payload {
+        Payload::ContractDeploy(Box::new(ContractDeploy {
+            package: bytes,
+            args: Vec::new(),
+            attach: None,
+        }))
+    }
+
+    fn call(contract: aletheia_core::Address) -> Payload {
+        Payload::ContractCall(Box::new(ContractCall {
+            contract,
+            routine: "F".to_owned(),
+            args: Vec::new(),
+            attach: None,
+        }))
+    }
+
+    /// Deploys `bytes` straight into a block, as a node without this policy could.
+    fn deployed(net: &mut Devnet, bytes: Vec<u8>) -> aletheia_core::Address {
+        let nonce = net.next_nonce(0);
+        let mut body = net.body(0, nonce, deploy(bytes.clone()));
+        body.fee.eu_limit = 20_000_000;
+        body.fee.max_fee = 20_000_000;
+        let tx = net.sign(0, body);
+        let (_, executed) = net.produce(vec![tx]).unwrap();
+        assert_eq!(executed.receipts[0].status, ReceiptStatus::Success);
+        let code_hash = Package::from_bytes(&bytes).unwrap().code_hash();
+        aletheia_crypto::address::contract_account(&net.network, &net.address(0), nonce, &code_hash)
+    }
+
+    #[test]
+    fn before_version_4_no_contract_with_a_constant_of_2_pow_127_or_more_is_admitted() {
+        let mut net = Devnet::new(2, 100 * ONE_AEY, 1_000_000_000 * ONE_ALNT);
+        let records = net.records();
+        for wide in [1u128 << 127, u128::MAX] {
+            let refused =
+                refuse_wide_constants(&records, &net.view(), &deploy(package(wide))).unwrap_err();
+            assert_eq!(refused.code(), ErrorCode::VmVerifyFailed);
+            assert!(!refused.is_fail_stop());
+        }
+        let narrow = package(u128::MAX >> 1);
+        assert!(refuse_wide_constants(&records, &net.view(), &deploy(narrow.clone())).is_ok());
+        // Undecodable packages are the verifier's to refuse, with its own error.
+        assert!(refuse_wide_constants(&records, &net.view(), &deploy(vec![1, 2, 3])).is_ok());
+
+        // A contract already on chain: calls to it are refused, calls to others are not.
+        let wide_at = deployed(&mut net, package(1 << 127));
+        let narrow_at = deployed(&mut net, narrow);
+        let refused = refuse_wide_constants(&records, &net.view(), &call(wide_at)).unwrap_err();
+        assert_eq!(refused.code(), ErrorCode::VmVerifyFailed);
+        assert!(refuse_wide_constants(&records, &net.view(), &call(narrow_at)).is_ok());
+        assert!(refuse_wide_constants(&records, &net.view(), &call(net.address(1))).is_ok());
     }
 }

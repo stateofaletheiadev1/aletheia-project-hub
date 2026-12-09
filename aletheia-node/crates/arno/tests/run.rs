@@ -31,6 +31,7 @@ impl Host for MockHost {
             tx_id: [7; 32],
             chain_id: 7770,
             contract: [0x22; 20],
+            wide_constants: true,
         }
     }
     fn storage_contains(&mut self, slot: u16, key: &[u8]) -> Result<bool, Trap> {
@@ -320,6 +321,54 @@ fn a_loop_may_run_exactly_its_bound() {
         call(&p, &mut MockHost::default(), "F", vec![]).unwrap(),
         Some(Value::U64(18))
     );
+}
+
+#[test]
+fn the_largest_numbers_are_computed_from_constants_the_vm_can_load() {
+    // B-15: the VM loads integer constants through a signed 128-bit value, so the compiler
+    // refuses constants of 2^127 or more (A5033). The largest constant it accepts loads, and
+    // the largest UInt128 is computed from it at run time.
+    let p = package(
+        "contract T { version 0.1;
+public view function Top() returns UInt128 {
+  return 170141183460469231731687303715884105727 * 2 + 1;
+}
+public view function Edge() returns UInt128 {
+  return 170141183460469231731687303715884105727;
+} }",
+    );
+    assert_eq!(
+        call(&p, &mut MockHost::default(), "Top", vec![]).unwrap(),
+        Some(Value::U128(u128::MAX))
+    );
+    assert_eq!(
+        call(&p, &mut MockHost::default(), "Edge", vec![]).unwrap(),
+        Some(Value::U128(u128::MAX >> 1))
+    );
+    for source in [
+        "contract T { version 0.1;
+public view function F() returns UInt128 {
+  return 170141183460469231731687303715884105728;
+} }",
+        "contract T { version 0.1;
+constant Max = 340282366920938463463374607431768211455;
+public view function F() returns UInt128 {
+  return Max;
+} }",
+        "contract T { version 0.1;
+public view function F(UInt128 x) returns UInt8 {
+  UInt8 y = 0;
+  switch x { case 170141183460469231731687303715884105728 -> y = 1; default -> y = 2; }
+  return y;
+} }",
+    ] {
+        let file = SourceFile::new("t.arno", source);
+        let refused = compile(&file).unwrap_err();
+        assert!(
+            refused.iter().any(|d| d.render(&file).contains("A5033")),
+            "{source}"
+        );
+    }
 }
 
 #[test]

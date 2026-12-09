@@ -207,6 +207,7 @@ dependencies = [
 name = "aletheia-node"
 version = "0.1.0"
 dependencies = [
+ "aletheia-arno",
  "aletheia-consensus",
  "aletheia-core",
  "aletheia-crypto",
@@ -218,6 +219,7 @@ dependencies = [
  "aletheia-state",
  "aletheia-storage",
  "aletheia-test-harness",
+ "aletheia-vm",
  "serde_json",
  "tokio",
 ]
