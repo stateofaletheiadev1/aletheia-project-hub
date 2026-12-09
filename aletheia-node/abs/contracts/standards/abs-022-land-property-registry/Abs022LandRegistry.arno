@@ -1,0 +1,1050 @@
+// Abs022LandRegistry: ABS-022, the register of parcels, the properties on them and the interests
+// held in each property (docs/abs/standards/ABS-022.md).
+//
+// A parcel is not a token. The land registry authority, an ABS-014 institution, registers
+// parcels by their survey hash and properties on them, each with its freehold owners, whose
+// shares always add up to exactly 10,000 basis points. Leaseholds, easements, liens, mortgages
+// and restrictions are registered as interests in a property, each with its holder, term,
+// instrument and, for charges, its rank. Only the authority's registrars record changes, and no
+// registrar records a change it is party to. A transfer needs the holder's consent to exactly
+// that transfer; a current lien or mortgage blocks it unless its holder consents too, and a
+// current restriction or court order blocks it outright. Holders consent on chain: an account
+// for itself, an institution through its ABS-014 representatives; a registrar records the
+// consent of a holder protected by a reference, citing the instrument. The courts named at
+// deployment restrain properties, discharge interests and vest them by order. Every change is
+// appended to the property's history, which is never deleted.
+contract Abs022LandRegistry {
+    version 0.2;
+    uses Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 22;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    constant FullShare = 10000;
+    constant MaxOwners = 16;
+    constant MaxCurrent = 32;
+    constant MaxCourts = 8;
+    constant PageSize = 16;
+
+    enum ParcelStatus {
+        Active,
+        Retired
+    }
+
+    enum HolderKind {
+        // An account, which consents for itself.
+        Account,
+        // An ABS-014 institution, which consents through its representatives.
+        Institution,
+        // A person or body known on chain only by a reference; the registrar records its
+        // consent from the instrument.
+        Protected
+    }
+
+    enum InterestKind {
+        Freehold,
+        Leasehold,
+        Easement,
+        Lien,
+        Mortgage,
+        Restriction,
+        CourtOrder
+    }
+
+    // Current, Transferred and Discharged are stored; Lapsed is derived for a current interest
+    // whose term has ended.
+    enum InterestStatus {
+        Current,
+        Transferred,
+        Discharged,
+        Lapsed
+    }
+
+    // Event names share the variants' namespace, hence the nouns.
+    enum HistoryKind {
+        Registration,
+        Conveyance,
+        Release
+    }
+
+    enum CourtAction {
+        // Register a court-order interest that blocks every transfer until discharged.
+        Restrain,
+        // Discharge an interest other than a freehold.
+        Discharge,
+        // Transfer an interest without its holder's consent.
+        Vest
+    }
+
+    interface InstitutionRegistry {
+        function isRepresentative(Hash id, Address account, Hash role) returns Boolean;
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    record Holder {
+        HolderKind kind;
+        // Non-zero for an account, zero otherwise.
+        Address account;
+        // The institution id or the protected reference; zero for an account.
+        Hash reference;
+    }
+
+    record Parcel {
+        Hash geometry;
+        UInt32 revision;
+        UInt32 properties;
+        ParcelStatus status;
+        UInt64 registeredAtMs;
+    }
+
+    record Owner {
+        Holder holder;
+        UInt16 shareBps;
+    }
+
+    record PropertyTerms {
+        // The authority's reference for the property; unique per parcel.
+        Hash reference;
+        Hash parcel;
+        Reference description;
+        List of Owner max MaxOwners owners;
+        Reference instrument;
+    }
+
+    record Property {
+        Hash parcel;
+        Hash reference;
+        Hash description;
+        // Every interest ever registered; ids are interestIdOf(property, 1 ..).
+        UInt32 interests;
+        UInt32 history;
+        // Charges ever registered, which rank them.
+        UInt16 charges;
+        // The interests that are neither transferred nor discharged.
+        List of Hash max MaxCurrent current;
+        UInt64 registeredAtMs;
+    }
+
+    record InterestTerms {
+        Holder holder;
+        InterestKind kind;
+        UInt64 fromMs;
+        Optional of UInt64 toMs;
+        Reference instrument;
+    }
+
+    record Interest {
+        Hash property;
+        UInt32 index;
+        Holder holder;
+        InterestKind kind;
+        // Freeholds only; zero for every other kind.
+        UInt16 shareBps;
+        UInt64 fromMs;
+        Optional of UInt64 toMs;
+        Hash instrument;
+        // Liens and mortgages rank in the order they were first registered; zero otherwise.
+        UInt16 rank;
+        Optional of Hash predecessor;
+        Optional of Hash successor;
+        InterestStatus status;
+    }
+
+    record TransferTerms {
+        Holder recipient;
+        // Freeholds: the share transferred, at most the interest's; zero for every other kind.
+        UInt16 shareBps;
+        // The sale or assignment, such as an ABS-020 agreement.
+        Reference agreement;
+    }
+
+    record OrderTerms {
+        CourtAction action;
+        Hash property;
+        // The interest discharged or vested; zero to restrain.
+        Hash interest;
+        Holder recipient;
+        UInt16 shareBps;
+        // When a restraint ends, if it does.
+        Optional of UInt64 untilMs;
+        Reference order;
+    }
+
+    record HistoryEntry {
+        HistoryKind kind;
+        Hash interest;
+        // The successor of an ordinary transfer, or the court behind a court-made change;
+        // zero otherwise.
+        Hash related;
+        Hash instrument;
+        Address actor;
+        UInt64 atMs;
+    }
+
+    record HistoryPage {
+        List of HistoryEntry max PageSize items;
+        UInt32 next;
+    }
+
+    record PropertyKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address registry;
+        Hash parcel;
+        Hash reference;
+    }
+
+    record InterestKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address registry;
+        Hash property;
+        UInt32 n;
+    }
+
+    record SubjectKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address registry;
+        Hash target;
+        Hash detail;
+    }
+
+    record ConsentKey {
+        Hash subject;
+        Hash holder;
+    }
+
+    record HistoryKey {
+        Hash property;
+        UInt32 n;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not consent for this holder.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be named here.";
+    error NotFound "ABS 9: No such parcel, property, interest or history entry.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The parcel's or interest's status does not allow this.";
+    error LimitExceeded "ABS 14: The property has as many current interests as it may.";
+    error RoleMissing "ABS 100: The caller does not hold the required role.";
+    error ShareSumInvalid "ABS 22001: Ownership shares must add up to exactly 10,000 basis points.";
+    error ConsentMissing "ABS 22002: A holder whose consent is needed has not consented to this.";
+    error TransferBlocked "ABS 22003: A current lien, mortgage, restriction or court order blocks this transfer.";
+    error RegistrarConflicted "ABS 22004: A registrar cannot record a change it is party to.";
+    error NotACourt "ABS 22005: The institution is not a court named for this registry.";
+    error InterestNotCurrent "ABS 22006: The interest has been transferred or discharged, or its term has ended.";
+    error ParcelRetired "ABS 22007: The parcel is retired and takes no new properties.";
+
+    event ParcelRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash geometry);
+    event ParcelResurveyed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash geometry, UInt32 revision);
+    event ParcelRetirement(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash basis);
+    event PropertyRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash parcel, Hash description, UInt8 owners, Hash instrument);
+    event InterestRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash interest, InterestKind kind, Hash holder, UInt16 shareBps,
+        UInt16 rank, Hash instrument);
+    event InterestTransferred(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash interest, Hash successor, Hash remainder, UInt16 shareBps,
+        Hash instrument, Boolean byCourt);
+    event InterestDischarged(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash interest, Hash instrument, Boolean byCourt);
+    event CourtOrderApplied(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash court, CourtAction action, Hash interest, Hash order);
+    event ConsentRecorded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash holder, Boolean given, Boolean byRegistrar);
+
+    private Address institutions;
+    private Hash authority;
+    private List of Hash max MaxCourts courts;
+    private Map of Hash to Parcel parcels;
+    private Map of Hash to Property properties;
+    private Map of Hash to Interest interests;
+    private Map of Hash to HistoryEntry history;
+    private Map of Hash to Boolean consents;
+    private Map of Hash to Boolean registrations;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    // The ABS-014 registry, the land registry authority's institution id, and the courts
+    // whose orders this registry applies.
+    constructor(Signer caller, Address registryAddress, Hash authorityId,
+        List of Hash max MaxCourts courtIds) changes storage
+    {
+        Address zero;
+        Hash none;
+        require registryAddress is not zero otherwise ZeroAddress;
+        require authorityId is not none otherwise InvalidInput;
+        require courtIds.length >= 1 otherwise InvalidInput;
+        UInt64 i = 0;
+        for each c in courtIds {
+            i = i + 1;
+            require c is not none otherwise InvalidInput;
+            require c is not authorityId otherwise InvalidInput;
+            UInt64 j = 0;
+            for each other in courtIds {
+                j = j + 1;
+                if j > i {
+                    require c is not other otherwise AlreadyExists;
+                }
+            }
+        }
+        institutions = registryAddress;
+        authority = authorityId;
+        courts = courtIds;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("applyCourtOrder(Signer,Hash,OrderTerms)");
+        own.add("consent(Signer,Hash,Holder)");
+        own.add("consentRole()->Hash");
+        own.add("courtRole()->Hash");
+        own.add("dischargeIdOf(Hash,Hash)->Hash");
+        own.add("dischargeInterest(Signer,Hash,Reference)");
+        own.add("hasConsented(Hash,Holder)->Boolean");
+        own.add("historyOf(Hash,UInt32)->HistoryPage");
+        own.add("institutionRegistry()->Address");
+        own.add("interestIdOf(Hash,UInt32)->Hash");
+        own.add("interestOf(Hash)->Interest");
+        own.add("orderingCourts()->List of Hash max 8");
+        own.add("ownershipOf(Hash)->UInt16");
+        own.add("parcelOf(Hash)->Parcel");
+        own.add("propertyIdOf(Hash,Hash)->Hash");
+        own.add("propertyOf(Hash)->Property");
+        own.add("recordConsent(Signer,Hash,Holder,Reference)");
+        own.add("registerInterest(Signer,Hash,InterestTerms)");
+        own.add("registerParcel(Signer,Hash,Reference)");
+        own.add("registerProperty(Signer,PropertyTerms)");
+        own.add("registrarRole()->Hash");
+        own.add("registrationIdOf(Hash,InterestTerms)->Hash");
+        own.add("registryAuthority()->Hash");
+        own.add("resurveyParcel(Signer,Hash,Reference)");
+        own.add("retireParcel(Signer,Hash,Reference)");
+        own.add("statusOf(Hash)->InterestStatus");
+        own.add("storageLayout()->UInt64");
+        own.add("transferIdOf(Hash,TransferTerms)->Hash");
+        own.add("transferInterest(Signer,Hash,TransferTerms)");
+        own.add("withdrawConsent(Signer,Hash,Holder)");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Parcels (registrars) ----
+
+    // register_parcel: the id is the authority's parcel identifier, hashed.
+    public function registerParcel(Signer caller, Hash parcel, Reference geometry)
+        changes storage, emits events, calls contracts
+    {
+        requireRegistrar(caller.address);
+        Hash none;
+        require parcel is not none otherwise InvalidInput;
+        require geometry.digest is not none otherwise InvalidInput;
+        require not parcels.contains(parcel) otherwise AlreadyExists;
+        Parcel p;
+        p.geometry = geometry.digest;
+        p.revision = 1;
+        p.properties = 0;
+        p.status = Active;
+        p.registeredAtMs = Chain.protocolTime;
+        parcels.put(parcel, p);
+        emit ParcelRegistered(Standard, ImplVersion, parcel, caller.address, nextSeq(),
+            geometry.digest);
+    }
+
+    // A new survey of an active parcel.
+    public function resurveyParcel(Signer caller, Hash parcel, Reference geometry)
+        changes storage, emits events, calls contracts
+    {
+        requireRegistrar(caller.address);
+        Parcel p = loadParcel(parcel);
+        require p.status is Active otherwise ParcelRetired;
+        Hash none;
+        require geometry.digest is not none otherwise InvalidInput;
+        p.geometry = geometry.digest;
+        p.revision = p.revision + 1;
+        parcels.put(parcel, p);
+        emit ParcelResurveyed(Standard, ImplVersion, parcel, caller.address, nextSeq(),
+            geometry.digest, p.revision);
+    }
+
+    // A retired parcel, such as one subdivided or merged, takes no new properties; the
+    // properties already on it keep their interests and history.
+    public function retireParcel(Signer caller, Hash parcel, Reference basis)
+        changes storage, emits events, calls contracts
+    {
+        requireRegistrar(caller.address);
+        Parcel p = loadParcel(parcel);
+        require p.status is Active otherwise ParcelRetired;
+        Hash none;
+        require basis.digest is not none otherwise InvalidInput;
+        p.status = Retired;
+        parcels.put(parcel, p);
+        emit ParcelRetirement(Standard, ImplVersion, parcel, caller.address, nextSeq(),
+            basis.digest);
+    }
+
+    // ---- Properties and interests (registrars) ----
+
+    // register_property: with its freehold owners, whose shares add up to exactly 10,000.
+    public function registerProperty(Signer caller, PropertyTerms t)
+        changes storage, emits events, calls contracts
+    {
+        requireRegistrar(caller.address);
+        Hash none;
+        require t.reference is not none otherwise InvalidInput;
+        require t.description.digest is not none otherwise InvalidInput;
+        require t.instrument.digest is not none otherwise InvalidInput;
+        Parcel parcel = loadParcel(t.parcel);
+        require parcel.status is Active otherwise ParcelRetired;
+        require t.owners.length >= 1 otherwise InvalidInput;
+        UInt64 sum = 0;
+        UInt64 i = 0;
+        for each o in t.owners {
+            i = i + 1;
+            checkHolder(o.holder);
+            require not isAccount(o.holder, caller.address) otherwise RegistrarConflicted;
+            require o.shareBps > 0 otherwise InvalidInput;
+            sum = sum + UInt64(o.shareBps);
+            Hash mine = hashOf(o.holder);
+            UInt64 j = 0;
+            for each other in t.owners {
+                j = j + 1;
+                if j > i {
+                    require hashOf(other.holder) is not mine otherwise AlreadyExists;
+                }
+            }
+        }
+        require sum is FullShare otherwise ShareSumInvalid;
+        Hash id = propertyIdOf(t.parcel, t.reference);
+        require not properties.contains(id) otherwise AlreadyExists;
+        UInt64 now = Chain.protocolTime;
+        Property p;
+        p.parcel = t.parcel;
+        p.reference = t.reference;
+        p.description = t.description.digest;
+        p.interests = 0;
+        p.history = 0;
+        p.charges = 0;
+        p.registeredAtMs = now;
+        emit PropertyRegistered(Standard, ImplVersion, id, caller.address, nextSeq(), t.parcel,
+            t.description.digest, UInt8(t.owners.length), t.instrument.digest);
+        for each o in t.owners {
+            Interest x;
+            x.holder = o.holder;
+            x.kind = Freehold;
+            x.shareBps = o.shareBps;
+            x.fromMs = now;
+            x.toMs = Nothing;
+            x.instrument = t.instrument.digest;
+            x.rank = 0;
+            x.predecessor = Nothing;
+            p = addInterest(id, p, x, caller.address, none);
+        }
+        properties.put(id, p);
+        parcel.properties = parcel.properties + 1;
+        parcels.put(t.parcel, parcel);
+    }
+
+    // register_interest: a leasehold, easement or mortgage needs every current freehold
+    // owner's consent to registrationIdOf(property, terms); a lien or restriction is
+    // registered on its instrument alone. Freeholds come only with the property or by
+    // transfer, court orders only from a court.
+    public function registerInterest(Signer caller, Hash property, InterestTerms t)
+        changes storage, emits events, calls contracts
+    {
+        requireRegistrar(caller.address);
+        Property p = loadProperty(property);
+        require t.kind is not Freehold and t.kind is not CourtOrder otherwise InvalidInput;
+        checkHolder(t.holder);
+        require not isAccount(t.holder, caller.address) otherwise RegistrarConflicted;
+        Hash none;
+        require t.instrument.digest is not none otherwise InvalidInput;
+        if t.toMs.isSome {
+            require t.toMs.value > t.fromMs otherwise InvalidInput;
+            require t.toMs.value > Chain.protocolTime otherwise InvalidInput;
+        }
+        Hash registration = registrationIdOf(property, t);
+        require not registrations.contains(registration) otherwise AlreadyExists;
+        if t.kind is Leasehold or t.kind is Easement or t.kind is Mortgage {
+            for each c in p.current {
+                Interest owner = interests.get(c).value;
+                if owner.kind is Freehold {
+                    require consented(registration, owner.holder) otherwise ConsentMissing;
+                }
+            }
+        }
+        registrations.put(registration, true);
+        Interest x;
+        x.holder = t.holder;
+        x.kind = t.kind;
+        x.shareBps = 0;
+        x.fromMs = t.fromMs;
+        x.toMs = t.toMs;
+        x.instrument = t.instrument.digest;
+        x.rank = 0;
+        if t.kind is Lien or t.kind is Mortgage {
+            p.charges = p.charges + 1;
+            x.rank = p.charges;
+        }
+        x.predecessor = Nothing;
+        p = addInterest(property, p, x, caller.address, none);
+        properties.put(property, p);
+    }
+
+    // transfer_interest: needs the holder's consent to transferIdOf(interest, terms) and, for a
+    // freehold or leasehold, the consent of every current lien and mortgage holder; a current
+    // restriction or court order blocks it. A freehold may be transferred in part.
+    public function transferInterest(Signer caller, Hash id, TransferTerms t)
+        changes storage, emits events, calls contracts
+    {
+        requireRegistrar(caller.address);
+        Interest x = loadInterest(id);
+        require statusAt(x) is Current otherwise InterestNotCurrent;
+        require not isAccount(x.holder, caller.address) otherwise RegistrarConflicted;
+        require not isAccount(t.recipient, caller.address) otherwise RegistrarConflicted;
+        Hash transferId = transferIdOf(id, t);
+        require consented(transferId, x.holder) otherwise ConsentMissing;
+        Property p = loadProperty(x.property);
+        for each c in p.current {
+            if c is not id {
+                Interest b = interests.get(c).value;
+                if statusAt(b) is Current {
+                    require b.kind is not Restriction and b.kind is not CourtOrder
+                        otherwise TransferBlocked;
+                    Boolean ownership = x.kind is Freehold or x.kind is Leasehold;
+                    Boolean charge = b.kind is Lien or b.kind is Mortgage;
+                    if ownership and charge {
+                        require consented(transferId, b.holder) otherwise TransferBlocked;
+                    }
+                }
+            }
+        }
+        conveyInterest(id, x, p, t, caller.address, Nothing);
+    }
+
+    // discharge_interest: needs the holder's consent to dischargeIdOf(interest, instrument),
+    // unless the interest's term has ended. A freehold is never discharged; a court order only
+    // by a court.
+    public function dischargeInterest(Signer caller, Hash id, Reference instrument)
+        changes storage, emits events, calls contracts
+    {
+        requireRegistrar(caller.address);
+        Interest x = loadInterest(id);
+        InterestStatus s = statusAt(x);
+        require s is Current or s is Lapsed otherwise InterestNotCurrent;
+        require x.kind is not Freehold and x.kind is not CourtOrder otherwise InvalidInput;
+        require not isAccount(x.holder, caller.address) otherwise RegistrarConflicted;
+        Hash none;
+        require instrument.digest is not none otherwise InvalidInput;
+        if s is Current {
+            require consented(dischargeIdOf(id, instrument.digest), x.holder)
+                otherwise ConsentMissing;
+        }
+        discharge(id, x, instrument.digest, caller.address, Nothing);
+    }
+
+    // ---- Consent ----
+
+    // An account consents for itself, an institution through a representative holding the
+    // consent role. Consent is to one transfer, registration or discharge, by its id.
+    public function consent(Signer caller, Hash subject, Holder holder)
+        changes storage, emits events, calls contracts
+    {
+        requireSelf(caller.address, holder);
+        Hash none;
+        require subject is not none otherwise InvalidInput;
+        Hash key = consentKey(subject, holder);
+        require not consents.contains(key) otherwise AlreadyExists;
+        consents.put(key, true);
+        emit ConsentRecorded(Standard, ImplVersion, subject, caller.address, nextSeq(),
+            hashOf(holder), true, false);
+    }
+
+    public function withdrawConsent(Signer caller, Hash subject, Holder holder)
+        changes storage, emits events, calls contracts
+    {
+        requireSelf(caller.address, holder);
+        Hash key = consentKey(subject, holder);
+        require consents.contains(key) otherwise NotFound;
+        consents.remove(key);
+        emit ConsentRecorded(Standard, ImplVersion, subject, caller.address, nextSeq(),
+            hashOf(holder), false, false);
+    }
+
+    // A registrar records the consent of a protected holder from the instrument that
+    // evidences it.
+    public function recordConsent(Signer caller, Hash subject, Holder holder,
+        Reference instrument) changes storage, emits events, calls contracts
+    {
+        requireRegistrar(caller.address);
+        require holder.kind is Protected otherwise InvalidInput;
+        checkHolder(holder);
+        Hash none;
+        require subject is not none otherwise InvalidInput;
+        require instrument.digest is not none otherwise InvalidInput;
+        Hash key = consentKey(subject, holder);
+        require not consents.contains(key) otherwise AlreadyExists;
+        consents.put(key, true);
+        emit ConsentRecorded(Standard, ImplVersion, subject, caller.address, nextSeq(),
+            hashOf(holder), true, true);
+    }
+
+    // ---- Court orders ----
+
+    // apply_court_order: a representative of a named court holding the court role.
+    public function applyCourtOrder(Signer caller, Hash court, OrderTerms o)
+        changes storage, emits events, calls contracts
+    {
+        require isCourt(court) otherwise NotACourt;
+        Boolean holds = InstitutionRegistry(institutions).isRepresentative(court,
+            caller.address, courtRole());
+        require holds otherwise RoleMissing;
+        Hash none;
+        require o.order.digest is not none otherwise InvalidInput;
+        Hash property = o.property;
+        Hash target = o.interest;
+        if o.action is Restrain {
+            require target is none otherwise InvalidInput;
+            Property p = loadProperty(property);
+            if o.untilMs.isSome {
+                require o.untilMs.value > Chain.protocolTime otherwise InvalidInput;
+            }
+            Holder issuer;
+            issuer.kind = Institution;
+            issuer.reference = court;
+            Interest restraint;
+            restraint.holder = issuer;
+            restraint.kind = CourtOrder;
+            restraint.shareBps = 0;
+            restraint.fromMs = Chain.protocolTime;
+            restraint.toMs = o.untilMs;
+            restraint.instrument = o.order.digest;
+            restraint.rank = 0;
+            restraint.predecessor = Nothing;
+            p = addInterest(property, p, restraint, caller.address, court);
+            properties.put(property, p);
+            target = interestIdOf(property, p.interests);
+        } else {
+            Interest x = loadInterest(target);
+            require x.property is property otherwise InvalidInput;
+            if o.action is Discharge {
+                InterestStatus s = statusAt(x);
+                require s is Current or s is Lapsed otherwise InterestNotCurrent;
+                require x.kind is not Freehold otherwise InvalidInput;
+                discharge(target, x, o.order.digest, caller.address, some(court));
+            } else {
+                require statusAt(x) is Current otherwise InterestNotCurrent;
+                TransferTerms t;
+                t.recipient = o.recipient;
+                t.shareBps = o.shareBps;
+                Reference order = o.order;
+                t.agreement = order;
+                conveyInterest(target, x, loadProperty(property), t, caller.address, some(court));
+            }
+        }
+        emit CourtOrderApplied(Standard, ImplVersion, property, caller.address, nextSeq(), court,
+            o.action, target, o.order.digest);
+    }
+
+    // ---- Reads ----
+
+    public view function propertyIdOf(Hash parcel, Hash reference) returns Hash {
+        PropertyKey k;
+        k.tag = "abs022.property";
+        k.chain = Chain.id;
+        k.registry = Chain.contract;
+        k.parcel = parcel;
+        k.reference = reference;
+        return hashOf(k);
+    }
+
+    public view function interestIdOf(Hash property, UInt32 n) returns Hash {
+        InterestKey k;
+        k.tag = "abs022.interest";
+        k.chain = Chain.id;
+        k.registry = Chain.contract;
+        k.property = property;
+        k.n = n;
+        return hashOf(k);
+    }
+
+    // What owners consent to when a leasehold, easement or mortgage is registered.
+    public view function registrationIdOf(Hash property, InterestTerms t) returns Hash {
+        return subjectOf("abs022.registration", property, hashOf(t));
+    }
+
+    // What the holder, and any charge holders, consent to for a transfer.
+    public view function transferIdOf(Hash interest, TransferTerms t) returns Hash {
+        return subjectOf("abs022.transfer", interest, hashOf(t));
+    }
+
+    // What the holder consents to for a discharge.
+    public view function dischargeIdOf(Hash interest, Hash instrument) returns Hash {
+        return subjectOf("abs022.discharge", interest, instrument);
+    }
+
+    public view function hasConsented(Hash subject, Holder holder) returns Boolean {
+        return consented(subject, holder);
+    }
+
+    public view function parcelOf(Hash parcel) returns Parcel {
+        return loadParcel(parcel);
+    }
+
+    public view function propertyOf(Hash property) returns Property {
+        return loadProperty(property);
+    }
+
+    public view function interestOf(Hash id) returns Interest {
+        return loadInterest(id);
+    }
+
+    // The status at the current block's protocol time.
+    public view function statusOf(Hash id) returns InterestStatus {
+        return statusAt(loadInterest(id));
+    }
+
+    // The sum of the current freehold shares: 10,000 for every registered property.
+    public view function ownershipOf(Hash property) returns UInt16 {
+        Property p = loadProperty(property);
+        UInt16 sum = 0;
+        for each c in p.current {
+            Interest x = interests.get(c).value;
+            if x.kind is Freehold {
+                sum = sum + x.shareBps;
+            }
+        }
+        return sum;
+    }
+
+    // history: the property's changes in order, from `cursor` (from 1).
+    public view function historyOf(Hash property, UInt32 cursor) returns HistoryPage {
+        require cursor >= 1 otherwise InvalidInput;
+        Property p = loadProperty(property);
+        HistoryPage page;
+        UInt32 n = cursor;
+        while n <= p.history and page.items.length < PageSize at most 16 times {
+            page.items.add(history.get(historyKey(property, n)).value);
+            n = n + 1;
+        }
+        if n <= p.history {
+            page.next = n;
+        } else {
+            page.next = 0;
+        }
+        return page;
+    }
+
+    public view function registrarRole() returns Hash {
+        return blake3("abs.role.land.registrar");
+    }
+
+    public view function consentRole() returns Hash {
+        return blake3("abs.role.land.consent");
+    }
+
+    public view function courtRole() returns Hash {
+        return blake3("abs.role.land.court");
+    }
+
+    public view function registryAuthority() returns Hash {
+        return authority;
+    }
+
+    public view function orderingCourts() returns List of Hash max MaxCourts {
+        return courts;
+    }
+
+    public view function institutionRegistry() returns Address {
+        return institutions;
+    }
+
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    // ---- Internals ----
+
+    // Registers interest `x` on property `p` as its next interest and records it.
+    private function addInterest(Hash property, Property p, Interest x, Address actor,
+        Hash related) returns Property changes storage, emits events
+    {
+        require p.current.length < MaxCurrent otherwise LimitExceeded;
+        p.interests = p.interests + 1;
+        Hash id = interestIdOf(property, p.interests);
+        x.property = property;
+        x.index = p.interests;
+        x.successor = Nothing;
+        x.status = Current;
+        interests.put(id, x);
+        p.current.add(id);
+        p = appendHistory(property, p, Registration, id, related, x.instrument, actor);
+        emit InterestRegistered(Standard, ImplVersion, property, actor, nextSeq(), id, x.kind,
+            hashOf(x.holder), x.shareBps, x.rank, x.instrument);
+        return p;
+    }
+
+    // Moves interest `x` to the recipient: the interest is transferred to a new one held by the
+    // recipient and, for a part of a freehold, a second new one keeps the rest with the holder.
+    private function conveyInterest(Hash id, Interest x, Property p, TransferTerms t, Address actor,
+        Optional of Hash court) changes storage, emits events
+    {
+        checkHolder(t.recipient);
+        require hashOf(t.recipient) is not hashOf(x.holder) otherwise InvalidInput;
+        Hash none;
+        require t.agreement.digest is not none otherwise InvalidInput;
+        if x.kind is Freehold {
+            require t.shareBps > 0 otherwise InvalidInput;
+            require t.shareBps <= x.shareBps otherwise InvalidInput;
+        } else {
+            require t.shareBps is 0 otherwise InvalidInput;
+        }
+        p.current = without(p.current, id);
+        Interest taken;
+        taken.holder = t.recipient;
+        taken.kind = x.kind;
+        taken.shareBps = t.shareBps;
+        taken.fromMs = Chain.protocolTime;
+        taken.toMs = x.toMs;
+        taken.instrument = t.agreement.digest;
+        taken.rank = x.rank;
+        taken.predecessor = some(id);
+        p = addInterest(x.property, p, taken, actor, none);
+        Hash successor = interestIdOf(x.property, p.interests);
+        Hash remainder = none;
+        if x.kind is Freehold and t.shareBps < x.shareBps {
+            Interest kept;
+            kept.holder = x.holder;
+            kept.kind = Freehold;
+            kept.shareBps = x.shareBps - t.shareBps;
+            kept.fromMs = Chain.protocolTime;
+            kept.toMs = Nothing;
+            kept.instrument = t.agreement.digest;
+            kept.rank = 0;
+            kept.predecessor = some(id);
+            p = addInterest(x.property, p, kept, actor, none);
+            remainder = interestIdOf(x.property, p.interests);
+        }
+        x.status = Transferred;
+        x.successor = some(successor);
+        interests.put(id, x);
+        Hash related = successor;
+        if court.isSome {
+            related = court.value;
+        }
+        p = appendHistory(x.property, p, Conveyance, id, related, t.agreement.digest,
+            actor);
+        properties.put(x.property, p);
+        emit InterestTransferred(Standard, ImplVersion, x.property, actor, nextSeq(), id,
+            successor, remainder, t.shareBps, t.agreement.digest, court.isSome);
+    }
+
+    private function discharge(Hash id, Interest x, Hash instrument, Address actor,
+        Optional of Hash court) changes storage, emits events
+    {
+        Property p = loadProperty(x.property);
+        p.current = without(p.current, id);
+        x.status = Discharged;
+        interests.put(id, x);
+        Hash related;
+        if court.isSome {
+            related = court.value;
+        }
+        p = appendHistory(x.property, p, Release, id, related, instrument, actor);
+        properties.put(x.property, p);
+        emit InterestDischarged(Standard, ImplVersion, x.property, actor, nextSeq(), id,
+            instrument, court.isSome);
+    }
+
+    // Appends a history entry to the property.
+    private function appendHistory(Hash property, Property p, HistoryKind kind, Hash interest,
+        Hash related, Hash instrument, Address actor) returns Property changes storage
+    {
+        p.history = p.history + 1;
+        HistoryEntry e;
+        e.kind = kind;
+        e.interest = interest;
+        e.related = related;
+        e.instrument = instrument;
+        e.actor = actor;
+        e.atMs = Chain.protocolTime;
+        history.put(historyKey(property, p.history), e);
+        return p;
+    }
+
+    private function without(List of Hash max MaxCurrent list, Hash item)
+        returns List of Hash max MaxCurrent
+    {
+        List of Hash max MaxCurrent kept;
+        for each h in list {
+            if h is not item {
+                kept.add(h);
+            }
+        }
+        return kept;
+    }
+
+    private function statusAt(Interest x) returns InterestStatus {
+        if x.status is Current and x.toMs.isSome {
+            if Chain.protocolTime >= x.toMs.value {
+                return Lapsed;
+            }
+        }
+        return x.status;
+    }
+
+    private function checkHolder(Holder h) {
+        Address zero;
+        Hash none;
+        if h.kind is Account {
+            require h.account is not zero otherwise ZeroAddress;
+            require h.reference is none otherwise InvalidInput;
+            require h.account is not Chain.contract otherwise InvalidInput;
+        } else {
+            require h.reference is not none otherwise InvalidInput;
+            require h.account is zero otherwise InvalidInput;
+        }
+    }
+
+    private function isAccount(Holder h, Address account) returns Boolean {
+        return h.kind is Account and h.account is account;
+    }
+
+    // The caller may consent for this holder: itself, or its institution as a representative
+    // with the consent role.
+    private function requireSelf(Address caller, Holder h) calls contracts {
+        checkHolder(h);
+        if h.kind is Account {
+            require h.account is caller otherwise Unauthorized;
+            return;
+        }
+        require h.kind is Institution otherwise Unauthorized;
+        Boolean holds = InstitutionRegistry(institutions).isRepresentative(h.reference, caller,
+            consentRole());
+        require holds otherwise RoleMissing;
+    }
+
+    private function consented(Hash subject, Holder h) returns Boolean {
+        return consents.contains(consentKey(subject, h));
+    }
+
+    private function consentKey(Hash subject, Holder h) returns Hash {
+        ConsentKey k;
+        k.subject = subject;
+        k.holder = hashOf(h);
+        return hashOf(k);
+    }
+
+    private function subjectOf(Text max 32 tag, Hash target, Hash detail) returns Hash {
+        SubjectKey k;
+        k.tag = tag;
+        k.chain = Chain.id;
+        k.registry = Chain.contract;
+        k.target = target;
+        k.detail = detail;
+        return hashOf(k);
+    }
+
+    private function isCourt(Hash court) returns Boolean {
+        for each c in courts {
+            if c is court {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function requireRegistrar(Address caller) calls contracts {
+        Boolean holds = InstitutionRegistry(institutions).isRepresentative(authority, caller,
+            registrarRole());
+        require holds otherwise RoleMissing;
+    }
+
+    private function loadParcel(Hash id) returns Parcel {
+        Optional of Parcel found = parcels.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function loadProperty(Hash id) returns Property {
+        Optional of Property found = properties.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function loadInterest(Hash id) returns Interest {
+        Optional of Interest found = interests.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function historyKey(Hash property, UInt32 n) returns Hash {
+        HistoryKey k;
+        k.property = property;
+        k.n = n;
+        return hashOf(k);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

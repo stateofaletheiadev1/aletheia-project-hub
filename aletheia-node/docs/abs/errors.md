@@ -240,6 +240,18 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 21007 | `ArbitratorConflicted` | A party to the dispute was named as its arbitrator. |
 | 21008 | `RefundNotForDispute` | The refund is not a requested refund of the disputed payment. |
 
+## ABS-022
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 22001 | `ShareSumInvalid` | Ownership shares on a property do not add up to exactly 10,000 basis points. |
+| 22002 | `ConsentMissing` | A holder whose consent the change needs has not consented to it. |
+| 22003 | `TransferBlocked` | A current lien, mortgage, restriction or court order blocks the transfer. |
+| 22004 | `RegistrarConflicted` | The registrar is party to the change it would record. |
+| 22005 | `NotACourt` | The institution is not a court named for the registry. |
+| 22006 | `InterestNotCurrent` | The interest has been transferred or discharged, or its term has ended. |
+| 22007 | `ParcelRetired` | The parcel is retired and takes no new properties. |
+
 ## ABS-026
 
 | Code | Name | Meaning |

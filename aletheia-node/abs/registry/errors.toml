@@ -674,6 +674,48 @@ owner = "abs-021"
 meaning = "The refund is not a requested refund of the disputed payment."
 
 [[error]]
+code = 22001
+name = "ShareSumInvalid"
+owner = "abs-022"
+meaning = "Ownership shares on a property do not add up to exactly 10,000 basis points."
+
+[[error]]
+code = 22002
+name = "ConsentMissing"
+owner = "abs-022"
+meaning = "A holder whose consent the change needs has not consented to it."
+
+[[error]]
+code = 22003
+name = "TransferBlocked"
+owner = "abs-022"
+meaning = "A current lien, mortgage, restriction or court order blocks the transfer."
+
+[[error]]
+code = 22004
+name = "RegistrarConflicted"
+owner = "abs-022"
+meaning = "The registrar is party to the change it would record."
+
+[[error]]
+code = 22005
+name = "NotACourt"
+owner = "abs-022"
+meaning = "The institution is not a court named for the registry."
+
+[[error]]
+code = 22006
+name = "InterestNotCurrent"
+owner = "abs-022"
+meaning = "The interest has been transferred or discharged, or its term has ended."
+
+[[error]]
+code = 22007
+name = "ParcelRetired"
+owner = "abs-022"
+meaning = "The parcel is retired and takes no new properties."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"
