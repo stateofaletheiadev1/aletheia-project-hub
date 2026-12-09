@@ -806,6 +806,66 @@ owner = "abs-024"
 meaning = "The member role must be defined in ABS-015 and not delegable."
 
 [[error]]
+code = 25001
+name = "WrongPhase"
+owner = "abs-025"
+meaning = "The election is not in a phase that allows this."
+
+[[error]]
+code = 25002
+name = "NotATrustee"
+owner = "abs-025"
+meaning = "The caller is not a trustee of the election."
+
+[[error]]
+code = 25003
+name = "BallotKeyIneligible"
+owner = "abs-025"
+meaning = "The ballot key is not in the election's eligibility root."
+
+[[error]]
+code = 25004
+name = "BallotUnsigned"
+owner = "abs-025"
+meaning = "The ballot is not signed by its key."
+
+[[error]]
+code = 25005
+name = "SealMismatch"
+owner = "abs-025"
+meaning = "The choices and salt do not open the ballot's seal."
+
+[[error]]
+code = 25006
+name = "BallotAlreadyCast"
+owner = "abs-025"
+meaning = "A ballot has already been cast with this key."
+
+[[error]]
+code = 25007
+name = "TimelineInvalid"
+owner = "abs-025"
+meaning = "The timeline is out of order, out of range, or changes a past date."
+
+[[error]]
+code = 25008
+name = "ChoiceOutOfRange"
+owner = "abs-025"
+meaning = "A choice is not an option of its contest."
+
+[[error]]
+code = 25009
+name = "TrusteeConflicted"
+owner = "abs-025"
+meaning = "A trustee holds the election officer role."
+
+[[error]]
+code = 25010
+name = "ResultMismatch"
+owner = "abs-025"
+meaning = "The result approved is not the election's current result."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"

@@ -1,0 +1,878 @@
+// Abs025Election: ABS-025, elections run by an election authority
+// (docs/abs/standards/ABS-025.md).
+//
+// NOT SUITABLE FOR BINDING NATIONAL ELECTIONS. Arno offers blake3, hashOf and Ed25519
+// signatures, and no zero-knowledge proofs, blind signatures or threshold encryption. This
+// contract is built only to the level those primitives safely allow, and must not be used for
+// a real election until an independent cryptographic review approves it.
+//
+// The election authority, an ABS-014 institution, configures each election: its contests and
+// options, its timeline, and its trustees, who must not be the authority's election officers.
+// During registration the officers set the eligibility root: a Merkle root of one-time ballot
+// keys, one per registered voter, published without any link to the voters. During voting a
+// ballot proves its key is in the root, is signed by that key, and seals one choice per
+// contest; its nullifier admits one ballot per key. After voting each ballot is opened by its
+// salt and counted on chain, so anyone can recompute the result from the events. The trustees,
+// M-of-N, certify the exact result; an officer publishes the official declaration; an auditor
+// of the audit institution named at deployment records the audit. An officer may suspend an
+// election, giving a reason; it resumes only with the trustees' approval of a new timeline.
+//
+// No voter's address, credential or identity is ever recorded with a ballot. What this design
+// cannot provide: the authority, which registered the keys, can link a key to a voter; a voter
+// can prove its choice by showing its salt, so the ballot does not resist coercion; and a voter
+// who submits its ballot from an account linked to it reveals itself.
+contract Abs025Election {
+    version 0.2;
+    uses Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 25;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    constant MaxContests = 8;
+    constant MaxOptions = 32;
+    constant MaxCounts = 264;
+    constant MaxTrustees = 9;
+    constant MaxProof = 24;
+    constant MaxRegistrationMs = 15552000000;
+    constant MaxVotingMs = 2592000000;
+    constant MaxRevealMs = 2592000000;
+
+    // Configured is stored while the timeline drives the election; phaseOf derives
+    // RegistrationOpen, VotingOpen, VotingClosed and Tallying from it and the clock.
+    enum ElectionPhase {
+        Configured,
+        RegistrationOpen,
+        VotingOpen,
+        VotingClosed,
+        Tallying,
+        Certified,
+        Published,
+        Audited,
+        Suspended
+    }
+
+    interface InstitutionRegistry {
+        function isRepresentative(Hash id, Address account, Hash role) returns Boolean;
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    record Contest {
+        Hash title;
+        // Options are numbered 1 .. options; 0 is a blank vote.
+        UInt8 options;
+    }
+
+    record Timeline {
+        UInt64 registrationOpensAtMs;
+        // Registration closes when voting opens.
+        UInt64 votingOpensAtMs;
+        UInt64 votingClosesAtMs;
+        // Ballots are opened until then; tallying follows.
+        UInt64 revealClosesAtMs;
+    }
+
+    record ElectionTerms {
+        // The authority's reference, hashed; the id is derived from it.
+        Hash reference;
+        Reference title;
+        List of Contest max MaxContests contests;
+        Timeline timeline;
+        List of Address max MaxTrustees trustees;
+        UInt8 threshold;
+    }
+
+    record Election {
+        Hash reference;
+        Hash title;
+        List of Contest max MaxContests contests;
+        Timeline timeline;
+        List of Address max MaxTrustees trustees;
+        UInt8 threshold;
+        Hash eligibilityRoot;
+        UInt32 eligibleCount;
+        UInt32 committed;
+        UInt32 revealed;
+        ElectionPhase phase;
+        // Counts suspensions, so a resumption approved for one is not reused for another.
+        UInt32 suspensions;
+        UInt64 suspendedAtMs;
+        Hash suspensionReason;
+        Hash certifiedResult;
+        Hash declaration;
+        Hash audit;
+    }
+
+    record BallotTerms {
+        Bytes[32] key;
+        // The leaf's index in the tree; bit i set means the node at level i is a right child.
+        UInt32 position;
+        List of Hash max MaxProof path;
+        Hash seal;
+        // The key's signature over castDigestOf(election, seal).
+        Bytes[64] signature;
+    }
+
+    record Ballot {
+        Hash seal;
+        Boolean opened;
+    }
+
+    record ElectionKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address authority;
+        Hash reference;
+    }
+
+    record NullifierKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address authority;
+        Hash election;
+        Bytes[32] key;
+    }
+
+    record VoterLeaf {
+        Text max 32 tag;
+        Bytes[32] key;
+    }
+
+    record MerkleNode {
+        Hash left;
+        Hash right;
+    }
+
+    record BallotSeal {
+        Text max 32 tag;
+        UInt32 chain;
+        Address authority;
+        Hash election;
+        Hash nullifier;
+        List of UInt8 max MaxContests choices;
+        Hash salt;
+    }
+
+    record CastDigest {
+        Text max 32 tag;
+        UInt32 chain;
+        Address authority;
+        Hash election;
+        Hash seal;
+    }
+
+    record TallyKey {
+        Hash election;
+        UInt8 contest;
+        UInt8 option;
+    }
+
+    record ResultDigest {
+        Text max 32 tag;
+        UInt32 chain;
+        Address authority;
+        Hash election;
+        UInt32 committed;
+        UInt32 revealed;
+        List of UInt32 max MaxCounts counts;
+    }
+
+    record ResumeKey {
+        Text max 32 tag;
+        Hash election;
+        UInt32 suspension;
+        Hash timeline;
+    }
+
+    record ApprovalKey {
+        Hash election;
+        Hash action;
+        Address trustee;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be named here.";
+    error NotFound "ABS 9: No such election or ballot.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error RoleMissing "ABS 100: The caller does not hold the required ABS-014 role.";
+    error ThresholdNotMet "ABS 102: Fewer trustees than the threshold approved this resumption.";
+    error WrongPhase "ABS 25001: The election is not in a phase that allows this.";
+    error NotATrustee "ABS 25002: The caller is not a trustee of the election.";
+    error BallotKeyIneligible "ABS 25003: The ballot key is not in the election's eligibility root.";
+    error BallotUnsigned "ABS 25004: The ballot is not signed by its key.";
+    error SealMismatch "ABS 25005: The choices and salt do not open the ballot's seal.";
+    error BallotAlreadyCast "ABS 25006: A ballot has already been cast with this key.";
+    error TimelineInvalid "ABS 25007: The timeline is out of order, out of range, or changes a past date.";
+    error ChoiceOutOfRange "ABS 25008: A choice is not an option of its contest.";
+    error TrusteeConflicted "ABS 25009: A trustee holds the election officer role.";
+    error ResultMismatch "ABS 25010: The result approved is not the election's current result.";
+
+    event ElectionConfigured(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash title, UInt8 contests, UInt64 registrationOpensAtMs,
+        UInt64 votingOpensAtMs, UInt64 votingClosesAtMs, UInt64 revealClosesAtMs,
+        UInt8 trustees, UInt8 threshold);
+    event EligibilitySet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash root, UInt32 eligibleCount);
+    event BallotCast(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Hash nullifier, Hash seal);
+    event BallotOpened(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash nullifier, List of UInt8 max MaxContests choices);
+    event TrusteeApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash action, UInt8 approvals);
+    event ResultCertified(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash result, UInt32 committed, UInt32 revealed);
+    event ResultPublished(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash declaration);
+    event AuditRecorded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash report);
+    event SuspensionRecorded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, ElectionPhase previous, Hash reason);
+    event ElectionResumed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt64 votingOpensAtMs, UInt64 votingClosesAtMs, UInt64 revealClosesAtMs);
+
+    private Address institutions;
+    private Hash authority;
+    private Hash auditor;
+    private Map of Hash to Election elections;
+    private Map of Hash to Ballot ballots;
+    private Map of Hash to UInt32 counts;
+    private Map of Hash to Boolean approvals;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    // The ABS-014 registry, the election authority's institution id, and the audit
+    // institution's.
+    constructor(Signer caller, Address registryAddress, Hash authorityId, Hash auditorId)
+        changes storage
+    {
+        Address zero;
+        Hash none;
+        require registryAddress is not zero otherwise ZeroAddress;
+        require authorityId is not none otherwise InvalidInput;
+        require auditorId is not none otherwise InvalidInput;
+        require auditorId is not authorityId otherwise InvalidInput;
+        institutions = registryAddress;
+        authority = authorityId;
+        auditor = auditorId;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("approveResult(Signer,Hash,Hash)");
+        own.add("approveResume(Signer,Hash,Timeline)");
+        own.add("auditInstitution()->Hash");
+        own.add("auditorRole()->Hash");
+        own.add("ballotOf(Hash,Hash)->Ballot");
+        own.add("castBallot(Signer,Hash,BallotTerms)");
+        own.add("castDigestOf(Hash,Hash)->Hash");
+        own.add("configure(Signer,ElectionTerms)");
+        own.add("electionAuthority()->Hash");
+        own.add("electionIdOf(Hash)->Hash");
+        own.add("electionOf(Hash)->Election");
+        own.add("institutionRegistry()->Address");
+        own.add("leafOf(Bytes[32])->Hash");
+        own.add("nullifierOf(Hash,Bytes[32])->Hash");
+        own.add("officerRole()->Hash");
+        own.add("openBallot(Signer,Hash,Hash,List of UInt8 max 8,Hash)");
+        own.add("phaseOf(Hash)->ElectionPhase");
+        own.add("publish(Signer,Hash,Reference)");
+        own.add("recordAudit(Signer,Hash,Reference)");
+        own.add("resultHashOf(Hash)->Hash");
+        own.add("resume(Signer,Hash,Timeline)");
+        own.add("resumeIdOf(Hash,Timeline)->Hash");
+        own.add("sealOf(Hash,Hash,List of UInt8 max 8,Hash)->Hash");
+        own.add("setEligibility(Signer,Hash,Hash,UInt32)");
+        own.add("storageLayout()->UInt64");
+        own.add("suspend(Signer,Hash,Reference)");
+        own.add("tallyOf(Hash,UInt8)->List of UInt32 max 33");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Configuration (officers) ----
+
+    public function configure(Signer caller, ElectionTerms t)
+        changes storage, emits events, calls contracts
+    {
+        requireOfficer(caller.address);
+        Hash none;
+        require t.reference is not none otherwise InvalidInput;
+        require t.title.digest is not none otherwise InvalidInput;
+        require t.contests.length >= 1 otherwise InvalidInput;
+        for each c in t.contests {
+            require c.title is not none otherwise InvalidInput;
+            require c.options >= 1 and c.options <= MaxOptions otherwise InvalidInput;
+        }
+        checkTimeline(t.timeline);
+        require t.timeline.registrationOpensAtMs >= Chain.protocolTime
+            otherwise TimelineInvalid;
+        require t.trustees.length >= 1 otherwise InvalidInput;
+        require t.threshold >= 1 and UInt64(t.threshold) <= t.trustees.length
+            otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each a in t.trustees {
+            i = i + 1;
+            require a is not zero otherwise ZeroAddress;
+            Boolean officer = InstitutionRegistry(institutions).isRepresentative(authority, a,
+                officerRole());
+            require not officer otherwise TrusteeConflicted;
+            UInt64 j = 0;
+            for each other in t.trustees {
+                j = j + 1;
+                if j > i {
+                    require a is not other otherwise AlreadyExists;
+                }
+            }
+        }
+        Hash id = electionIdOf(t.reference);
+        require not elections.contains(id) otherwise AlreadyExists;
+        Election e;
+        e.reference = t.reference;
+        e.title = t.title.digest;
+        e.contests = t.contests;
+        e.timeline = t.timeline;
+        e.trustees = t.trustees;
+        e.threshold = t.threshold;
+        e.eligibleCount = 0;
+        e.committed = 0;
+        e.revealed = 0;
+        e.phase = Configured;
+        e.suspensions = 0;
+        e.suspendedAtMs = 0;
+        elections.put(id, e);
+        emit ElectionConfigured(Standard, ImplVersion, id, caller.address, nextSeq(),
+            t.title.digest, UInt8(t.contests.length), t.timeline.registrationOpensAtMs,
+            t.timeline.votingOpensAtMs, t.timeline.votingClosesAtMs,
+            t.timeline.revealClosesAtMs, UInt8(t.trustees.length), t.threshold);
+    }
+
+    // The eligibility root of registered voters' ballot keys; set and replaced only while
+    // registration is open.
+    public function setEligibility(Signer caller, Hash id, Hash root, UInt32 eligibleCount)
+        changes storage, emits events, calls contracts
+    {
+        requireOfficer(caller.address);
+        Election e = loadElection(id);
+        require phaseAt(e) is RegistrationOpen otherwise WrongPhase;
+        Hash none;
+        require root is not none otherwise InvalidInput;
+        require eligibleCount >= 1 otherwise InvalidInput;
+        e.eligibilityRoot = root;
+        e.eligibleCount = eligibleCount;
+        elections.put(id, e);
+        emit EligibilitySet(Standard, ImplVersion, id, caller.address, nextSeq(), root,
+            eligibleCount);
+    }
+
+    // ---- Ballots (holders of a ballot key; any account may submit) ----
+
+    public function castBallot(Signer caller, Hash id, BallotTerms b)
+        changes storage, emits events
+    {
+        Election e = loadElection(id);
+        require phaseAt(e) is VotingOpen otherwise WrongPhase;
+        Hash none;
+        require b.seal is not none otherwise InvalidInput;
+        require e.eligibilityRoot is not none otherwise BallotKeyIneligible;
+        require rootOf(leafOf(b.key), b.position, b.path) is e.eligibilityRoot
+            otherwise BallotKeyIneligible;
+        require verifyEd25519(b.key, castDigestOf(id, b.seal), b.signature)
+            otherwise BallotUnsigned;
+        Hash nullifier = nullifierOf(id, b.key);
+        require not ballots.contains(nullifier) otherwise BallotAlreadyCast;
+        Ballot stored;
+        stored.seal = b.seal;
+        stored.opened = false;
+        ballots.put(nullifier, stored);
+        e.committed = e.committed + 1;
+        elections.put(id, e);
+        emit BallotCast(Standard, ImplVersion, id, caller.address, nextSeq(), nullifier, b.seal);
+    }
+
+    // Anyone holding the salt opens a ballot after voting closes; it is then counted.
+    public function openBallot(Signer caller, Hash id, Hash nullifier,
+        List of UInt8 max MaxContests choices, Hash salt) changes storage, emits events
+    {
+        Election e = loadElection(id);
+        require phaseAt(e) is VotingClosed otherwise WrongPhase;
+        Optional of Ballot found = ballots.get(nullifier);
+        require found.isSome otherwise NotFound;
+        Ballot b = found.value;
+        require not b.opened otherwise AlreadyExists;
+        require sealOf(id, nullifier, choices, salt) is b.seal otherwise SealMismatch;
+        require choices.length is e.contests.length otherwise ChoiceOutOfRange;
+        UInt8 i = 0;
+        for each choice in choices {
+            UInt8 j = 0;
+            for each c in e.contests {
+                if j is i {
+                    require choice <= c.options otherwise ChoiceOutOfRange;
+                }
+                j = j + 1;
+            }
+            Hash key = tallyKey(id, i, choice);
+            Optional of UInt32 current = counts.get(key);
+            UInt32 n = 0;
+            if current.isSome {
+                n = current.value;
+            }
+            counts.put(key, n + 1);
+            i = i + 1;
+        }
+        b.opened = true;
+        ballots.put(nullifier, b);
+        e.revealed = e.revealed + 1;
+        elections.put(id, e);
+        emit BallotOpened(Standard, ImplVersion, id, caller.address, nextSeq(), nullifier,
+            choices);
+    }
+
+    // ---- Certification and resumption (trustees, M-of-N) ----
+
+    // A trustee approves the exact current result; the threshold certifies it.
+    public function approveResult(Signer caller, Hash id, Hash result)
+        changes storage, emits events
+    {
+        Election e = loadElection(id);
+        require phaseAt(e) is Tallying otherwise WrongPhase;
+        require isTrustee(e, caller.address) otherwise NotATrustee;
+        require result is resultHashOf(id) otherwise ResultMismatch;
+        UInt8 approved = recordApproval(id, e, result, caller.address);
+        if approved >= e.threshold {
+            e.phase = Certified;
+            e.certifiedResult = result;
+            elections.put(id, e);
+            emit ResultCertified(Standard, ImplVersion, id, caller.address, nextSeq(), result,
+                e.committed, e.revealed);
+        }
+    }
+
+    public function approveResume(Signer caller, Hash id, Timeline t)
+        changes storage, emits events
+    {
+        Election e = loadElection(id);
+        require e.phase is Suspended otherwise WrongPhase;
+        require isTrustee(e, caller.address) otherwise NotATrustee;
+        checkResumption(e, t);
+        recordApproval(id, e, resumeIdOf(id, t), caller.address);
+    }
+
+    // An officer resumes a suspended election with a timeline the trustees approved. Dates
+    // already passed when it was suspended stay; the rest must lie ahead.
+    public function resume(Signer caller, Hash id, Timeline t)
+        changes storage, emits events, calls contracts
+    {
+        requireOfficer(caller.address);
+        Election e = loadElection(id);
+        require e.phase is Suspended otherwise WrongPhase;
+        checkResumption(e, t);
+        require approvalsOf(id, e, resumeIdOf(id, t)) >= e.threshold otherwise ThresholdNotMet;
+        e.timeline = t;
+        e.phase = Configured;
+        e.suspendedAtMs = 0;
+        elections.put(id, e);
+        emit ElectionResumed(Standard, ImplVersion, id, caller.address, nextSeq(),
+            t.votingOpensAtMs, t.votingClosesAtMs, t.revealClosesAtMs);
+    }
+
+    // ---- Suspension, publication and audit ----
+
+    // An officer suspends an election not yet certified, giving a reason.
+    public function suspend(Signer caller, Hash id, Reference reason)
+        changes storage, emits events, calls contracts
+    {
+        requireOfficer(caller.address);
+        Election e = loadElection(id);
+        require e.phase is Configured otherwise WrongPhase;
+        Hash none;
+        require reason.digest is not none otherwise InvalidInput;
+        ElectionPhase previous = phaseAt(e);
+        e.phase = Suspended;
+        e.suspensions = e.suspensions + 1;
+        e.suspendedAtMs = Chain.protocolTime;
+        e.suspensionReason = reason.digest;
+        elections.put(id, e);
+        emit SuspensionRecorded(Standard, ImplVersion, id, caller.address, nextSeq(), previous,
+            reason.digest);
+    }
+
+    // An officer publishes the official declaration of a certified result.
+    public function publish(Signer caller, Hash id, Reference declaration)
+        changes storage, emits events, calls contracts
+    {
+        requireOfficer(caller.address);
+        Election e = loadElection(id);
+        require e.phase is Certified otherwise WrongPhase;
+        Hash none;
+        require declaration.digest is not none otherwise InvalidInput;
+        e.phase = Published;
+        e.declaration = declaration.digest;
+        elections.put(id, e);
+        emit ResultPublished(Standard, ImplVersion, id, caller.address, nextSeq(),
+            declaration.digest);
+    }
+
+    // An auditor of the audit institution records its report on a published election.
+    public function recordAudit(Signer caller, Hash id, Reference report)
+        changes storage, emits events, calls contracts
+    {
+        Boolean holds = InstitutionRegistry(institutions).isRepresentative(auditor,
+            caller.address, auditorRole());
+        require holds otherwise RoleMissing;
+        Election e = loadElection(id);
+        require e.phase is Published otherwise WrongPhase;
+        Hash none;
+        require report.digest is not none otherwise InvalidInput;
+        e.phase = Audited;
+        e.audit = report.digest;
+        elections.put(id, e);
+        emit AuditRecorded(Standard, ImplVersion, id, caller.address, nextSeq(), report.digest);
+    }
+
+    // ---- Reads ----
+
+    public view function electionIdOf(Hash reference) returns Hash {
+        ElectionKey k;
+        k.tag = "abs025.election";
+        k.chain = Chain.id;
+        k.authority = Chain.contract;
+        k.reference = reference;
+        return hashOf(k);
+    }
+
+    public view function leafOf(Bytes[32] key) returns Hash {
+        VoterLeaf l;
+        l.tag = "abs025.leaf";
+        l.key = key;
+        return hashOf(l);
+    }
+
+    public view function nullifierOf(Hash id, Bytes[32] key) returns Hash {
+        NullifierKey k;
+        k.tag = "abs025.nullifier";
+        k.chain = Chain.id;
+        k.authority = Chain.contract;
+        k.election = id;
+        k.key = key;
+        return hashOf(k);
+    }
+
+    public view function sealOf(Hash id, Hash nullifier, List of UInt8 max MaxContests choices,
+        Hash salt) returns Hash
+    {
+        BallotSeal s;
+        s.tag = "abs025.seal";
+        s.chain = Chain.id;
+        s.authority = Chain.contract;
+        s.election = id;
+        s.nullifier = nullifier;
+        s.choices = choices;
+        s.salt = salt;
+        return hashOf(s);
+    }
+
+    // What a ballot key signs to cast a seal.
+    public view function castDigestOf(Hash id, Hash seal) returns Hash {
+        CastDigest d;
+        d.tag = "abs025.cast";
+        d.chain = Chain.id;
+        d.authority = Chain.contract;
+        d.election = id;
+        d.seal = seal;
+        return hashOf(d);
+    }
+
+    // What the trustees approve to resume a suspended election with timeline `t`.
+    public view function resumeIdOf(Hash id, Timeline t) returns Hash {
+        Election e = loadElection(id);
+        ResumeKey k;
+        k.tag = "abs025.resume";
+        k.election = id;
+        k.suspension = e.suspensions;
+        k.timeline = hashOf(t);
+        return hashOf(k);
+    }
+
+    // The result as it stands: turnout and every count, contest by contest, blank first.
+    public view function resultHashOf(Hash id) returns Hash {
+        Election e = loadElection(id);
+        ResultDigest d;
+        d.tag = "abs025.result";
+        d.chain = Chain.id;
+        d.authority = Chain.contract;
+        d.election = id;
+        d.committed = e.committed;
+        d.revealed = e.revealed;
+        UInt8 i = 0;
+        for each c in e.contests {
+            UInt8 option = 0;
+            while option <= c.options at most 33 times {
+                d.counts.add(countOf(id, i, option));
+                option = option + 1;
+            }
+            i = i + 1;
+        }
+        return hashOf(d);
+    }
+
+    // The counts of one contest (from 0), blank first.
+    public view function tallyOf(Hash id, UInt8 contest) returns List of UInt32 max 33 {
+        Election e = loadElection(id);
+        require UInt64(contest) < e.contests.length otherwise InvalidInput;
+        List of UInt32 max 33 out;
+        UInt8 i = 0;
+        for each c in e.contests {
+            if i is contest {
+                UInt8 option = 0;
+                while option <= c.options at most 33 times {
+                    out.add(countOf(id, i, option));
+                    option = option + 1;
+                }
+            }
+            i = i + 1;
+        }
+        return out;
+    }
+
+    public view function electionOf(Hash id) returns Election {
+        return loadElection(id);
+    }
+
+    public view function phaseOf(Hash id) returns ElectionPhase {
+        return phaseAt(loadElection(id));
+    }
+
+    public view function ballotOf(Hash id, Hash nullifier) returns Ballot {
+        loadElection(id);
+        Optional of Ballot found = ballots.get(nullifier);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    public view function officerRole() returns Hash {
+        return blake3("abs.role.election.officer");
+    }
+
+    public view function auditorRole() returns Hash {
+        return blake3("abs.role.election.auditor");
+    }
+
+    public view function electionAuthority() returns Hash {
+        return authority;
+    }
+
+    public view function auditInstitution() returns Hash {
+        return auditor;
+    }
+
+    public view function institutionRegistry() returns Address {
+        return institutions;
+    }
+
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    // ---- Internals ----
+
+    private function phaseAt(Election e) returns ElectionPhase {
+        if e.phase is not Configured {
+            return e.phase;
+        }
+        UInt64 now = Chain.protocolTime;
+        if now < e.timeline.registrationOpensAtMs {
+            return Configured;
+        }
+        if now < e.timeline.votingOpensAtMs {
+            return RegistrationOpen;
+        }
+        if now < e.timeline.votingClosesAtMs {
+            return VotingOpen;
+        }
+        if now < e.timeline.revealClosesAtMs {
+            return VotingClosed;
+        }
+        return Tallying;
+    }
+
+    private function checkTimeline(Timeline t) {
+        require t.votingOpensAtMs > t.registrationOpensAtMs otherwise TimelineInvalid;
+        require t.votingOpensAtMs - t.registrationOpensAtMs <= MaxRegistrationMs
+            otherwise TimelineInvalid;
+        require t.votingClosesAtMs > t.votingOpensAtMs otherwise TimelineInvalid;
+        require t.votingClosesAtMs - t.votingOpensAtMs <= MaxVotingMs otherwise TimelineInvalid;
+        require t.revealClosesAtMs > t.votingClosesAtMs otherwise TimelineInvalid;
+        require t.revealClosesAtMs - t.votingClosesAtMs <= MaxRevealMs otherwise TimelineInvalid;
+    }
+
+    // A resumption keeps every date already passed at suspension and moves the rest ahead.
+    private function checkResumption(Election e, Timeline t) {
+        checkTimeline(t);
+        Timeline old = e.timeline;
+        UInt64 at = e.suspendedAtMs;
+        UInt64 now = Chain.protocolTime;
+        checkDate(old.registrationOpensAtMs, t.registrationOpensAtMs, at, now);
+        checkDate(old.votingOpensAtMs, t.votingOpensAtMs, at, now);
+        checkDate(old.votingClosesAtMs, t.votingClosesAtMs, at, now);
+        checkDate(old.revealClosesAtMs, t.revealClosesAtMs, at, now);
+    }
+
+    private function checkDate(UInt64 old, UInt64 proposed, UInt64 suspendedAt, UInt64 now) {
+        if old <= suspendedAt {
+            require proposed is old otherwise TimelineInvalid;
+        } else {
+            require proposed >= now otherwise TimelineInvalid;
+        }
+    }
+
+    // Records the trustee's approval of `action` once; returns the approvals counted now.
+    private function recordApproval(Hash id, Election e, Hash action, Address trustee)
+        returns UInt8 changes storage, emits events
+    {
+        Hash key = approvalKey(id, action, trustee);
+        require not approvals.contains(key) otherwise AlreadyExists;
+        approvals.put(key, true);
+        UInt8 n = approvalsOf(id, e, action);
+        emit TrusteeApproved(Standard, ImplVersion, id, trustee, nextSeq(), action, n);
+        return n;
+    }
+
+    private function approvalsOf(Hash id, Election e, Hash action) returns UInt8 {
+        UInt8 n = 0;
+        for each t in e.trustees {
+            if approvals.contains(approvalKey(id, action, t)) {
+                n = n + 1;
+            }
+        }
+        return n;
+    }
+
+    private function isTrustee(Election e, Address account) returns Boolean {
+        for each t in e.trustees {
+            if t is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The root reached from `leaf` by the path; zero if the position does not fit the path.
+    private function rootOf(Hash leaf, UInt32 position, List of Hash max MaxProof path)
+        returns Hash
+    {
+        Hash node = leaf;
+        UInt32 at = position;
+        for each sibling in path {
+            MerkleNode n;
+            if at mod 2 is 0 {
+                n.left = node;
+                n.right = sibling;
+            } else {
+                n.left = sibling;
+                n.right = node;
+            }
+            node = hashOf(n);
+            at = at div 2;
+        }
+        Hash none;
+        if at is not 0 {
+            return none;
+        }
+        return node;
+    }
+
+    private function countOf(Hash id, UInt8 contest, UInt8 option) returns UInt32 {
+        Optional of UInt32 found = counts.get(tallyKey(id, contest, option));
+        if found.isSome {
+            return found.value;
+        }
+        return 0;
+    }
+
+    private function tallyKey(Hash id, UInt8 contest, UInt8 option) returns Hash {
+        TallyKey k;
+        k.election = id;
+        k.contest = contest;
+        k.option = option;
+        return hashOf(k);
+    }
+
+    private function approvalKey(Hash id, Hash action, Address trustee) returns Hash {
+        ApprovalKey k;
+        k.election = id;
+        k.action = action;
+        k.trustee = trustee;
+        return hashOf(k);
+    }
+
+    private function requireOfficer(Address caller) calls contracts {
+        Boolean holds = InstitutionRegistry(institutions).isRepresentative(authority, caller,
+            officerRole());
+        require holds otherwise RoleMissing;
+    }
+
+    private function loadElection(Hash id) returns Election {
+        Optional of Election found = elections.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

@@ -277,6 +277,21 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 24007 | `RevealMismatch` | The choice and salt do not open the ballot's seal. |
 | 24008 | `MemberRoleDelegable` | The member role must be defined in ABS-015 and not delegable. |
 
+## ABS-025
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 25001 | `WrongPhase` | The election is not in a phase that allows this. |
+| 25002 | `NotATrustee` | The caller is not a trustee of the election. |
+| 25003 | `BallotKeyIneligible` | The ballot key is not in the election's eligibility root. |
+| 25004 | `BallotUnsigned` | The ballot is not signed by its key. |
+| 25005 | `SealMismatch` | The choices and salt do not open the ballot's seal. |
+| 25006 | `BallotAlreadyCast` | A ballot has already been cast with this key. |
+| 25007 | `TimelineInvalid` | The timeline is out of order, out of range, or changes a past date. |
+| 25008 | `ChoiceOutOfRange` | A choice is not an option of its contest. |
+| 25009 | `TrusteeConflicted` | A trustee holds the election officer role. |
+| 25010 | `ResultMismatch` | The result approved is not the election's current result. |
+
 ## ABS-026
 
 | Code | Name | Meaning |
