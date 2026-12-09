@@ -590,6 +590,42 @@ owner = "abs-019"
 meaning = "The allocation rule is retired and takes no new assessments."
 
 [[error]]
+code = 20001
+name = "NotAParty"
+owner = "abs-020"
+meaning = "The account is not a party to the agreement."
+
+[[error]]
+code = 20002
+name = "AlreadySigned"
+owner = "abs-020"
+meaning = "The party has already signed the agreement."
+
+[[error]]
+code = 20003
+name = "OriginalPartyOmitted"
+owner = "abs-020"
+meaning = "An amendment does not name every party of the original as a required party."
+
+[[error]]
+code = 20004
+name = "TerminationNotAllowed"
+owner = "abs-020"
+meaning = "The agreement's termination rule does not allow this termination."
+
+[[error]]
+code = 20005
+name = "SigningKeyMissing"
+owner = "abs-020"
+meaning = "The party has no signing key registered."
+
+[[error]]
+code = 20006
+name = "EscrowNotForAgreement"
+owner = "abs-020"
+meaning = "The escrow does not name the agreement, or its buyer and seller are not parties to it."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"

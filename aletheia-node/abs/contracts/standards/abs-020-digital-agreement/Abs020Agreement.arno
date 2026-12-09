@@ -1,0 +1,724 @@
+// Abs020Agreement: ABS-020, the signing record of agreements whose text stays off chain
+// (docs/abs/standards/ABS-020.md).
+//
+// A party proposes an agreement by the hash of its document, its parties and their roles, the
+// time by which it must be signed, when it takes effect, when it ends, and how it may be
+// terminated. Each party signs once, in its own transaction or by an Ed25519 signature from a
+// key it registered here, which anyone may submit. The agreement is executed when the last
+// required party signs before the signing deadline; until then a party's signature binds no
+// one. An amendment is a new agreement naming the original, which every original party must
+// sign as a required party; when it is executed the original is marked amended. An executed
+// agreement ends at its expiry, or is terminated by all required parties consenting to the
+// same reason, or by the resolver it names (such as an ABS-021 forum), as its termination rule
+// allows. The record is evidence of who signed what and when; it does not enforce the terms.
+contract Abs020Agreement {
+    version 0.2;
+    uses Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 20;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    constant MaxParties = 16;
+    // An agreement must be signed within a year of being proposed.
+    constant MaxSigningWindowMs = 31536000000;
+
+    // Draft, PartiallySigned, Executed, Amended and Terminated are stored; Elapsed, the
+    // specification's Expired, is derived from protocol time: a draft not executed by its
+    // signing deadline, or an executed agreement past its expiry. Enumeration variants share
+    // one namespace with errors and with the ABS-007 states this contract reads.
+    enum AgreementStatus {
+        Draft,
+        PartiallySigned,
+        Executed,
+        Amended,
+        Terminated,
+        Elapsed
+    }
+
+    enum TerminationRule {
+        // Every required party consents to the same reason.
+        Mutual,
+        // Only the named resolver, by its resolution.
+        Resolution,
+        MutualOrResolution
+    }
+
+    // ---- ABS-007, as its escrow records are read (names must match ABS-007 exactly) ----
+
+    enum EscrowAsset {
+        Aey,
+        Alnt,
+        Fungible
+    }
+
+    enum EscrowState {
+        Created,
+        PartiallyFunded,
+        Funded,
+        Active,
+        Disputed,
+        Completed,
+        Cancelled,
+        Lapsed
+    }
+
+    enum ExpiryRule {
+        RefundBuyer,
+        ReleaseBeneficiary
+    }
+
+    record AssetRef {
+        EscrowAsset kind;
+        Address assetContract;
+    }
+
+    record Escrow {
+        Address creator;
+        Address buyer;
+        Address seller;
+        Address beneficiary;
+        Optional of Address agent;
+        Optional of Address arbiter;
+        AssetRef asset;
+        UInt128 total;
+        UInt128 funded;
+        UInt128 released;
+        UInt128 refunded;
+        UInt8 milestoneCount;
+        UInt64 fundByMs;
+        UInt64 completeByMs;
+        Boolean openFunding;
+        Boolean requireAcceptance;
+        ExpiryRule onExpiry;
+        Optional of Hash agreement;
+        Optional of Hash dispute;
+        EscrowState state;
+    }
+
+    interface EscrowContract {
+        function escrowOf(Hash id) returns Escrow;
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    record Party {
+        Address account;
+        // What the party is to the agreement, such as blake3("abs.agreement.role.seller").
+        Hash role;
+        // Whether the agreement needs this party's signature to be executed; a party that is
+        // not required, such as a witness, may still sign.
+        Boolean required;
+    }
+
+    record AgreementTerms {
+        // The proposer's reference; (proposer, reference) is used once.
+        Hash reference;
+        // The agreement's document; its digest is the agreement hash.
+        Reference document;
+        List of Party max MaxParties parties;
+        UInt64 signByMs;
+        UInt64 effectiveFromMs;
+        Optional of UInt64 expiresAtMs;
+        TerminationRule termination;
+        Optional of Address resolver;
+    }
+
+    record EscrowLink {
+        Address escrowContract;
+        Hash escrow;
+    }
+
+    record Agreement {
+        Address proposer;
+        Hash reference;
+        Hash documentHash;
+        List of Party max MaxParties parties;
+        UInt8 requiredSigners;
+        UInt8 requiredSigned;
+        UInt8 signatures;
+        UInt64 proposedAtMs;
+        UInt64 signByMs;
+        UInt64 effectiveFromMs;
+        Optional of UInt64 expiresAtMs;
+        Optional of UInt64 executedAtMs;
+        TerminationRule termination;
+        Optional of Address resolver;
+        Optional of Hash amends;
+        Optional of Hash amendedBy;
+        Optional of EscrowLink escrow;
+        Optional of Hash dispute;
+        Optional of Hash terminationReason;
+        AgreementStatus stage;
+    }
+
+    record Verification {
+        // Whether the hash given is the agreement's document hash.
+        Boolean matches;
+        AgreementStatus status;
+        // Executed, not past expiry, and effective.
+        Boolean inForce;
+    }
+
+    // What a party signs off chain: the agreement and its document, for this register on this
+    // chain only.
+    record SignDigest {
+        Text max 32 tag;
+        UInt32 chain;
+        Address service;
+        Hash agreement;
+        Hash documentHash;
+        Address party;
+    }
+
+    record AgreementKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address service;
+        Address proposer;
+        Hash reference;
+    }
+
+    record PartyKey {
+        Hash agreement;
+        Address party;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: Only the agreement's resolver may do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be named here.";
+    error NotFound "ABS 9: No such agreement, signature, consent, key or escrow.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The agreement's status does not allow this.";
+    error Expired "ABS 12: The agreement's signing deadline has passed.";
+    error InvalidSignature "ABS 15: The signature does not verify against the party's key.";
+    error NotAParty "ABS 20001: The account is not a party to this agreement.";
+    error AlreadySigned "ABS 20002: The party has already signed this agreement.";
+    error OriginalPartyOmitted "ABS 20003: An amendment must name every party of the original as a required party.";
+    error TerminationNotAllowed "ABS 20004: The agreement's termination rule does not allow this.";
+    error SigningKeyMissing "ABS 20005: The party has no signing key registered.";
+    error EscrowNotForAgreement "ABS 20006: The escrow does not name this agreement, or its buyer and seller are not parties to it.";
+
+    event AgreementProposed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash documentHash, Hash amends, UInt8 parties, UInt8 requiredSigners,
+        UInt64 signByMs);
+    event AgreementSigned(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address party, Boolean byKey, UInt8 requiredSigned);
+    event AgreementExecuted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash documentHash, UInt64 effectiveFromMs);
+    event AgreementAmended(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash amendment);
+    event TerminationConsented(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash reason, Boolean given);
+    event AgreementTerminated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash reason, Boolean byResolution);
+    event AgreementEscrowLinked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address escrowContract, Hash escrow);
+    event DisputeLinked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash dispute);
+    event SigningKeySet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Bytes[32] key, Boolean set);
+
+    private Map of Hash to Agreement agreements;
+    private Map of Hash to UInt64 signatures;
+    private Map of Hash to Hash consents;
+    private Map of Address to Bytes[32] signingKeys;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    constructor(Signer caller) changes storage {
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("agreementIdOf(Address,Hash)->Hash");
+        own.add("agreementOf(Hash)->Agreement");
+        own.add("amend(Signer,Hash,AgreementTerms)");
+        own.add("consentOf(Hash,Address)->Hash");
+        own.add("linkDispute(Signer,Hash,Hash)");
+        own.add("linkEscrow(Signer,Hash,Address,Hash)");
+        own.add("propose(Signer,AgreementTerms)");
+        own.add("removeSigningKey(Signer)");
+        own.add("setSigningKey(Signer,Bytes[32])");
+        own.add("sign(Signer,Hash)");
+        own.add("signDigestOf(Hash,Address)->Hash");
+        own.add("signWithSignature(Signer,Hash,Address,Bytes[64])");
+        own.add("signedAtOf(Hash,Address)->UInt64");
+        own.add("signingKeyOf(Address)->Optional of Bytes[32]");
+        own.add("statusOf(Hash)->AgreementStatus");
+        own.add("storageLayout()->UInt64");
+        own.add("terminate(Signer,Hash,Reference)");
+        own.add("verify(Hash,Hash)->Verification");
+        own.add("withdrawConsent(Signer,Hash)");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Proposal and amendment ----
+
+    // propose: the caller must be one of the parties. The id is agreementIdOf(caller,
+    // reference).
+    public function propose(Signer caller, AgreementTerms t) changes storage, emits events {
+        open(caller.address, t, Nothing);
+    }
+
+    // amend: a new agreement naming an executed original, proposed by one of the original's
+    // parties; every original party must be a required party of the amendment.
+    public function amend(Signer caller, Hash original, AgreementTerms t)
+        changes storage, emits events
+    {
+        Agreement o = loadAgreement(original);
+        require statusAt(o) is Executed otherwise InvalidState;
+        require isParty(o, caller.address) otherwise NotAParty;
+        for each p in o.parties {
+            Boolean kept = false;
+            for each q in t.parties {
+                if q.account is p.account and q.required {
+                    kept = true;
+                }
+            }
+            require kept otherwise OriginalPartyOmitted;
+        }
+        open(caller.address, t, some(original));
+    }
+
+    // ---- Signing ----
+
+    // sign: the caller signs as the party it is.
+    public function sign(Signer caller, Hash id) changes storage, emits events {
+        recordSignature(id, caller.address, caller.address, false);
+    }
+
+    // sign_with_signature: anyone submits a party's Ed25519 signature over signDigestOf(id,
+    // party), made with the key the party registered here.
+    public function signWithSignature(Signer caller, Hash id, Address party,
+        Bytes[64] signature) changes storage, emits events
+    {
+        Optional of Bytes[32] key = signingKeys.get(party);
+        require key.isSome otherwise SigningKeyMissing;
+        require verifyEd25519(key.value, signDigestOf(id, party), signature)
+            otherwise InvalidSignature;
+        recordSignature(id, caller.address, party, true);
+    }
+
+    // The Ed25519 key whose signatures sign agreements for the caller; replacing or removing
+    // it voids every signature made with the old key that has not been submitted.
+    public function setSigningKey(Signer caller, Bytes[32] key) changes storage, emits events {
+        Bytes[32] blank;
+        require key is not blank otherwise InvalidInput;
+        signingKeys.put(caller.address, key);
+        Hash none;
+        emit SigningKeySet(Standard, ImplVersion, none, caller.address, nextSeq(), key, true);
+    }
+
+    public function removeSigningKey(Signer caller) changes storage, emits events {
+        Optional of Bytes[32] key = signingKeys.get(caller.address);
+        require key.isSome otherwise NotFound;
+        signingKeys.remove(caller.address);
+        Hash none;
+        emit SigningKeySet(Standard, ImplVersion, none, caller.address, nextSeq(), key.value,
+            false);
+    }
+
+    // ---- Termination ----
+
+    // terminate: the resolver ends the agreement by its resolution; a required party records
+    // its consent to end it for this reason, and the agreement ends when every required party
+    // has consented to the same reason. Either only as the termination rule allows.
+    public function terminate(Signer caller, Hash id, Reference reason)
+        changes storage, emits events
+    {
+        Agreement a = loadAgreement(id);
+        require statusAt(a) is Executed otherwise InvalidState;
+        Hash none;
+        require reason.digest is not none otherwise InvalidInput;
+        if a.resolver.isSome and caller.address is a.resolver.value {
+            finishTermination(id, a, caller.address, reason.digest, true);
+            return;
+        }
+        require isParty(a, caller.address) otherwise NotAParty;
+        require a.termination is not Resolution otherwise TerminationNotAllowed;
+        require isRequired(a, caller.address) otherwise TerminationNotAllowed;
+        consents.put(partyKey(id, caller.address), reason.digest);
+        emit TerminationConsented(Standard, ImplVersion, id, caller.address, nextSeq(),
+            reason.digest, true);
+        for each p in a.parties {
+            if p.required {
+                Optional of Hash given = consents.get(partyKey(id, p.account));
+                if not given.isSome {
+                    return;
+                }
+                if given.value is not reason.digest {
+                    return;
+                }
+            }
+        }
+        finishTermination(id, a, caller.address, reason.digest, false);
+    }
+
+    public function withdrawConsent(Signer caller, Hash id) changes storage, emits events {
+        Agreement a = loadAgreement(id);
+        require statusAt(a) is Executed otherwise InvalidState;
+        Hash key = partyKey(id, caller.address);
+        Optional of Hash given = consents.get(key);
+        require given.isSome otherwise NotFound;
+        consents.remove(key);
+        emit TerminationConsented(Standard, ImplVersion, id, caller.address, nextSeq(),
+            given.value, false);
+    }
+
+    // ---- Links ----
+
+    // link_escrow: a party links the ABS-007 escrow that carries the agreement's payment. The
+    // escrow must name this agreement, and its buyer and seller must be parties to it.
+    public function linkEscrow(Signer caller, Hash id, Address escrowContract, Hash escrowId)
+        changes storage, emits events, calls contracts
+    {
+        Agreement a = loadAgreement(id);
+        require statusAt(a) is Executed otherwise InvalidState;
+        require isParty(a, caller.address) otherwise NotAParty;
+        require not a.escrow.isSome otherwise AlreadyExists;
+        Address zero;
+        require escrowContract is not zero otherwise ZeroAddress;
+        require escrowContract is not Chain.contract otherwise InvalidInput;
+        Optional of Escrow found = try EscrowContract(escrowContract).escrowOf(escrowId);
+        require found.isSome otherwise NotFound;
+        Escrow e = found.value;
+        require e.agreement.isSome otherwise EscrowNotForAgreement;
+        require e.agreement.value is id otherwise EscrowNotForAgreement;
+        require isParty(a, e.buyer) otherwise EscrowNotForAgreement;
+        require isParty(a, e.seller) otherwise EscrowNotForAgreement;
+        EscrowLink link;
+        link.escrowContract = escrowContract;
+        link.escrow = escrowId;
+        a.escrow = some(link);
+        agreements.put(id, a);
+        emit AgreementEscrowLinked(Standard, ImplVersion, id, caller.address, nextSeq(),
+            escrowContract, escrowId);
+    }
+
+    // The resolver records the dispute it is hearing about an agreement that was executed;
+    // a later dispute replaces the earlier link.
+    public function linkDispute(Signer caller, Hash id, Hash dispute)
+        changes storage, emits events
+    {
+        Agreement a = loadAgreement(id);
+        require a.resolver.isSome otherwise Unauthorized;
+        require caller.address is a.resolver.value otherwise Unauthorized;
+        require a.executedAtMs.isSome otherwise InvalidState;
+        Hash none;
+        require dispute is not none otherwise InvalidInput;
+        a.dispute = some(dispute);
+        agreements.put(id, a);
+        emit DisputeLinked(Standard, ImplVersion, id, caller.address, nextSeq(), dispute);
+    }
+
+    // ---- Reads ----
+
+    public view function agreementIdOf(Address proposer, Hash reference) returns Hash {
+        AgreementKey k;
+        k.tag = "abs020.agreement";
+        k.chain = Chain.id;
+        k.service = Chain.contract;
+        k.proposer = proposer;
+        k.reference = reference;
+        return hashOf(k);
+    }
+
+    public view function agreementOf(Hash id) returns Agreement {
+        return loadAgreement(id);
+    }
+
+    // The status at the current block's protocol time.
+    public view function statusOf(Hash id) returns AgreementStatus {
+        return statusAt(loadAgreement(id));
+    }
+
+    // verify: whether a document hash is this agreement's, and the agreement's status.
+    public view function verify(Hash id, Hash documentHash) returns Verification {
+        Agreement a = loadAgreement(id);
+        Verification v;
+        v.matches = documentHash is a.documentHash;
+        v.status = statusAt(a);
+        v.inForce = v.status is Executed and Chain.protocolTime >= a.effectiveFromMs;
+        return v;
+    }
+
+    // The digest a party signs off chain to sign this agreement.
+    public view function signDigestOf(Hash id, Address party) returns Hash {
+        Agreement a = loadAgreement(id);
+        SignDigest d;
+        d.tag = "abs020.sign";
+        d.chain = Chain.id;
+        d.service = Chain.contract;
+        d.agreement = id;
+        d.documentHash = a.documentHash;
+        d.party = party;
+        return hashOf(d);
+    }
+
+    // When a party signed, in protocol time.
+    public view function signedAtOf(Hash id, Address party) returns UInt64 {
+        Optional of UInt64 found = signatures.get(partyKey(id, party));
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    // The reason a party has consented to terminate for.
+    public view function consentOf(Hash id, Address party) returns Hash {
+        Optional of Hash found = consents.get(partyKey(id, party));
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    public view function signingKeyOf(Address party) returns Optional of Bytes[32] {
+        return signingKeys.get(party);
+    }
+
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    // ---- Internals ----
+
+    private function open(Address proposer, AgreementTerms t, Optional of Hash amends)
+        changes storage, emits events
+    {
+        Hash none;
+        Address zero;
+        require t.reference is not none otherwise InvalidInput;
+        require t.document.digest is not none otherwise InvalidInput;
+        require t.parties.length >= 2 otherwise InvalidInput;
+        UInt8 required = 0;
+        UInt64 i = 0;
+        for each p in t.parties {
+            i = i + 1;
+            require p.account is not zero otherwise ZeroAddress;
+            require p.account is not Chain.contract otherwise InvalidInput;
+            require p.role is not none otherwise InvalidInput;
+            if p.required {
+                required = required + 1;
+            }
+            UInt64 j = 0;
+            for each other in t.parties {
+                j = j + 1;
+                if j > i {
+                    require p.account is not other.account otherwise AlreadyExists;
+                }
+            }
+        }
+        require required >= 1 otherwise InvalidInput;
+        Boolean proposerIsParty = false;
+        for each p in t.parties {
+            if p.account is proposer {
+                proposerIsParty = true;
+            }
+        }
+        require proposerIsParty otherwise NotAParty;
+        UInt64 now = Chain.protocolTime;
+        require t.signByMs > now otherwise InvalidInput;
+        require t.signByMs <= now + MaxSigningWindowMs otherwise InvalidInput;
+        if t.expiresAtMs.isSome {
+            require t.expiresAtMs.value >= t.signByMs otherwise InvalidInput;
+            require t.expiresAtMs.value > t.effectiveFromMs otherwise InvalidInput;
+        }
+        if t.termination is Mutual {
+            require not t.resolver.isSome otherwise InvalidInput;
+        } else {
+            require t.resolver.isSome otherwise InvalidInput;
+            Address r = t.resolver.value;
+            require r is not zero otherwise ZeroAddress;
+            require r is not Chain.contract otherwise InvalidInput;
+            for each p in t.parties {
+                require p.account is not r otherwise InvalidInput;
+            }
+        }
+        Hash id = agreementIdOf(proposer, t.reference);
+        require not agreements.contains(id) otherwise AlreadyExists;
+        Agreement a;
+        a.proposer = proposer;
+        a.reference = t.reference;
+        a.documentHash = t.document.digest;
+        a.parties = t.parties;
+        a.requiredSigners = required;
+        a.requiredSigned = 0;
+        a.signatures = 0;
+        a.proposedAtMs = now;
+        a.signByMs = t.signByMs;
+        a.effectiveFromMs = t.effectiveFromMs;
+        a.expiresAtMs = t.expiresAtMs;
+        a.executedAtMs = Nothing;
+        a.termination = t.termination;
+        a.resolver = t.resolver;
+        a.amends = amends;
+        a.amendedBy = Nothing;
+        a.escrow = Nothing;
+        a.dispute = Nothing;
+        a.terminationReason = Nothing;
+        a.stage = Draft;
+        agreements.put(id, a);
+        Hash original = none;
+        if amends.isSome {
+            original = amends.value;
+        }
+        emit AgreementProposed(Standard, ImplVersion, id, proposer, nextSeq(),
+            t.document.digest, original, UInt8(t.parties.length), required, t.signByMs);
+    }
+
+    // A party's signature; the last required one executes the agreement and, for an
+    // amendment, marks the original amended, provided the original is still executed.
+    private function recordSignature(Hash id, Address actor, Address party, Boolean byKey)
+        changes storage, emits events
+    {
+        Agreement a = loadAgreement(id);
+        require a.stage is Draft or a.stage is PartiallySigned otherwise InvalidState;
+        UInt64 now = Chain.protocolTime;
+        require now < a.signByMs otherwise Expired;
+        require isParty(a, party) otherwise NotAParty;
+        Hash key = partyKey(id, party);
+        require not signatures.contains(key) otherwise AlreadySigned;
+        signatures.put(key, now);
+        a.signatures = a.signatures + 1;
+        if isRequired(a, party) {
+            a.requiredSigned = a.requiredSigned + 1;
+        }
+        emit AgreementSigned(Standard, ImplVersion, id, actor, nextSeq(), party, byKey,
+            a.requiredSigned);
+        if a.requiredSigned < a.requiredSigners {
+            a.stage = PartiallySigned;
+            agreements.put(id, a);
+            return;
+        }
+        if a.amends.isSome {
+            Hash original = a.amends.value;
+            Agreement o = loadAgreement(original);
+            require statusAt(o) is Executed otherwise InvalidState;
+            o.stage = Amended;
+            o.amendedBy = some(id);
+            agreements.put(original, o);
+            emit AgreementAmended(Standard, ImplVersion, original, actor, nextSeq(), id);
+        }
+        a.stage = Executed;
+        a.executedAtMs = some(now);
+        agreements.put(id, a);
+        emit AgreementExecuted(Standard, ImplVersion, id, actor, nextSeq(), a.documentHash,
+            a.effectiveFromMs);
+    }
+
+    private function finishTermination(Hash id, Agreement a, Address actor, Hash reason,
+        Boolean byResolution) changes storage, emits events
+    {
+        if byResolution {
+            require a.termination is not Mutual otherwise TerminationNotAllowed;
+        }
+        a.stage = Terminated;
+        a.terminationReason = some(reason);
+        agreements.put(id, a);
+        emit AgreementTerminated(Standard, ImplVersion, id, actor, nextSeq(), reason,
+            byResolution);
+    }
+
+    private function statusAt(Agreement a) returns AgreementStatus {
+        UInt64 now = Chain.protocolTime;
+        if a.stage is Draft or a.stage is PartiallySigned {
+            if now >= a.signByMs {
+                return Elapsed;
+            }
+            return a.stage;
+        }
+        if a.stage is Executed and a.expiresAtMs.isSome {
+            if now >= a.expiresAtMs.value {
+                return Elapsed;
+            }
+        }
+        return a.stage;
+    }
+
+    private function isParty(Agreement a, Address account) returns Boolean {
+        for each p in a.parties {
+            if p.account is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function isRequired(Agreement a, Address account) returns Boolean {
+        for each p in a.parties {
+            if p.account is account {
+                return p.required;
+            }
+        }
+        return false;
+    }
+
+    private function loadAgreement(Hash id) returns Agreement {
+        Optional of Agreement found = agreements.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function partyKey(Hash agreement, Address party) returns Hash {
+        PartyKey k;
+        k.agreement = agreement;
+        k.party = party;
+        return hashOf(k);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

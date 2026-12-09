@@ -216,6 +216,17 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 19003 | `NothingToAllocate` | The revenue item holds no collection to allocate. |
 | 19004 | `RuleRetired` | The allocation rule is retired and takes no new assessments. |
 
+## ABS-020
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 20001 | `NotAParty` | The account is not a party to the agreement. |
+| 20002 | `AlreadySigned` | The party has already signed the agreement. |
+| 20003 | `OriginalPartyOmitted` | An amendment does not name every party of the original as a required party. |
+| 20004 | `TerminationNotAllowed` | The agreement's termination rule does not allow this termination. |
+| 20005 | `SigningKeyMissing` | The party has no signing key registered. |
+| 20006 | `EscrowNotForAgreement` | The escrow does not name the agreement, or its buyer and seller are not parties to it. |
+
 ## ABS-026
 
 | Code | Name | Meaning |
