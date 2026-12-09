@@ -1,0 +1,735 @@
+// Abs024Legislature: ABS-024, proposals and votes of one legislative body
+// (docs/abs/standards/ABS-024.md).
+//
+// The body is an ABS-014 institution, and its members and clerks hold roles on it in the ABS-015
+// permission engine. A clerk tables each proposal for a proposing member, with its text by hash,
+// its voting window, and its voting rule: the method, the quorum and the approval threshold in
+// basis points, and the eligible set with its size.
+//
+// Open ballots are recorded votes: each member, checked in ABS-015 when voting, casts one vote,
+// Yes, No or Abstain, and every vote is public. The member role must not be delegable, so no
+// seat votes twice.
+//
+// Secret ballots use commit and reveal. The eligible set is a Merkle root of one-time ballot
+// keys, one per member. A ballot proves its key is in the root, is signed by that key, and is
+// sealed; its nullifier, derived from the proposal and the key, admits one ballot per key. After
+// the window the seal is opened by its salt and counted. Arno offers no zero-knowledge proofs,
+// blind signatures or threshold encryption, so whoever builds the root can link keys to members,
+// and a voter can prove how it voted: this is secrecy from the public, not from the clerk, and
+// it does not resist coercion.
+//
+// Anyone closes a proposal once voting (and revealing) ends; the result follows from the tally
+// alone.
+contract Abs024Legislature {
+    version 0.2;
+    uses Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 24;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    constant FullBps = 10000;
+    constant MaxProof = 20;
+    constant PageSize = 16;
+    constant MaxVotingMs = 7776000000;
+    constant MaxRevealMs = 2592000000;
+
+    enum VotingMethod {
+        OpenBallot,
+        SecretBallot
+    }
+
+    enum Choice {
+        Yes,
+        No,
+        Abstain
+    }
+
+    // Pending is stored until the proposal is closed or withdrawn; statusOf derives Scheduled,
+    // Voting, Revealing and Closable from it and the clock.
+    enum ProposalStatus {
+        Pending,
+        Scheduled,
+        Voting,
+        Revealing,
+        Closable,
+        Passed,
+        Rejected,
+        Inquorate,
+        Withdrawn
+    }
+
+    // ABS-015, mirrored exactly: the call signature covers field and variant names.
+    enum RoleNamespace {
+        Institutional,
+        Administrative
+    }
+
+    interface PermissionEngine {
+        function hasPermission(Address account, Hash roleId, Hash resource) returns Boolean;
+        function role(Hash id) returns Role;
+    }
+
+    record Role {
+        Hash id;
+        Text max 64 name;
+        RoleNamespace namespace;
+        Hash adminRole;
+        Boolean critical;
+        Boolean delegable;
+        Boolean subDelegation;
+        UInt64 definedHeight;
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    record VotingConfig {
+        VotingMethod method;
+        // Of the eligible count, counted ballots needed for a valid vote.
+        UInt16 quorumBps;
+        // Yes must exceed this share of Yes and No together; abstentions count only to quorum.
+        UInt16 approvalBps;
+        // Open: a hash of the member list at tabling. Secret: the Merkle root of ballot keys.
+        Hash eligibleSet;
+        UInt32 eligibleCount;
+    }
+
+    record ProposalTerms {
+        // The clerk's reference, hashed; the id is derived from it.
+        Hash reference;
+        Reference title;
+        Hash textHash;
+        Address proposer;
+        VotingConfig config;
+        UInt64 opensAtMs;
+        UInt64 closesAtMs;
+        // Secret ballots: when revealing ends. Zero for open ballots.
+        UInt64 revealClosesAtMs;
+    }
+
+    record Proposal {
+        Hash reference;
+        Hash title;
+        Hash textHash;
+        Address proposer;
+        Address clerk;
+        VotingConfig config;
+        UInt64 opensAtMs;
+        UInt64 closesAtMs;
+        UInt64 revealClosesAtMs;
+        UInt32 yes;
+        UInt32 no;
+        UInt32 abstain;
+        // Secret ballots committed, revealed or not.
+        UInt32 committed;
+        ProposalStatus status;
+        UInt64 createdAtMs;
+        UInt64 closedAtMs;
+    }
+
+    record Tally {
+        UInt32 yes;
+        UInt32 no;
+        UInt32 abstain;
+        UInt32 counted;
+        UInt32 committed;
+        Boolean quorumMet;
+        Boolean approved;
+    }
+
+    record Outcome {
+        ProposalStatus status;
+        Tally tally;
+    }
+
+    record BallotTerms {
+        Bytes[32] key;
+        // The leaf's index in the tree; bit i set means the node at level i is a right child.
+        UInt32 position;
+        List of Hash max MaxProof path;
+        Hash seal;
+        // The key's signature over commitDigestOf(proposal, seal).
+        Bytes[64] signature;
+    }
+
+    record Ballot {
+        Hash seal;
+        Boolean revealed;
+        Choice choice;
+    }
+
+    record ProposalPage {
+        List of Hash max PageSize items;
+        UInt32 next;
+    }
+
+    record ProposalKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address legislature;
+        Hash reference;
+    }
+
+    record VoteKey {
+        Hash proposal;
+        Address voter;
+    }
+
+    record NullifierKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address legislature;
+        Hash proposal;
+        Bytes[32] key;
+    }
+
+    record MemberLeaf {
+        Text max 32 tag;
+        Bytes[32] key;
+    }
+
+    record MerkleNode {
+        Hash left;
+        Hash right;
+    }
+
+    record BallotSeal {
+        Text max 32 tag;
+        UInt32 chain;
+        Address legislature;
+        Hash proposal;
+        Hash nullifier;
+        Choice choice;
+        Hash salt;
+    }
+
+    record CommitDigest {
+        Text max 32 tag;
+        UInt32 chain;
+        Address legislature;
+        Hash proposal;
+        Hash seal;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be named here.";
+    error NotFound "ABS 9: No such proposal, vote or ballot.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The proposal's status does not allow this.";
+    error RoleMissing "ABS 100: The caller does not hold the required ABS-015 role.";
+    error NotAMember "ABS 24001: The account is not a member of the body.";
+    error AlreadyVoted "ABS 24002: This member or ballot key has already voted on the proposal.";
+    error VotingNotOpen "ABS 24003: The proposal is not open for this step now.";
+    error MethodMismatch "ABS 24004: The proposal uses the other voting method.";
+    error MembershipProofInvalid "ABS 24005: The ballot key is not in the proposal's eligible set.";
+    error BallotSignatureInvalid "ABS 24006: The ballot is not signed by its key.";
+    error RevealMismatch "ABS 24007: The choice and salt do not open the ballot's seal.";
+    error MemberRoleDelegable "ABS 24008: The member role must be defined in ABS-015 and not delegable.";
+
+    event ProposalCreated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address proposer, Hash title, Hash textHash, VotingMethod method,
+        UInt16 quorumBps, UInt16 approvalBps, Hash eligibleSet, UInt32 eligibleCount,
+        UInt64 opensAtMs, UInt64 closesAtMs, UInt64 revealClosesAtMs);
+    event VoteCast(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Choice choice);
+    event BallotCommitted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash nullifier, Hash seal);
+    event BallotRevealed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash nullifier, Choice choice);
+    event ProposalClosed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, ProposalStatus status, UInt32 yes, UInt32 no, UInt32 abstain,
+        UInt32 committed);
+    event ProposalWithdrawn(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash reason);
+
+    private Address permissions;
+    private Hash body;
+    private Map of Hash to Proposal proposals;
+    // Proposal ids in tabling order, from 1.
+    private Map of UInt32 to Hash order;
+    private UInt32 proposalCount;
+    private Map of Hash to Choice votes;
+    private Map of Hash to Ballot ballots;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    // The ABS-015 permission engine and the body's ABS-014 institution id, the resource its
+    // member and clerk roles are held on.
+    constructor(Signer caller, Address engineAddress, Hash bodyId) changes storage {
+        Address zero;
+        Hash none;
+        require engineAddress is not zero otherwise ZeroAddress;
+        require bodyId is not none otherwise InvalidInput;
+        permissions = engineAddress;
+        body = bodyId;
+        proposalCount = 0;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("ballotOf(Hash,Hash)->Ballot");
+        own.add("castVote(Signer,Hash,Choice)");
+        own.add("clerkRole()->Hash");
+        own.add("close(Signer,Hash)");
+        own.add("commitDigestOf(Hash,Hash)->Hash");
+        own.add("commitVote(Signer,Hash,BallotTerms)");
+        own.add("createProposal(Signer,ProposalTerms)");
+        own.add("history(UInt32)->ProposalPage");
+        own.add("leafOf(Bytes[32])->Hash");
+        own.add("legislativeBody()->Hash");
+        own.add("memberRole()->Hash");
+        own.add("nullifierOf(Hash,Bytes[32])->Hash");
+        own.add("permissionEngine()->Address");
+        own.add("proposalIdOf(Hash)->Hash");
+        own.add("proposalOf(Hash)->Proposal");
+        own.add("result(Hash)->Outcome");
+        own.add("revealVote(Signer,Hash,Hash,Choice,Hash)");
+        own.add("sealOf(Hash,Hash,Choice,Hash)->Hash");
+        own.add("statusOf(Hash)->ProposalStatus");
+        own.add("storageLayout()->UInt64");
+        own.add("tally(Hash)->Tally");
+        own.add("voteOf(Hash,Address)->Choice");
+        own.add("withdraw(Signer,Hash,Reference)");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Proposals (clerks) ----
+
+    // create_proposal: a clerk tables a member's proposal with its voting rule and window.
+    public function createProposal(Signer caller, ProposalTerms t)
+        changes storage, emits events, calls contracts
+    {
+        requireClerk(caller.address);
+        requireMemberRoleSafe();
+        Hash none;
+        Address zero;
+        require t.reference is not none otherwise InvalidInput;
+        require t.title.digest is not none otherwise InvalidInput;
+        require t.textHash is not none otherwise InvalidInput;
+        require t.proposer is not zero otherwise ZeroAddress;
+        require isMember(t.proposer) otherwise NotAMember;
+        VotingConfig c = t.config;
+        require c.quorumBps >= 1 and c.quorumBps <= FullBps otherwise InvalidInput;
+        require c.approvalBps >= 1 and c.approvalBps < FullBps otherwise InvalidInput;
+        require c.eligibleSet is not none otherwise InvalidInput;
+        require c.eligibleCount >= 1 otherwise InvalidInput;
+        UInt64 now = Chain.protocolTime;
+        require t.opensAtMs >= now otherwise InvalidInput;
+        require t.closesAtMs > t.opensAtMs otherwise InvalidInput;
+        require t.closesAtMs - t.opensAtMs <= MaxVotingMs otherwise InvalidInput;
+        if c.method is SecretBallot {
+            require t.revealClosesAtMs > t.closesAtMs otherwise InvalidInput;
+            require t.revealClosesAtMs - t.closesAtMs <= MaxRevealMs otherwise InvalidInput;
+        } else {
+            require t.revealClosesAtMs is 0 otherwise InvalidInput;
+        }
+        Hash id = proposalIdOf(t.reference);
+        require not proposals.contains(id) otherwise AlreadyExists;
+        Proposal p;
+        p.reference = t.reference;
+        p.title = t.title.digest;
+        p.textHash = t.textHash;
+        p.proposer = t.proposer;
+        p.clerk = caller.address;
+        p.config = c;
+        p.opensAtMs = t.opensAtMs;
+        p.closesAtMs = t.closesAtMs;
+        p.revealClosesAtMs = t.revealClosesAtMs;
+        p.yes = 0;
+        p.no = 0;
+        p.abstain = 0;
+        p.committed = 0;
+        p.status = Pending;
+        p.createdAtMs = now;
+        p.closedAtMs = 0;
+        proposals.put(id, p);
+        proposalCount = proposalCount + 1;
+        order.put(proposalCount, id);
+        emit ProposalCreated(Standard, ImplVersion, id, caller.address, nextSeq(), t.proposer,
+            t.title.digest, t.textHash, c.method, c.quorumBps, c.approvalBps, c.eligibleSet,
+            c.eligibleCount, t.opensAtMs, t.closesAtMs, t.revealClosesAtMs);
+    }
+
+    // A clerk withdraws a proposal before voting opens.
+    public function withdraw(Signer caller, Hash id, Reference reason)
+        changes storage, emits events, calls contracts
+    {
+        requireClerk(caller.address);
+        Proposal p = loadProposal(id);
+        require statusAt(p) is Scheduled otherwise InvalidState;
+        Hash none;
+        require reason.digest is not none otherwise InvalidInput;
+        p.status = Withdrawn;
+        p.closedAtMs = Chain.protocolTime;
+        proposals.put(id, p);
+        emit ProposalWithdrawn(Standard, ImplVersion, id, caller.address, nextSeq(),
+            reason.digest);
+    }
+
+    // ---- Open ballots (members) ----
+
+    // cast_vote: one recorded vote per member, checked in ABS-015 now.
+    public function castVote(Signer caller, Hash id, Choice choice)
+        changes storage, emits events, calls contracts
+    {
+        Proposal p = loadProposal(id);
+        require p.config.method is OpenBallot otherwise MethodMismatch;
+        require statusAt(p) is Voting otherwise VotingNotOpen;
+        require isMember(caller.address) otherwise NotAMember;
+        Hash key = voteKey(id, caller.address);
+        require not votes.contains(key) otherwise AlreadyVoted;
+        votes.put(key, choice);
+        p = count(p, choice);
+        proposals.put(id, p);
+        emit VoteCast(Standard, ImplVersion, id, caller.address, nextSeq(), choice);
+    }
+
+    // ---- Secret ballots (holders of a ballot key; any account may submit) ----
+
+    // commit_vote: a sealed ballot from a key in the eligible set, signed by that key.
+    public function commitVote(Signer caller, Hash id, BallotTerms b)
+        changes storage, emits events
+    {
+        Proposal p = loadProposal(id);
+        require p.config.method is SecretBallot otherwise MethodMismatch;
+        require statusAt(p) is Voting otherwise VotingNotOpen;
+        Hash none;
+        require b.seal is not none otherwise InvalidInput;
+        require rootOf(leafOf(b.key), b.position, b.path) is p.config.eligibleSet
+            otherwise MembershipProofInvalid;
+        require verifyEd25519(b.key, commitDigestOf(id, b.seal), b.signature)
+            otherwise BallotSignatureInvalid;
+        Hash nullifier = nullifierOf(id, b.key);
+        require not ballots.contains(nullifier) otherwise AlreadyVoted;
+        Ballot stored;
+        stored.seal = b.seal;
+        stored.revealed = false;
+        stored.choice = Abstain;
+        ballots.put(nullifier, stored);
+        p.committed = p.committed + 1;
+        proposals.put(id, p);
+        emit BallotCommitted(Standard, ImplVersion, id, caller.address, nextSeq(), nullifier,
+            b.seal);
+    }
+
+    // reveal_vote: anyone holding the salt opens a ballot after voting ends.
+    public function revealVote(Signer caller, Hash id, Hash nullifier, Choice choice, Hash salt)
+        changes storage, emits events
+    {
+        Proposal p = loadProposal(id);
+        require p.config.method is SecretBallot otherwise MethodMismatch;
+        require statusAt(p) is Revealing otherwise VotingNotOpen;
+        Optional of Ballot found = ballots.get(nullifier);
+        require found.isSome otherwise NotFound;
+        Ballot b = found.value;
+        require not b.revealed otherwise AlreadyExists;
+        require sealOf(id, nullifier, choice, salt) is b.seal otherwise RevealMismatch;
+        b.revealed = true;
+        b.choice = choice;
+        ballots.put(nullifier, b);
+        p = count(p, choice);
+        proposals.put(id, p);
+        emit BallotRevealed(Standard, ImplVersion, id, caller.address, nextSeq(), nullifier,
+            choice);
+    }
+
+    // ---- Closing (anyone) ----
+
+    // close: once voting, and for secret ballots revealing, has ended.
+    public function close(Signer caller, Hash id) changes storage, emits events {
+        Proposal p = loadProposal(id);
+        require statusAt(p) is Closable otherwise InvalidState;
+        Tally t = tallyOf(p);
+        if not t.quorumMet {
+            p.status = Inquorate;
+        } else if t.approved {
+            p.status = Passed;
+        } else {
+            p.status = Rejected;
+        }
+        p.closedAtMs = Chain.protocolTime;
+        proposals.put(id, p);
+        emit ProposalClosed(Standard, ImplVersion, id, caller.address, nextSeq(), p.status,
+            p.yes, p.no, p.abstain, p.committed);
+    }
+
+    // ---- Reads ----
+
+    public view function proposalIdOf(Hash reference) returns Hash {
+        ProposalKey k;
+        k.tag = "abs024.proposal";
+        k.chain = Chain.id;
+        k.legislature = Chain.contract;
+        k.reference = reference;
+        return hashOf(k);
+    }
+
+    // The leaf a member's ballot key takes in a secret ballot's eligible set.
+    public view function leafOf(Bytes[32] key) returns Hash {
+        MemberLeaf l;
+        l.tag = "abs024.leaf";
+        l.key = key;
+        return hashOf(l);
+    }
+
+    public view function nullifierOf(Hash id, Bytes[32] key) returns Hash {
+        NullifierKey k;
+        k.tag = "abs024.nullifier";
+        k.chain = Chain.id;
+        k.legislature = Chain.contract;
+        k.proposal = id;
+        k.key = key;
+        return hashOf(k);
+    }
+
+    public view function sealOf(Hash id, Hash nullifier, Choice choice, Hash salt) returns Hash {
+        BallotSeal s;
+        s.tag = "abs024.seal";
+        s.chain = Chain.id;
+        s.legislature = Chain.contract;
+        s.proposal = id;
+        s.nullifier = nullifier;
+        s.choice = choice;
+        s.salt = salt;
+        return hashOf(s);
+    }
+
+    // What a ballot key signs to commit a seal.
+    public view function commitDigestOf(Hash id, Hash seal) returns Hash {
+        CommitDigest d;
+        d.tag = "abs024.commit";
+        d.chain = Chain.id;
+        d.legislature = Chain.contract;
+        d.proposal = id;
+        d.seal = seal;
+        return hashOf(d);
+    }
+
+    public view function proposalOf(Hash id) returns Proposal {
+        return loadProposal(id);
+    }
+
+    public view function statusOf(Hash id) returns ProposalStatus {
+        return statusAt(loadProposal(id));
+    }
+
+    public view function tally(Hash id) returns Tally {
+        return tallyOf(loadProposal(id));
+    }
+
+    // result: the status and the tally; final once the proposal is closed.
+    public view function result(Hash id) returns Outcome {
+        Proposal p = loadProposal(id);
+        Outcome r;
+        r.status = statusAt(p);
+        r.tally = tallyOf(p);
+        return r;
+    }
+
+    public view function voteOf(Hash id, Address voter) returns Choice {
+        Optional of Choice found = votes.get(voteKey(id, voter));
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    public view function ballotOf(Hash id, Hash nullifier) returns Ballot {
+        loadProposal(id);
+        Optional of Ballot found = ballots.get(nullifier);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    // history: proposal ids in tabling order, from `cursor` (from 1).
+    public view function history(UInt32 cursor) returns ProposalPage {
+        require cursor >= 1 otherwise InvalidInput;
+        ProposalPage page;
+        UInt32 n = cursor;
+        while n <= proposalCount and page.items.length < PageSize at most 16 times {
+            page.items.add(order.get(n).value);
+            n = n + 1;
+        }
+        if n <= proposalCount {
+            page.next = n;
+        } else {
+            page.next = 0;
+        }
+        return page;
+    }
+
+    public view function memberRole() returns Hash {
+        return blake3("abs.role.legislature.member");
+    }
+
+    public view function clerkRole() returns Hash {
+        return blake3("abs.role.legislature.clerk");
+    }
+
+    public view function legislativeBody() returns Hash {
+        return body;
+    }
+
+    public view function permissionEngine() returns Address {
+        return permissions;
+    }
+
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    // ---- Internals ----
+
+    private function count(Proposal p, Choice choice) returns Proposal {
+        if choice is Yes {
+            p.yes = p.yes + 1;
+        } else if choice is No {
+            p.no = p.no + 1;
+        } else {
+            p.abstain = p.abstain + 1;
+        }
+        return p;
+    }
+
+    private function tallyOf(Proposal p) returns Tally {
+        Tally t;
+        t.yes = p.yes;
+        t.no = p.no;
+        t.abstain = p.abstain;
+        t.counted = p.yes + p.no + p.abstain;
+        t.committed = p.committed;
+        t.quorumMet = UInt64(t.counted) * FullBps
+            >= UInt64(p.config.quorumBps) * UInt64(p.config.eligibleCount);
+        t.approved = UInt64(p.yes) * FullBps
+            > UInt64(p.config.approvalBps) * (UInt64(p.yes) + UInt64(p.no));
+        return t;
+    }
+
+    private function statusAt(Proposal p) returns ProposalStatus {
+        if p.status is not Pending {
+            return p.status;
+        }
+        UInt64 now = Chain.protocolTime;
+        if now < p.opensAtMs {
+            return Scheduled;
+        }
+        if now < p.closesAtMs {
+            return Voting;
+        }
+        if p.config.method is SecretBallot and now < p.revealClosesAtMs {
+            return Revealing;
+        }
+        return Closable;
+    }
+
+    // The root reached from `leaf` by the path; zero if the position does not fit the path.
+    private function rootOf(Hash leaf, UInt32 position, List of Hash max MaxProof path)
+        returns Hash
+    {
+        Hash node = leaf;
+        UInt32 at = position;
+        for each sibling in path {
+            MerkleNode n;
+            if at mod 2 is 0 {
+                n.left = node;
+                n.right = sibling;
+            } else {
+                n.left = sibling;
+                n.right = node;
+            }
+            node = hashOf(n);
+            at = at div 2;
+        }
+        Hash none;
+        if at is not 0 {
+            return none;
+        }
+        return node;
+    }
+
+    private function isMember(Address account) returns Boolean calls contracts {
+        return PermissionEngine(permissions).hasPermission(account, memberRole(), body);
+    }
+
+    private function requireClerk(Address caller) calls contracts {
+        Boolean holds = PermissionEngine(permissions).hasPermission(caller, clerkRole(), body);
+        require holds otherwise RoleMissing;
+    }
+
+    // A delegable member role would let a seat vote twice: once itself and once by delegate.
+    private function requireMemberRoleSafe() calls contracts {
+        Optional of Role found = try PermissionEngine(permissions).role(memberRole());
+        require found.isSome otherwise MemberRoleDelegable;
+        Role r = found.value;
+        require not r.delegable otherwise MemberRoleDelegable;
+    }
+
+    private function loadProposal(Hash id) returns Proposal {
+        Optional of Proposal found = proposals.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function voteKey(Hash id, Address voter) returns Hash {
+        VoteKey k;
+        k.proposal = id;
+        k.voter = voter;
+        return hashOf(k);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}

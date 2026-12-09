@@ -758,6 +758,54 @@ owner = "abs-023"
 meaning = "A business keeps at least one authorised signer."
 
 [[error]]
+code = 24001
+name = "NotAMember"
+owner = "abs-024"
+meaning = "The account is not a member of the body."
+
+[[error]]
+code = 24002
+name = "AlreadyVoted"
+owner = "abs-024"
+meaning = "This member or ballot key has already voted on the proposal."
+
+[[error]]
+code = 24003
+name = "VotingNotOpen"
+owner = "abs-024"
+meaning = "The proposal is not open for this step now."
+
+[[error]]
+code = 24004
+name = "MethodMismatch"
+owner = "abs-024"
+meaning = "The proposal uses the other voting method."
+
+[[error]]
+code = 24005
+name = "MembershipProofInvalid"
+owner = "abs-024"
+meaning = "The ballot key is not in the proposal's eligible set."
+
+[[error]]
+code = 24006
+name = "BallotSignatureInvalid"
+owner = "abs-024"
+meaning = "The ballot is not signed by its key."
+
+[[error]]
+code = 24007
+name = "RevealMismatch"
+owner = "abs-024"
+meaning = "The choice and salt do not open the ballot's seal."
+
+[[error]]
+code = 24008
+name = "MemberRoleDelegable"
+owner = "abs-024"
+meaning = "The member role must be defined in ABS-015 and not delegable."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"

@@ -264,6 +264,19 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 23006 | `NotASigner` | The account is not an authorised signer of the business. |
 | 23007 | `LastSigner` | A business keeps at least one authorised signer. |
 
+## ABS-024
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 24001 | `NotAMember` | The account is not a member of the body. |
+| 24002 | `AlreadyVoted` | This member or ballot key has already voted on the proposal. |
+| 24003 | `VotingNotOpen` | The proposal is not open for this step now. |
+| 24004 | `MethodMismatch` | The proposal uses the other voting method. |
+| 24005 | `MembershipProofInvalid` | The ballot key is not in the proposal's eligible set. |
+| 24006 | `BallotSignatureInvalid` | The ballot is not signed by its key. |
+| 24007 | `RevealMismatch` | The choice and salt do not open the ballot's seal. |
+| 24008 | `MemberRoleDelegable` | The member role must be defined in ABS-015 and not delegable. |
+
 ## ABS-026
 
 | Code | Name | Meaning |
