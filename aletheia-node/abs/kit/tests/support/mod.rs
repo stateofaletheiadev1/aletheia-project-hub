@@ -23,7 +23,24 @@ pub(crate) const CHAIN_ID: u32 = 7771;
 
 /// A funded devnet with `accounts` accounts, running protocol version 4 from height 2.
 pub(crate) fn upgraded(accounts: usize) -> Devnet {
-    let mut net = Devnet::new(accounts, 100 * ONE_AEY, 1_000_000_000 * ONE_ALNT);
+    upgrade(Devnet::new(
+        accounts,
+        100 * ONE_AEY,
+        1_000_000_000 * ONE_ALNT,
+    ))
+}
+
+/// As `upgraded`, with `extra` appended to the genesis file (a `[monetary]` section, say).
+pub(crate) fn upgraded_with_genesis(accounts: usize, extra: &str) -> Devnet {
+    upgrade(Devnet::with_genesis_extra(
+        accounts,
+        100 * ONE_AEY,
+        1_000_000_000 * ONE_ALNT,
+        extra,
+    ))
+}
+
+fn upgrade(mut net: Devnet) -> Devnet {
     net.schedule_upgrade(2, 2);
     net.schedule_upgrade(3, 2);
     net.schedule_upgrade(4, 2);
@@ -59,6 +76,18 @@ pub(crate) fn submit(net: &mut Devnet, from: usize, payload: Payload) -> Receipt
     let tx = signed(net, from, payload);
     let (_, executed) = net.produce(vec![tx]).expect("the block is valid");
     executed.receipts[0].clone()
+}
+
+/// As `submit`; also the transaction's id, which a native operation is known by.
+pub(crate) fn submit_with_id(
+    net: &mut Devnet,
+    from: usize,
+    payload: Payload,
+) -> (Receipt, [u8; 32]) {
+    let tx = signed(net, from, payload);
+    let id = *tx.body.tx_id(&net.network).hash().as_bytes();
+    let (_, executed) = net.produce(vec![tx]).expect("the block is valid");
+    (executed.receipts[0].clone(), id)
 }
 
 fn contract_call(contract: Address, routine: &str, args: Vec<u8>) -> Payload {
