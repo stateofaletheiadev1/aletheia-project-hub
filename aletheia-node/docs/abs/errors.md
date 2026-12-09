@@ -252,6 +252,18 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 22006 | `InterestNotCurrent` | The interest has been transferred or discharged, or its term has ended. |
 | 22007 | `ParcelRetired` | The parcel is retired and takes no new properties. |
 
+## ABS-023
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 23001 | `NameTaken` | Another business not dissolved has this registered name. |
+| 23002 | `ChangeNotFiled` | No current authorised signer of the business has filed this change. |
+| 23003 | `RegistrarInvolved` | A registrar cannot record a change to a business it signs for. |
+| 23004 | `LicenceInvalid` | The document is not a licence or permit in force in the document register. |
+| 23005 | `BusinessDissolved` | The business is dissolved. |
+| 23006 | `NotASigner` | The account is not an authorised signer of the business. |
+| 23007 | `LastSigner` | A business keeps at least one authorised signer. |
+
 ## ABS-026
 
 | Code | Name | Meaning |

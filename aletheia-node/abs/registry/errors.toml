@@ -716,6 +716,48 @@ owner = "abs-022"
 meaning = "The parcel is retired and takes no new properties."
 
 [[error]]
+code = 23001
+name = "NameTaken"
+owner = "abs-023"
+meaning = "Another business not dissolved has this registered name."
+
+[[error]]
+code = 23002
+name = "ChangeNotFiled"
+owner = "abs-023"
+meaning = "No current authorised signer of the business has filed this change."
+
+[[error]]
+code = 23003
+name = "RegistrarInvolved"
+owner = "abs-023"
+meaning = "A registrar cannot record a change to a business it signs for."
+
+[[error]]
+code = 23004
+name = "LicenceInvalid"
+owner = "abs-023"
+meaning = "The document is not a licence or permit in force in the document register."
+
+[[error]]
+code = 23005
+name = "BusinessDissolved"
+owner = "abs-023"
+meaning = "The business is dissolved."
+
+[[error]]
+code = 23006
+name = "NotASigner"
+owner = "abs-023"
+meaning = "The account is not an authorised signer of the business."
+
+[[error]]
+code = 23007
+name = "LastSigner"
+owner = "abs-023"
+meaning = "A business keeps at least one authorised signer."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"

@@ -1,0 +1,849 @@
+// Abs023BusinessRegistry: ABS-023, the register of businesses (docs/abs/standards/ABS-023.md).
+//
+// The business registration authority, an ABS-014 institution, registers each business with its
+// registered name, legal form, incorporation instrument, a hash commitment to its officers (no
+// names on chain) and the accounts authorised to act for it. Only the authority's registrars
+// record changes, and no registrar records a change to a business it signs for. A change the
+// business asks for, an amendment or a change of signers, must first be filed by one of its
+// current authorised signers, for exactly those terms; the registrar then records it. Licences
+// are ABS-016 documents, read from the document register named at deployment and linked only
+// while they are licences or permits in force. The authority suspends, reinstates, puts into
+// liquidation and dissolves businesses on its own instruments. Registered names are unique
+// among businesses not dissolved. Every change is appended to the business's history.
+contract Abs023BusinessRegistry {
+    version 0.2;
+    uses Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 23;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    constant MaxSigners = 16;
+    constant MaxLicences = 32;
+    constant PageSize = 16;
+
+    // Suspended is named Halted because ABS-016's document status, mirrored below, has a
+    // Suspended variant and Arno has one namespace for them.
+    enum BusinessStatus {
+        Active,
+        Halted,
+        InLiquidation,
+        Dissolved
+    }
+
+    enum AmendField {
+        RegisteredName,
+        LegalForm,
+        Incorporation,
+        Officers
+    }
+
+    // Event names share the variants' namespace, hence the nouns.
+    enum HistoryKind {
+        Registration,
+        NameAlteration,
+        FormAlteration,
+        IncorporationAlteration,
+        OfficersAlteration,
+        SignerAddition,
+        SignerRemoval,
+        LicenceLink,
+        LicenceUnlink,
+        Halt,
+        Reinstatement,
+        Liquidation,
+        Dissolution
+    }
+
+    // ABS-016, mirrored exactly: the call signature covers field and variant names.
+    enum DocumentKind {
+        Certificate,
+        Licence,
+        Permit,
+        Notice,
+        Record,
+        Other
+    }
+
+    enum DocumentStatus {
+        Valid,
+        Superseded,
+        Suspended,
+        Revoked
+    }
+
+    interface InstitutionRegistry {
+        function isRepresentative(Hash id, Address account, Hash role) returns Boolean;
+    }
+
+    interface DocumentRegister {
+        function document(Hash id) returns Document;
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    record Document {
+        Hash id;
+        Hash issuer;
+        DocumentKind kind;
+        Hash typeCode;
+        Hash contentHash;
+        Optional of Hash subjectCommitment;
+        UInt64 issuedAtMs;
+        UInt64 validFromMs;
+        Optional of UInt64 validToMs;
+        DocumentStatus status;
+        UInt32 revision;
+        Hash root;
+        Optional of Hash previousVersion;
+        Optional of Hash supersededBy;
+        Reference schema;
+        UInt16 reasonCode;
+        UInt64 changedAtMs;
+    }
+
+    record BusinessTerms {
+        // The authority's registration number, hashed; the id is derived from it.
+        Hash reference;
+        Text max 160 name;
+        // blake3 of the legal form's code, such as "abs.form.private-limited".
+        Hash legalForm;
+        Reference incorporation;
+        // A salted hash commitment to the directors and representatives.
+        Hash officers;
+        List of Address max MaxSigners signers;
+    }
+
+    record Business {
+        Hash reference;
+        Text max 160 name;
+        Hash legalForm;
+        Hash incorporation;
+        Hash officers;
+        List of Address max MaxSigners signers;
+        List of Hash max MaxLicences licences;
+        BusinessStatus status;
+        // Amendments recorded.
+        UInt32 revision;
+        UInt32 history;
+        UInt64 registeredAtMs;
+        UInt64 changedAtMs;
+    }
+
+    record AmendmentTerms {
+        AmendField field;
+        // The new value; zero for a new registered name.
+        Hash value;
+        // The new registered name; empty for every other field.
+        Text max 160 name;
+        Reference instrument;
+    }
+
+    record SignerTerms {
+        Address account;
+        Reference instrument;
+    }
+
+    record Filing {
+        Hash business;
+        Address filer;
+        UInt64 filedAtMs;
+    }
+
+    record Standing {
+        BusinessStatus status;
+        Boolean inGoodStanding;
+        Text max 160 name;
+        UInt32 revision;
+        UInt16 signers;
+        UInt16 licences;
+    }
+
+    record HistoryEntry {
+        HistoryKind kind;
+        // The new value, the name's key, or the licence; zero for signer and status entries.
+        Hash detail;
+        // The signer added or removed; zero otherwise.
+        Address account;
+        Hash instrument;
+        Address actor;
+        UInt64 atMs;
+    }
+
+    record HistoryPage {
+        List of HistoryEntry max PageSize items;
+        UInt32 next;
+    }
+
+    record BusinessKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address registry;
+        Hash reference;
+    }
+
+    record NameKey {
+        Text max 32 tag;
+        Text max 160 name;
+    }
+
+    record SubjectKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address registry;
+        Hash target;
+        Hash detail;
+    }
+
+    record HistoryKey {
+        Hash business;
+        UInt32 n;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be named here.";
+    error NotFound "ABS 9: No such business, filing or history entry.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The business's status does not allow this.";
+    error LimitExceeded "ABS 14: Too many signers or licences.";
+    error RoleMissing "ABS 100: The caller does not hold the required ABS-014 role.";
+    error NameTaken "ABS 23001: Another business not dissolved has this registered name.";
+    error ChangeNotFiled "ABS 23002: No current authorised signer of the business has filed this change.";
+    error RegistrarInvolved "ABS 23003: A registrar cannot record a change to a business it signs for.";
+    error LicenceInvalid "ABS 23004: The document is not a licence or permit in force in the document register.";
+    error BusinessDissolved "ABS 23005: The business is dissolved.";
+    error NotASigner "ABS 23006: The account is not an authorised signer of the business.";
+    error LastSigner "ABS 23007: A business keeps at least one authorised signer.";
+
+    event BusinessRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash name, Hash legalForm, Hash incorporation, Hash officers, UInt8 signers);
+    event BusinessAmended(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, AmendField field, Hash value, Hash instrument, UInt32 revision);
+    event SignerAdded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Address account, Hash instrument);
+    event SignerRemoved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Address account, Hash instrument);
+    event LicenceLinked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash licence, Hash issuer);
+    event LicenceUnlinked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash licence, Hash instrument);
+    event StatusChanged(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, BusinessStatus previous, BusinessStatus status, Hash basis);
+    event ChangeFiled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Hash change, Boolean filed);
+
+    private Address institutions;
+    private Hash authority;
+    private Address documents;
+    private Map of Hash to Business businesses;
+    // The business holding each registered name, by the name's key.
+    private Map of Hash to Hash names;
+    private Map of Hash to Filing filings;
+    private Map of Hash to HistoryEntry history;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    // The ABS-014 registry, the business registration authority's institution id, and the
+    // ABS-016 document register that issues licences.
+    constructor(Signer caller, Address registryAddress, Hash authorityId,
+        Address documentsAddress) changes storage
+    {
+        Address zero;
+        Hash none;
+        require registryAddress is not zero otherwise ZeroAddress;
+        require documentsAddress is not zero otherwise ZeroAddress;
+        require authorityId is not none otherwise InvalidInput;
+        institutions = registryAddress;
+        authority = authorityId;
+        documents = documentsAddress;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("addSigner(Signer,Hash,SignerTerms)");
+        own.add("amend(Signer,Hash,AmendmentTerms)");
+        own.add("amendmentIdOf(Hash,AmendmentTerms)->Hash");
+        own.add("businessIdOf(Hash)->Hash");
+        own.add("businessOf(Hash)->Business");
+        own.add("dissolve(Signer,Hash,Reference)");
+        own.add("documentRegister()->Address");
+        own.add("fileChange(Signer,Hash,Hash)");
+        own.add("filingOf(Hash)->Filing");
+        own.add("historyOf(Hash,UInt32)->HistoryPage");
+        own.add("institutionRegistry()->Address");
+        own.add("isSigner(Hash,Address)->Boolean");
+        own.add("linkLicence(Signer,Hash,Hash)");
+        own.add("liquidate(Signer,Hash,Reference)");
+        own.add("nameHolder(Text max 160)->Hash");
+        own.add("registerBusiness(Signer,BusinessTerms)");
+        own.add("registrarRole()->Hash");
+        own.add("registryAuthority()->Hash");
+        own.add("reinstate(Signer,Hash,Reference)");
+        own.add("removeSigner(Signer,Hash,SignerTerms)");
+        own.add("signerChangeIdOf(Hash,SignerTerms,Boolean)->Hash");
+        own.add("storageLayout()->UInt64");
+        own.add("suspend(Signer,Hash,Reference)");
+        own.add("unlinkLicence(Signer,Hash,Hash,Reference)");
+        own.add("verify(Hash)->Standing");
+        own.add("withdrawFiling(Signer,Hash,Hash)");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Registration (registrars) ----
+
+    // register_business: the name must be free among businesses not dissolved.
+    public function registerBusiness(Signer caller, BusinessTerms t)
+        changes storage, emits events, calls contracts
+    {
+        requireRegistrar(caller.address);
+        Hash none;
+        require t.reference is not none otherwise InvalidInput;
+        require t.name.length > 0 otherwise InvalidInput;
+        require t.legalForm is not none otherwise InvalidInput;
+        require t.incorporation.digest is not none otherwise InvalidInput;
+        require t.officers is not none otherwise InvalidInput;
+        require t.signers.length >= 1 otherwise InvalidInput;
+        UInt64 i = 0;
+        for each s in t.signers {
+            i = i + 1;
+            checkSigner(s, caller.address);
+            UInt64 j = 0;
+            for each other in t.signers {
+                j = j + 1;
+                if j > i {
+                    require s is not other otherwise AlreadyExists;
+                }
+            }
+        }
+        Hash id = businessIdOf(t.reference);
+        require not businesses.contains(id) otherwise AlreadyExists;
+        Hash key = nameKey(t.name);
+        require not names.contains(key) otherwise NameTaken;
+        UInt64 now = Chain.protocolTime;
+        Business b;
+        b.reference = t.reference;
+        b.name = t.name;
+        b.legalForm = t.legalForm;
+        b.incorporation = t.incorporation.digest;
+        b.officers = t.officers;
+        b.signers = t.signers;
+        b.status = Active;
+        b.revision = 0;
+        b.history = 0;
+        b.registeredAtMs = now;
+        b.changedAtMs = now;
+        names.put(key, id);
+        Address zero;
+        b = appendHistory(id, b, Registration, key, zero, t.incorporation.digest,
+            caller.address);
+        businesses.put(id, b);
+        emit BusinessRegistered(Standard, ImplVersion, id, caller.address, nextSeq(), key,
+            t.legalForm, t.incorporation.digest, t.officers, UInt8(t.signers.length));
+    }
+
+    // ---- Filings (authorised signers) ----
+
+    // An authorised signer files a change by its id: amendmentIdOf or signerChangeIdOf.
+    public function fileChange(Signer caller, Hash business, Hash change)
+        changes storage, emits events
+    {
+        Business b = loadBusiness(business);
+        require b.status is not Dissolved otherwise BusinessDissolved;
+        require contains(b.signers, caller.address) otherwise NotASigner;
+        Hash none;
+        require change is not none otherwise InvalidInput;
+        require not filings.contains(change) otherwise AlreadyExists;
+        Filing f;
+        f.business = business;
+        f.filer = caller.address;
+        f.filedAtMs = Chain.protocolTime;
+        filings.put(change, f);
+        emit ChangeFiled(Standard, ImplVersion, business, caller.address, nextSeq(), change,
+            true);
+    }
+
+    // Any current authorised signer withdraws a filing not yet recorded.
+    public function withdrawFiling(Signer caller, Hash business, Hash change)
+        changes storage, emits events
+    {
+        Business b = loadBusiness(business);
+        require contains(b.signers, caller.address) otherwise NotASigner;
+        Optional of Filing found = filings.get(change);
+        require found.isSome otherwise NotFound;
+        Filing f = found.value;
+        require f.business is business otherwise NotFound;
+        filings.remove(change);
+        emit ChangeFiled(Standard, ImplVersion, business, caller.address, nextSeq(), change,
+            false);
+    }
+
+    // ---- Changes the business filed (registrars) ----
+
+    // amend: a new registered name, legal form, incorporation instrument or officers
+    // commitment.
+    public function amend(Signer caller, Hash business, AmendmentTerms t)
+        changes storage, emits events, calls contracts
+    {
+        Business b = loadForChange(caller.address, business);
+        Hash none;
+        require t.instrument.digest is not none otherwise InvalidInput;
+        Hash value = t.value;
+        HistoryKind kind = OfficersAlteration;
+        if t.field is RegisteredName {
+            require t.name.length > 0 otherwise InvalidInput;
+            require t.value is none otherwise InvalidInput;
+            Hash key = nameKey(t.name);
+            Optional of Hash holder = names.get(key);
+            if holder.isSome {
+                require holder.value is not business otherwise InvalidInput;
+            }
+            require not holder.isSome otherwise NameTaken;
+            names.remove(nameKey(b.name));
+            names.put(key, business);
+            b.name = t.name;
+            value = key;
+            kind = NameAlteration;
+        } else {
+            require t.name.length is 0 otherwise InvalidInput;
+            require t.value is not none otherwise InvalidInput;
+            if t.field is LegalForm {
+                require t.value is not b.legalForm otherwise InvalidInput;
+                b.legalForm = t.value;
+                kind = FormAlteration;
+            } else if t.field is Incorporation {
+                require t.value is not b.incorporation otherwise InvalidInput;
+                b.incorporation = t.value;
+                kind = IncorporationAlteration;
+            } else {
+                require t.value is not b.officers otherwise InvalidInput;
+                b.officers = t.value;
+            }
+        }
+        consumeFiling(business, b, amendmentIdOf(business, t));
+        b.revision = b.revision + 1;
+        Address zero;
+        b = appendHistory(business, b, kind, value, zero, t.instrument.digest, caller.address);
+        businesses.put(business, b);
+        emit BusinessAmended(Standard, ImplVersion, business, caller.address, nextSeq(),
+            t.field, value, t.instrument.digest, b.revision);
+    }
+
+    public function addSigner(Signer caller, Hash business, SignerTerms t)
+        changes storage, emits events, calls contracts
+    {
+        Business b = loadForChange(caller.address, business);
+        Hash none;
+        require t.instrument.digest is not none otherwise InvalidInput;
+        checkSigner(t.account, caller.address);
+        require not contains(b.signers, t.account) otherwise AlreadyExists;
+        require b.signers.length < MaxSigners otherwise LimitExceeded;
+        consumeFiling(business, b, signerChangeIdOf(business, t, true));
+        b.signers.add(t.account);
+        b = appendHistory(business, b, SignerAddition, none, t.account, t.instrument.digest,
+            caller.address);
+        businesses.put(business, b);
+        emit SignerAdded(Standard, ImplVersion, business, caller.address, nextSeq(), t.account,
+            t.instrument.digest);
+    }
+
+    public function removeSigner(Signer caller, Hash business, SignerTerms t)
+        changes storage, emits events, calls contracts
+    {
+        Business b = loadForChange(caller.address, business);
+        Hash none;
+        require t.instrument.digest is not none otherwise InvalidInput;
+        require contains(b.signers, t.account) otherwise NotASigner;
+        require b.signers.length > 1 otherwise LastSigner;
+        consumeFiling(business, b, signerChangeIdOf(business, t, false));
+        List of Address max MaxSigners kept;
+        for each s in b.signers {
+            if s is not t.account {
+                kept.add(s);
+            }
+        }
+        b.signers = kept;
+        b = appendHistory(business, b, SignerRemoval, none, t.account, t.instrument.digest,
+            caller.address);
+        businesses.put(business, b);
+        emit SignerRemoved(Standard, ImplVersion, business, caller.address, nextSeq(),
+            t.account, t.instrument.digest);
+    }
+
+    // ---- Licences (registrars) ----
+
+    // link_licence: an ABS-016 licence or permit, valid and in force now.
+    public function linkLicence(Signer caller, Hash business, Hash licence)
+        changes storage, emits events, calls contracts
+    {
+        requireRegistrar(caller.address);
+        Business b = loadBusiness(business);
+        require b.status is Active otherwise InvalidState;
+        require not contains(b.signers, caller.address) otherwise RegistrarInvolved;
+        Hash none;
+        require licence is not none otherwise InvalidInput;
+        require not containsHash(b.licences, licence) otherwise AlreadyExists;
+        require b.licences.length < MaxLicences otherwise LimitExceeded;
+        Optional of Document found = try DocumentRegister(documents).document(licence);
+        require found.isSome otherwise LicenceInvalid;
+        Document d = found.value;
+        require d.kind is Licence or d.kind is Permit otherwise LicenceInvalid;
+        require d.status is Valid otherwise LicenceInvalid;
+        UInt64 now = Chain.protocolTime;
+        require now >= d.validFromMs otherwise LicenceInvalid;
+        if d.validToMs.isSome {
+            require now < d.validToMs.value otherwise LicenceInvalid;
+        }
+        b.licences.add(licence);
+        Address zero;
+        b = appendHistory(business, b, LicenceLink, licence, zero, d.contentHash,
+            caller.address);
+        businesses.put(business, b);
+        emit LicenceLinked(Standard, ImplVersion, business, caller.address, nextSeq(), licence,
+            d.issuer);
+    }
+
+    public function unlinkLicence(Signer caller, Hash business, Hash licence,
+        Reference instrument) changes storage, emits events, calls contracts
+    {
+        requireRegistrar(caller.address);
+        Business b = loadBusiness(business);
+        require not contains(b.signers, caller.address) otherwise RegistrarInvolved;
+        require containsHash(b.licences, licence) otherwise NotFound;
+        Hash none;
+        require instrument.digest is not none otherwise InvalidInput;
+        List of Hash max MaxLicences kept;
+        for each l in b.licences {
+            if l is not licence {
+                kept.add(l);
+            }
+        }
+        b.licences = kept;
+        Address zero;
+        b = appendHistory(business, b, LicenceUnlink, licence, zero, instrument.digest,
+            caller.address);
+        businesses.put(business, b);
+        emit LicenceUnlinked(Standard, ImplVersion, business, caller.address, nextSeq(),
+            licence, instrument.digest);
+    }
+
+    // ---- Status (registrars, on the authority's instruments) ----
+
+    public function suspend(Signer caller, Hash business, Reference basis)
+        changes storage, emits events, calls contracts
+    {
+        Business b = loadForStatus(caller.address, business, basis);
+        require b.status is Active otherwise InvalidState;
+        setStatus(business, b, Halted, Halt, basis, caller.address);
+    }
+
+    public function reinstate(Signer caller, Hash business, Reference basis)
+        changes storage, emits events, calls contracts
+    {
+        Business b = loadForStatus(caller.address, business, basis);
+        require b.status is Halted otherwise InvalidState;
+        setStatus(business, b, Active, Reinstatement, basis, caller.address);
+    }
+
+    public function liquidate(Signer caller, Hash business, Reference basis)
+        changes storage, emits events, calls contracts
+    {
+        Business b = loadForStatus(caller.address, business, basis);
+        require b.status is Active or b.status is Halted otherwise InvalidState;
+        setStatus(business, b, InLiquidation, Liquidation, basis, caller.address);
+    }
+
+    // dissolve: final; the registered name becomes free.
+    public function dissolve(Signer caller, Hash business, Reference basis)
+        changes storage, emits events, calls contracts
+    {
+        Business b = loadForStatus(caller.address, business, basis);
+        names.remove(nameKey(b.name));
+        setStatus(business, b, Dissolved, Dissolution, basis, caller.address);
+    }
+
+    // ---- Reads ----
+
+    public view function businessIdOf(Hash reference) returns Hash {
+        BusinessKey k;
+        k.tag = "abs023.business";
+        k.chain = Chain.id;
+        k.registry = Chain.contract;
+        k.reference = reference;
+        return hashOf(k);
+    }
+
+    // What an authorised signer files for an amendment.
+    public view function amendmentIdOf(Hash business, AmendmentTerms t) returns Hash {
+        return subjectOf("abs023.amendment", business, hashOf(t));
+    }
+
+    // What an authorised signer files to add (`adding`) or remove a signer.
+    public view function signerChangeIdOf(Hash business, SignerTerms t, Boolean adding)
+        returns Hash
+    {
+        if adding {
+            return subjectOf("abs023.signer.add", business, hashOf(t));
+        }
+        return subjectOf("abs023.signer.remove", business, hashOf(t));
+    }
+
+    public view function businessOf(Hash business) returns Business {
+        return loadBusiness(business);
+    }
+
+    // verify: the business's status; in good standing only while active.
+    public view function verify(Hash business) returns Standing {
+        Business b = loadBusiness(business);
+        Standing s;
+        s.status = b.status;
+        s.inGoodStanding = b.status is Active;
+        s.name = b.name;
+        s.revision = b.revision;
+        s.signers = UInt16(b.signers.length);
+        s.licences = UInt16(b.licences.length);
+        return s;
+    }
+
+    public view function isSigner(Hash business, Address account) returns Boolean {
+        Business b = loadBusiness(business);
+        return contains(b.signers, account);
+    }
+
+    // The business holding a registered name; zero if the name is free.
+    public view function nameHolder(Text max 160 name) returns Hash {
+        Optional of Hash found = names.get(nameKey(name));
+        if found.isSome {
+            return found.value;
+        }
+        Hash none;
+        return none;
+    }
+
+    public view function filingOf(Hash change) returns Filing {
+        Optional of Filing found = filings.get(change);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    // The business's changes in order, from `cursor` (from 1).
+    public view function historyOf(Hash business, UInt32 cursor) returns HistoryPage {
+        require cursor >= 1 otherwise InvalidInput;
+        Business b = loadBusiness(business);
+        HistoryPage page;
+        UInt32 n = cursor;
+        while n <= b.history and page.items.length < PageSize at most 16 times {
+            page.items.add(history.get(historyKey(business, n)).value);
+            n = n + 1;
+        }
+        if n <= b.history {
+            page.next = n;
+        } else {
+            page.next = 0;
+        }
+        return page;
+    }
+
+    public view function registrarRole() returns Hash {
+        return blake3("abs.role.business.registrar");
+    }
+
+    public view function registryAuthority() returns Hash {
+        return authority;
+    }
+
+    public view function institutionRegistry() returns Address {
+        return institutions;
+    }
+
+    public view function documentRegister() returns Address {
+        return documents;
+    }
+
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    // ---- Internals ----
+
+    // A registrar not signing for the business, which is not dissolved.
+    private function loadForChange(Address caller, Hash business) returns Business
+        calls contracts
+    {
+        requireRegistrar(caller);
+        Business b = loadBusiness(business);
+        require b.status is not Dissolved otherwise BusinessDissolved;
+        require not contains(b.signers, caller) otherwise RegistrarInvolved;
+        return b;
+    }
+
+    private function loadForStatus(Address caller, Hash business, Reference basis)
+        returns Business calls contracts
+    {
+        Business b = loadForChange(caller, business);
+        Hash none;
+        require basis.digest is not none otherwise InvalidInput;
+        return b;
+    }
+
+    // The change must have been filed for this business by a signer who still is one.
+    private function consumeFiling(Hash business, Business b, Hash change) changes storage {
+        Optional of Filing found = filings.get(change);
+        require found.isSome otherwise ChangeNotFiled;
+        Filing f = found.value;
+        require f.business is business otherwise ChangeNotFiled;
+        require contains(b.signers, f.filer) otherwise ChangeNotFiled;
+        filings.remove(change);
+    }
+
+    private function setStatus(Hash business, Business b, BusinessStatus next, HistoryKind kind,
+        Reference basis, Address actor) changes storage, emits events
+    {
+        BusinessStatus previous = b.status;
+        b.status = next;
+        Hash none;
+        Address zero;
+        b = appendHistory(business, b, kind, none, zero, basis.digest, actor);
+        businesses.put(business, b);
+        emit StatusChanged(Standard, ImplVersion, business, actor, nextSeq(), previous, next,
+            basis.digest);
+    }
+
+    private function appendHistory(Hash business, Business b, HistoryKind kind, Hash detail,
+        Address account, Hash instrument, Address actor) returns Business changes storage
+    {
+        b.history = b.history + 1;
+        b.changedAtMs = Chain.protocolTime;
+        HistoryEntry e;
+        e.kind = kind;
+        e.detail = detail;
+        e.account = account;
+        e.instrument = instrument;
+        e.actor = actor;
+        e.atMs = Chain.protocolTime;
+        history.put(historyKey(business, b.history), e);
+        return b;
+    }
+
+    private function checkSigner(Address account, Address registrar) {
+        Address zero;
+        require account is not zero otherwise ZeroAddress;
+        require account is not Chain.contract otherwise InvalidInput;
+        require account is not registrar otherwise RegistrarInvolved;
+    }
+
+    private function contains(List of Address max MaxSigners list, Address item)
+        returns Boolean
+    {
+        for each a in list {
+            if a is item {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function containsHash(List of Hash max MaxLicences list, Hash item)
+        returns Boolean
+    {
+        for each h in list {
+            if h is item {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function nameKey(Text max 160 name) returns Hash {
+        NameKey k;
+        k.tag = "abs023.name";
+        k.name = name;
+        return hashOf(k);
+    }
+
+    private function subjectOf(Text max 32 tag, Hash target, Hash detail) returns Hash {
+        SubjectKey k;
+        k.tag = tag;
+        k.chain = Chain.id;
+        k.registry = Chain.contract;
+        k.target = target;
+        k.detail = detail;
+        return hashOf(k);
+    }
+
+    private function requireRegistrar(Address caller) calls contracts {
+        Boolean holds = InstitutionRegistry(institutions).isRepresentative(authority, caller,
+            registrarRole());
+        require holds otherwise RoleMissing;
+    }
+
+    private function loadBusiness(Hash id) returns Business {
+        Optional of Business found = businesses.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function historyKey(Hash business, UInt32 n) returns Hash {
+        HistoryKey k;
+        k.business = business;
+        k.n = n;
+        return hashOf(k);
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}
