@@ -227,6 +227,19 @@ Generated from `abs/registry/errors.toml` by `aletheia-abs`; edit that file, not
 | 20005 | `SigningKeyMissing` | The party has no signing key registered. |
 | 20006 | `EscrowNotForAgreement` | The escrow does not name the agreement, or its buyer and seller are not parties to it. |
 
+## ABS-021
+
+| Code | Name | Meaning |
+| --- | --- | --- |
+| 21001 | `NotAssignedArbitrator` | The caller is not an arbitrator assigned to the dispute. |
+| 21002 | `SettlementExceedsDispute` | The settlement exceeds the amount in dispute. |
+| 21003 | `InstructionMismatch` | The settlement instruction does not fit the dispute's subject. |
+| 21004 | `AppealUnavailable` | The forum has no higher forum, or the dispute has been appealed as often as it may. |
+| 21005 | `NotDisputant` | The caller is neither the claimant nor a respondent. |
+| 21006 | `ForumNotActive` | The forum is not configured, or not active, to hear disputes. |
+| 21007 | `ArbitratorConflicted` | A party to the dispute was named as its arbitrator. |
+| 21008 | `RefundNotForDispute` | The refund is not a requested refund of the disputed payment. |
+
 ## ABS-026
 
 | Code | Name | Meaning |

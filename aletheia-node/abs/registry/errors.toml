@@ -626,6 +626,54 @@ owner = "abs-020"
 meaning = "The escrow does not name the agreement, or its buyer and seller are not parties to it."
 
 [[error]]
+code = 21001
+name = "NotAssignedArbitrator"
+owner = "abs-021"
+meaning = "The caller is not an arbitrator assigned to the dispute."
+
+[[error]]
+code = 21002
+name = "SettlementExceedsDispute"
+owner = "abs-021"
+meaning = "The settlement exceeds the amount in dispute."
+
+[[error]]
+code = 21003
+name = "InstructionMismatch"
+owner = "abs-021"
+meaning = "The settlement instruction does not fit the dispute's subject."
+
+[[error]]
+code = 21004
+name = "AppealUnavailable"
+owner = "abs-021"
+meaning = "The forum has no higher forum, or the dispute has been appealed as often as it may."
+
+[[error]]
+code = 21005
+name = "NotDisputant"
+owner = "abs-021"
+meaning = "The caller is neither the claimant nor a respondent."
+
+[[error]]
+code = 21006
+name = "ForumNotActive"
+owner = "abs-021"
+meaning = "The forum is not configured, or not active, to hear disputes."
+
+[[error]]
+code = 21007
+name = "ArbitratorConflicted"
+owner = "abs-021"
+meaning = "A party to the dispute was named as its arbitrator."
+
+[[error]]
+code = 21008
+name = "RefundNotForDispute"
+owner = "abs-021"
+meaning = "The refund is not a requested refund of the disputed payment."
+
+[[error]]
 code = 13001
 name = "CommitmentReused"
 owner = "abs-013"

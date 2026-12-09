@@ -1,0 +1,1040 @@
+// Abs021Disputes: ABS-021, disputes heard by courts and arbitral bodies registered in ABS-014,
+// from filing through evidence, decision and appeal to the settlement the decision orders
+// (docs/abs/standards/ABS-021.md).
+//
+// The governors, M-of-N, configure which ABS-014 institutions hear disputes here and, for
+// each, the higher forum that hears its appeals and how long parties have to appeal. A claimant
+// files a dispute against named respondents about an agreement, escrow, payment or property,
+// with the amount in dispute, before a configured forum. The forum's registrars accept the case,
+// set the evidence deadline and assign arbitrators who hold the forum's arbitrator role; the
+// parties submit evidence by hash until the deadline. Each assigned arbitrator votes for a
+// decision; the decision stands when the quorum of arbitrators, each still holding the role at
+// that moment, has voted for exactly the same decision. Within the appeal window a party may
+// take it to the higher forum, which hears it afresh. Once the window has closed, anyone carries
+// out the settlement, once: dividing an ABS-007 escrow this contract arbitrates, approving an
+// ABS-011 refund of the disputed payment, or terminating an ABS-020 agreement that names this
+// contract as resolver. No settlement may exceed the amount in dispute.
+contract Abs021Disputes {
+    version 0.2;
+    uses Auth, Chain, Crypto, Contracts;
+
+    constant Standard = 21;
+    // 1.0.0, packed major << 32 | minor << 16 | patch.
+    constant SpecVersion = 4294967296;
+    constant ImplVersion = 4294967296;
+    constant LayoutVersion = 1;
+
+    constant MaxGovernors = 16;
+    constant MinApprovalWindow = 10;
+    constant MaxRespondents = 8;
+    constant MaxArbitrators = 9;
+    constant MaxEvidence = 32;
+    // A dispute may be appealed at most twice: to a higher forum and to the one above it.
+    constant MaxAppeals = 2;
+    constant DayMs = 86400000;
+    constant MaxAppealWindowMs = 7776000000;
+    constant MaxEvidenceWindowMs = 15552000000;
+
+    enum DisputeStatus {
+        Filed,
+        Accepted,
+        UnderReview,
+        Decided,
+        Appealed,
+        Settled,
+        Closed
+    }
+
+    enum SubjectKind {
+        AgreementMatter,
+        EscrowMatter,
+        PaymentMatter,
+        PropertyMatter,
+        OtherMatter
+    }
+
+    enum SettlementAction {
+        // The decision orders nothing this contract carries out.
+        NoInstruction,
+        // Divide what an ABS-007 escrow holds between its beneficiary and its buyer.
+        EscrowDivision,
+        // Approve a requested ABS-011 refund of the disputed ABS-006 payment.
+        RefundApproval,
+        // Terminate an ABS-020 agreement.
+        AgreementTermination
+    }
+
+    // ---- ABS-011, as its refund records are read (names must match ABS-011 exactly) ----
+
+    enum PayAsset {
+        Aey,
+        Alnt,
+        Fungible,
+        MultiClass
+    }
+
+    enum RefundState {
+        Requested,
+        Approved,
+        Executed,
+        Rejected
+    }
+
+    record AssetRef {
+        PayAsset kind;
+        Address assetContract;
+        Hash classId;
+    }
+
+    record Refund {
+        Address paymentContract;
+        Hash originalPaymentId;
+        Address requester;
+        Address recipient;
+        Address payee;
+        AssetRef asset;
+        UInt128 originalAmount;
+        UInt128 amount;
+        UInt16 reasonCode;
+        Hash reference;
+        Optional of Hash memo;
+        Address approver;
+        Hash authorisationRef;
+        Address refunder;
+        UInt64 requestedAtMs;
+        Optional of UInt64 executedAtMs;
+        RefundState state;
+    }
+
+    record Reference {
+        Hash digest;
+        Text max 200 uri;
+        Text max 64 schema;
+    }
+
+    interface Refunds {
+        function refundOf(Hash id) returns Refund;
+        function approveRefund(Signer caller, Hash id, Hash authorisationRef);
+    }
+
+    interface EscrowContract {
+        function applyResolution(Signer caller, Hash id, UInt128 toBeneficiary,
+            UInt128 toBuyer, Reference decision);
+    }
+
+    interface AgreementContract {
+        function linkDispute(Signer caller, Hash id, Hash dispute);
+        function terminate(Signer caller, Hash id, Reference reason);
+    }
+
+    interface InstitutionRegistry {
+        function isRepresentative(Hash id, Address account, Hash role) returns Boolean;
+    }
+
+    // ---- Forums and governance ----
+
+    record ForumConfig {
+        // The ABS-014 institution: a court or an arbitral body.
+        Hash forum;
+        Optional of Hash appealForum;
+        // How long parties have to appeal a decision; zero when there is no higher forum.
+        UInt64 appealWindowMs;
+        Boolean active;
+        Reference basis;
+    }
+
+    record Forum {
+        Optional of Hash appealForum;
+        UInt64 appealWindowMs;
+        Boolean active;
+        Hash basis;
+    }
+
+    record GovernorChange {
+        List of Address max MaxGovernors governors;
+        UInt8 threshold;
+        Reference basis;
+    }
+
+    record Action {
+        Text max 48 kind;
+        UInt32 chain;
+        Address disputes;
+        UInt64 governorEpoch;
+        Hash params;
+        Hash reference;
+    }
+
+    record Approval {
+        UInt8 count;
+        UInt64 firstHeight;
+    }
+
+    record ApprovalKey {
+        Hash action;
+        Address governor;
+    }
+
+    // ---- Disputes ----
+
+    record Subject {
+        SubjectKind kind;
+        // The contract holding the subject: the ABS-020, ABS-007, ABS-006 or ABS-022 contract;
+        // zero only for another matter.
+        Address subjectContract;
+        Hash subjectId;
+        // The amount in dispute, in the subject's asset; zero if no amount is claimed.
+        UInt128 amount;
+    }
+
+    record DisputeTerms {
+        // The claimant's reference; (claimant, reference) is used once.
+        Hash reference;
+        List of Address max MaxRespondents respondents;
+        Subject subject;
+        Reference claim;
+        Hash forum;
+    }
+
+    record Settlement {
+        SettlementAction action;
+        UInt128 toBeneficiary;
+        UInt128 toBuyer;
+        Address refundContract;
+        Hash refund;
+    }
+
+    record Decision {
+        UInt16 outcome;
+        Reference document;
+        Settlement settlement;
+    }
+
+    record StoredDecision {
+        // hashOf the Decision the arbitrators voted for.
+        Hash key;
+        UInt16 outcome;
+        Reference document;
+        Settlement settlement;
+        Hash forum;
+        UInt8 votes;
+        UInt64 decidedAtMs;
+    }
+
+    record Dispute {
+        Address claimant;
+        List of Address max MaxRespondents respondents;
+        Subject subject;
+        Hash claim;
+        // The forum hearing the dispute now.
+        Hash forum;
+        List of Address max MaxArbitrators arbitrators;
+        UInt8 quorum;
+        // Each assignment of arbitrators starts a new round; votes of earlier rounds lapse.
+        UInt32 round;
+        UInt8 evidenceCount;
+        Optional of UInt64 evidenceClosesAtMs;
+        UInt8 appeals;
+        Optional of StoredDecision decision;
+        // The decision under appeal (the specification's review reference).
+        Optional of Hash appealedDecision;
+        Optional of UInt64 appealClosesAtMs;
+        Optional of Hash closingReason;
+        UInt64 filedAtMs;
+        DisputeStatus status;
+    }
+
+    record Evidence {
+        Address submitter;
+        Hash digest;
+        UInt64 submittedAtMs;
+    }
+
+    record DisputeKey {
+        Text max 32 tag;
+        UInt32 chain;
+        Address disputes;
+        Address claimant;
+        Hash reference;
+    }
+
+    record EvidenceKey {
+        Hash dispute;
+        UInt8 n;
+    }
+
+    record VoteKey {
+        Hash dispute;
+        UInt32 round;
+        Address arbitrator;
+    }
+
+    record AbsInfo {
+        UInt16 standard;
+        UInt64 specVersion;
+        UInt64 implVersion;
+        List of Hash max 4 interfaces;
+    }
+
+    record InterfaceDescription {
+        Text max 32 tag;
+        UInt16 standard;
+        UInt16 major;
+        List of Text max 160 max 64 routines;
+    }
+
+    error Unauthorized "ABS 1: The caller may not do this.";
+    error InvalidInput "ABS 2: An argument is out of range or malformed.";
+    error ZeroAddress "ABS 3: The zero address cannot be named here.";
+    error ZeroAmount "ABS 4: The amount must be positive.";
+    error NotFound "ABS 9: No such dispute, forum, evidence, vote, decision or refund.";
+    error AlreadyExists "ABS 10: This already exists.";
+    error InvalidState "ABS 11: The dispute's status does not allow this.";
+    error Expired "ABS 12: The deadline or approval window for this has passed.";
+    error LimitExceeded "ABS 14: The dispute holds as much evidence as it may.";
+    error Replay "ABS 16: This action has already been carried out.";
+    error RoleMissing "ABS 100: The caller does not hold the forum's role.";
+    error ThresholdNotMet "ABS 102: Not enough governors have approved this action.";
+    error TimelockActive "ABS 103: The appeal window has not closed yet.";
+    error NotAssignedArbitrator "ABS 21001: The caller is not an arbitrator assigned to this dispute.";
+    error SettlementExceedsDispute "ABS 21002: The settlement exceeds the amount in dispute.";
+    error InstructionMismatch "ABS 21003: The settlement instruction does not fit the dispute's subject.";
+    error AppealUnavailable "ABS 21004: The forum has no higher forum, or the dispute has been appealed as often as it may.";
+    error NotDisputant "ABS 21005: Only the claimant and the respondents may do this.";
+    error ForumNotActive "ABS 21006: The forum is not configured to hear disputes here.";
+    error ArbitratorConflicted "ABS 21007: A party to the dispute cannot arbitrate it.";
+    error RefundNotForDispute "ABS 21008: The refund is not a requested refund of the disputed payment.";
+
+    event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        UInt8 approvals);
+    event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 approvals);
+    event GovernorsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis);
+    event ForumConfigured(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash appealForum, UInt64 appealWindowMs, Boolean active, Hash basis);
+    event DisputeFiled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Hash forum, SubjectKind kind, Address subjectContract, Hash subjectId, UInt128 amount,
+        Hash claim, UInt8 respondents);
+    event CaseAccepted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
+        Hash forum, UInt64 evidenceClosesAtMs);
+    event ArbitratorsAssigned(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt32 round, UInt8 arbitrators, UInt8 quorum);
+    event EvidenceSubmitted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt8 index, Hash digest);
+    event DecisionVoted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, UInt32 round, Hash decision);
+    event DecisionReached(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash decision, UInt16 outcome, Hash document, UInt8 votes,
+        UInt64 appealClosesAtMs);
+    event DecisionAppealed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash decision, Hash forum, Hash grounds);
+    event SettlementExecuted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, Hash decision, SettlementAction action);
+    event DisputeClosed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
+        UInt64 seq, DisputeStatus previous, Hash reason);
+
+    private List of Address max MaxGovernors governors;
+    private UInt8 threshold;
+    private UInt64 epoch;
+    private UInt64 approvalWindow;
+    private Address institutions;
+    private Map of Hash to Forum forums;
+    private Map of Hash to Dispute disputes;
+    private Map of Hash to Evidence evidence;
+    private Map of Hash to Hash votes;
+    private Map of Hash to Decision proposals;
+    private Map of Hash to Approval approvals;
+    private Map of Hash to Boolean approvedBy;
+    private Map of Hash to Boolean executed;
+    private UInt64 eventSeq;
+    private Hash coreInterface;
+    private Hash standardInterface;
+
+    // The genesis governor set and threshold, the approval window in blocks, and the ABS-014
+    // registry the forums belong to.
+    constructor(Signer caller, List of Address max MaxGovernors genesisGovernors,
+        UInt8 genesisThreshold, UInt64 window, Address registryAddress) changes storage
+    {
+        checkGovernorSet(genesisGovernors, genesisThreshold);
+        require window >= MinApprovalWindow otherwise InvalidInput;
+        Address zero;
+        require registryAddress is not zero otherwise ZeroAddress;
+        governors = genesisGovernors;
+        threshold = genesisThreshold;
+        epoch = 1;
+        approvalWindow = window;
+        institutions = registryAddress;
+        eventSeq = 0;
+
+        // InterfaceIds (ABS-027): routine signatures in Arno spelling, sorted by bytes.
+        List of Text max 160 max 64 core;
+        core.add("absInfo()->AbsInfo");
+        core.add("supportsInterface(Hash)->Boolean");
+        coreInterface = describe(27, core);
+
+        List of Text max 160 max 64 own;
+        own.add("acceptCase(Signer,Hash,UInt64)");
+        own.add("actionHash(Text max 48,Hash,Hash)->Hash");
+        own.add("appeal(Signer,Hash,Reference)");
+        own.add("approve(Signer,Hash)");
+        own.add("arbitratorRole()->Hash");
+        own.add("assignArbitrators(Signer,Hash,List of Address max 9,UInt8)");
+        own.add("close(Signer,Hash,Reference)");
+        own.add("configureForum(Signer,ForumConfig,Hash)");
+        own.add("disputeIdOf(Address,Hash)->Hash");
+        own.add("disputeOf(Hash)->Dispute");
+        own.add("evidenceOf(Hash,UInt8)->Evidence");
+        own.add("executeSettlement(Signer,Hash)");
+        own.add("file(Signer,DisputeTerms)");
+        own.add("forumOf(Hash)->Forum");
+        own.add("governorEpoch()->UInt64");
+        own.add("governorSet()->List of Address max 16");
+        own.add("governorThreshold()->UInt8");
+        own.add("institutionRegistry()->Address");
+        own.add("isGovernor(Address)->Boolean");
+        own.add("proposalOf(Hash)->Decision");
+        own.add("registrarRole()->Hash");
+        own.add("replaceGovernors(Signer,GovernorChange,Hash)");
+        own.add("revokeApproval(Signer,Hash)");
+        own.add("storageLayout()->UInt64");
+        own.add("submitDecision(Signer,Hash,Decision)");
+        own.add("submitEvidence(Signer,Hash,Reference)");
+        own.add("voteOf(Hash,Address)->Hash");
+        standardInterface = describe(Standard, own);
+    }
+
+    // ---- ABS-027 discovery ----
+
+    public view function absInfo() returns AbsInfo {
+        AbsInfo info;
+        info.standard = Standard;
+        info.specVersion = SpecVersion;
+        info.implVersion = ImplVersion;
+        info.interfaces.add(coreInterface);
+        info.interfaces.add(standardInterface);
+        return info;
+    }
+
+    public view function supportsInterface(Hash id) returns Boolean {
+        return id is coreInterface or id is standardInterface;
+    }
+
+    // ---- Governor approvals (architecture section 8) ----
+
+    public view function actionHash(Text max 48 kind, Hash params, Hash reference) returns Hash {
+        Action action;
+        action.kind = kind;
+        action.chain = Chain.id;
+        action.disputes = Chain.contract;
+        action.governorEpoch = epoch;
+        action.params = params;
+        action.reference = reference;
+        return hashOf(action);
+    }
+
+    public function approve(Signer caller, Hash action) changes storage, emits events {
+        require isGovernor(caller.address) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, caller.address);
+        require not approvedBy.contains(key) otherwise AlreadyExists;
+        Approval standing;
+        Optional of Approval found = approvals.get(action);
+        if found.isSome {
+            standing = found.value;
+            require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+                otherwise Expired;
+        } else {
+            standing.count = 0;
+            standing.firstHeight = UInt64(Chain.height);
+        }
+        standing.count = standing.count + 1;
+        approvals.put(action, standing);
+        approvedBy.put(key, true);
+        emit ActionApproved(Standard, ImplVersion, action, caller.address, nextSeq(),
+            standing.count);
+    }
+
+    public function revokeApproval(Signer caller, Hash action) changes storage, emits events {
+        require isGovernor(caller.address) otherwise Unauthorized;
+        require not executed.contains(action) otherwise Replay;
+        Hash key = approvalKey(action, caller.address);
+        require approvedBy.contains(key) otherwise NotFound;
+        Approval standing = approvals.get(action).value;
+        standing.count = standing.count - 1;
+        approvedBy.remove(key);
+        if standing.count is 0 {
+            approvals.remove(action);
+        } else {
+            approvals.put(action, standing);
+        }
+        emit ApprovalRevoked(Standard, ImplVersion, action, caller.address, nextSeq(),
+            standing.count);
+    }
+
+    public function replaceGovernors(Signer caller, GovernorChange c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs021.replaceGovernors", hashOf(c), reference);
+        checkGovernorSet(c.governors, c.threshold);
+        Hash blank;
+        require c.basis.digest is not blank otherwise InvalidInput;
+        governors = c.governors;
+        threshold = c.threshold;
+        epoch = epoch + 1;
+        Hash none;
+        emit GovernorsReplaced(Standard, ImplVersion, none, caller.address, nextSeq(), epoch,
+            c.threshold, c.basis.digest);
+    }
+
+    // ---- Forums (governors) ----
+
+    // Configures or reconfigures a forum. A higher forum must itself be configured and active;
+    // a deactivated forum takes no new disputes or appeals but finishes those it holds.
+    public function configureForum(Signer caller, ForumConfig c, Hash reference)
+        changes storage, emits events
+    {
+        authorise(caller.address, "abs021.configureForum", hashOf(c), reference);
+        Hash none;
+        require c.forum is not none otherwise InvalidInput;
+        require c.basis.digest is not none otherwise InvalidInput;
+        Hash higher = none;
+        if c.appealForum.isSome {
+            higher = c.appealForum.value;
+            require higher is not c.forum otherwise InvalidInput;
+            require forumActive(higher) otherwise ForumNotActive;
+            require c.appealWindowMs >= DayMs otherwise InvalidInput;
+            require c.appealWindowMs <= MaxAppealWindowMs otherwise InvalidInput;
+        } else {
+            require c.appealWindowMs is 0 otherwise InvalidInput;
+        }
+        Forum f;
+        f.appealForum = c.appealForum;
+        f.appealWindowMs = c.appealWindowMs;
+        f.active = c.active;
+        f.basis = c.basis.digest;
+        forums.put(c.forum, f);
+        emit ForumConfigured(Standard, ImplVersion, c.forum, caller.address, nextSeq(), higher,
+            c.appealWindowMs, c.active, c.basis.digest);
+    }
+
+    // ---- Filing and evidence ----
+
+    // file: the id is disputeIdOf(caller, reference).
+    public function file(Signer caller, DisputeTerms t) changes storage, emits events {
+        Hash none;
+        Address zero;
+        require t.reference is not none otherwise InvalidInput;
+        require t.claim.digest is not none otherwise InvalidInput;
+        require forumActive(t.forum) otherwise ForumNotActive;
+        require t.respondents.length >= 1 otherwise InvalidInput;
+        UInt64 i = 0;
+        for each r in t.respondents {
+            i = i + 1;
+            require r is not zero otherwise ZeroAddress;
+            require r is not caller.address otherwise InvalidInput;
+            UInt64 j = 0;
+            for each other in t.respondents {
+                j = j + 1;
+                if j > i {
+                    require r is not other otherwise AlreadyExists;
+                }
+            }
+        }
+        Subject s = t.subject;
+        require s.subjectId is not none otherwise InvalidInput;
+        if s.kind is OtherMatter {
+            require s.subjectContract is not Chain.contract otherwise InvalidInput;
+        } else {
+            require s.subjectContract is not zero otherwise ZeroAddress;
+            require s.subjectContract is not Chain.contract otherwise InvalidInput;
+        }
+        if s.kind is EscrowMatter or s.kind is PaymentMatter {
+            require s.amount > 0 otherwise ZeroAmount;
+        }
+        Hash id = disputeIdOf(caller.address, t.reference);
+        require not disputes.contains(id) otherwise AlreadyExists;
+        Dispute d;
+        d.claimant = caller.address;
+        d.respondents = t.respondents;
+        d.subject = s;
+        d.claim = t.claim.digest;
+        d.forum = t.forum;
+        d.quorum = 0;
+        d.round = 0;
+        d.evidenceCount = 0;
+        d.evidenceClosesAtMs = Nothing;
+        d.appeals = 0;
+        d.decision = Nothing;
+        d.appealedDecision = Nothing;
+        d.appealClosesAtMs = Nothing;
+        d.closingReason = Nothing;
+        d.filedAtMs = Chain.protocolTime;
+        d.status = Filed;
+        disputes.put(id, d);
+        emit DisputeFiled(Standard, ImplVersion, id, caller.address, nextSeq(), t.forum, s.kind,
+            s.subjectContract, s.subjectId, s.amount, t.claim.digest,
+            UInt8(t.respondents.length));
+    }
+
+    // submit_evidence: a party, before the forum's evidence deadline; at most 32 items in all.
+    public function submitEvidence(Signer caller, Hash id, Reference item)
+        changes storage, emits events
+    {
+        Dispute d = loadDispute(id);
+        require d.status is Filed or d.status is Accepted or d.status is UnderReview
+            or d.status is Appealed otherwise InvalidState;
+        require isDisputant(d, caller.address) otherwise NotDisputant;
+        UInt64 now = Chain.protocolTime;
+        if d.evidenceClosesAtMs.isSome {
+            require now < d.evidenceClosesAtMs.value otherwise Expired;
+        }
+        Hash none;
+        require item.digest is not none otherwise InvalidInput;
+        require d.evidenceCount < MaxEvidence otherwise LimitExceeded;
+        d.evidenceCount = d.evidenceCount + 1;
+        Evidence e;
+        e.submitter = caller.address;
+        e.digest = item.digest;
+        e.submittedAtMs = now;
+        evidence.put(evidenceKey(id, d.evidenceCount), e);
+        disputes.put(id, d);
+        emit EvidenceSubmitted(Standard, ImplVersion, id, caller.address, nextSeq(),
+            d.evidenceCount, item.digest);
+    }
+
+    // ---- The forum ----
+
+    // accept_case: a registrar of the forum now hearing the dispute, which is a new filing or
+    // an appeal; sets the evidence deadline.
+    public function acceptCase(Signer caller, Hash id, UInt64 evidenceClosesAtMs)
+        changes storage, emits events, calls contracts
+    {
+        Dispute d = loadDispute(id);
+        require d.status is Filed or d.status is Appealed otherwise InvalidState;
+        requireRole(caller.address, d.forum, registrarRole());
+        UInt64 now = Chain.protocolTime;
+        require evidenceClosesAtMs > now otherwise InvalidInput;
+        require evidenceClosesAtMs <= now + MaxEvidenceWindowMs otherwise InvalidInput;
+        d.evidenceClosesAtMs = some(evidenceClosesAtMs);
+        d.status = Accepted;
+        disputes.put(id, d);
+        emit CaseAccepted(Standard, ImplVersion, id, caller.address, nextSeq(), d.forum,
+            evidenceClosesAtMs);
+    }
+
+    // assign_arbitrators: a registrar names 1 to 9 arbitrators holding the forum's arbitrator
+    // role, none of them a party, and a quorum of more than half of them. Assigning again
+    // starts a new round in which earlier votes no longer count.
+    public function assignArbitrators(Signer caller, Hash id,
+        List of Address max MaxArbitrators arbitrators, UInt8 quorum)
+        changes storage, emits events, calls contracts
+    {
+        Dispute d = loadDispute(id);
+        require d.status is Accepted or d.status is UnderReview otherwise InvalidState;
+        requireRole(caller.address, d.forum, registrarRole());
+        require arbitrators.length >= 1 otherwise InvalidInput;
+        require quorum >= 1 otherwise InvalidInput;
+        require UInt64(quorum) <= arbitrators.length otherwise InvalidInput;
+        require UInt64(quorum) * 2 > arbitrators.length otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each a in arbitrators {
+            i = i + 1;
+            require a is not zero otherwise ZeroAddress;
+            require not isDisputant(d, a) otherwise ArbitratorConflicted;
+            UInt64 j = 0;
+            for each other in arbitrators {
+                j = j + 1;
+                if j > i {
+                    require a is not other otherwise AlreadyExists;
+                }
+            }
+            requireRole(a, d.forum, arbitratorRole());
+        }
+        d.arbitrators = arbitrators;
+        d.quorum = quorum;
+        d.round = d.round + 1;
+        d.status = UnderReview;
+        disputes.put(id, d);
+        emit ArbitratorsAssigned(Standard, ImplVersion, id, caller.address, nextSeq(), d.round,
+            UInt8(arbitrators.length), quorum);
+    }
+
+    // submit_decision: an assigned arbitrator, holding the arbitrator role now, votes for a
+    // decision, replacing its earlier vote this round. The decision stands when the quorum of
+    // assigned arbitrators, each re-checked in ABS-014 now, has voted for the same decision.
+    public function submitDecision(Signer caller, Hash id, Decision decision)
+        changes storage, emits events, calls contracts
+    {
+        Dispute d = loadDispute(id);
+        require d.status is UnderReview otherwise InvalidState;
+        require isAssigned(d, caller.address) otherwise NotAssignedArbitrator;
+        requireRole(caller.address, d.forum, arbitratorRole());
+        Hash none;
+        require decision.document.digest is not none otherwise InvalidInput;
+        require decision.document.uri.length > 0 otherwise InvalidInput;
+        checkSettlement(d, decision.settlement);
+        Hash key = hashOf(decision);
+        proposals.put(key, decision);
+        votes.put(voteKey(id, d.round, caller.address), key);
+        emit DecisionVoted(Standard, ImplVersion, id, caller.address, nextSeq(), d.round, key);
+        UInt8 count = 0;
+        for each a in d.arbitrators {
+            Optional of Hash vote = votes.get(voteKey(id, d.round, a));
+            if vote.isSome {
+                if vote.value is key {
+                    if InstitutionRegistry(institutions).isRepresentative(d.forum, a,
+                        arbitratorRole()) {
+                        count = count + 1;
+                    }
+                }
+            }
+        }
+        if count < d.quorum {
+            return;
+        }
+        UInt64 now = Chain.protocolTime;
+        StoredDecision s;
+        s.key = key;
+        s.outcome = decision.outcome;
+        s.document = decision.document;
+        s.settlement = decision.settlement;
+        s.forum = d.forum;
+        s.votes = count;
+        s.decidedAtMs = now;
+        UInt64 closes = now;
+        Forum f = forums.get(d.forum).value;
+        if f.appealForum.isSome and d.appeals < MaxAppeals {
+            closes = now + f.appealWindowMs;
+        }
+        d.decision = some(s);
+        d.appealClosesAtMs = some(closes);
+        d.status = Decided;
+        disputes.put(id, d);
+        emit DecisionReached(Standard, ImplVersion, id, caller.address, nextSeq(), key,
+            decision.outcome, decision.document.digest, count, closes);
+    }
+
+    // appeal: a party, within the appeal window, takes the decision to the forum's higher
+    // forum, which hears the dispute afresh.
+    public function appeal(Signer caller, Hash id, Reference grounds)
+        changes storage, emits events
+    {
+        Dispute d = loadDispute(id);
+        require d.status is Decided otherwise InvalidState;
+        require isDisputant(d, caller.address) otherwise NotDisputant;
+        Forum f = forums.get(d.forum).value;
+        require f.appealForum.isSome and d.appeals < MaxAppeals otherwise AppealUnavailable;
+        require Chain.protocolTime < d.appealClosesAtMs.value otherwise Expired;
+        Hash none;
+        require grounds.digest is not none otherwise InvalidInput;
+        Hash higher = f.appealForum.value;
+        require forumActive(higher) otherwise ForumNotActive;
+        StoredDecision s = d.decision.value;
+        List of Address max MaxArbitrators nobody;
+        d.appealedDecision = some(s.key);
+        d.decision = Nothing;
+        d.appealClosesAtMs = Nothing;
+        d.evidenceClosesAtMs = Nothing;
+        d.arbitrators = nobody;
+        d.quorum = 0;
+        d.round = d.round + 1;
+        d.appeals = d.appeals + 1;
+        d.forum = higher;
+        d.status = Appealed;
+        disputes.put(id, d);
+        emit DecisionAppealed(Standard, ImplVersion, id, caller.address, nextSeq(), s.key,
+            higher, grounds.digest);
+    }
+
+    // execute_settlement: anyone, once the appeal window has closed; carries out the decision
+    // once and settles the dispute.
+    public function executeSettlement(Signer caller, Hash id)
+        changes storage, emits events, calls contracts
+    {
+        Dispute d = loadDispute(id);
+        require d.status is Decided otherwise InvalidState;
+        require Chain.protocolTime >= d.appealClosesAtMs.value otherwise TimelockActive;
+        StoredDecision s = d.decision.value;
+        Settlement st = s.settlement;
+        Subject subject = d.subject;
+        checkSettlement(d, st);
+        d.status = Settled;
+        disputes.put(id, d);
+        if st.action is EscrowDivision {
+            EscrowContract(subject.subjectContract).applyResolution(subject.subjectId,
+                st.toBeneficiary, st.toBuyer, s.document);
+        }
+        if st.action is RefundApproval {
+            Refunds(st.refundContract).approveRefund(st.refund, id);
+        }
+        if st.action is AgreementTermination {
+            AgreementContract(subject.subjectContract).linkDispute(subject.subjectId, id);
+            AgreementContract(subject.subjectContract).terminate(subject.subjectId,
+                s.document);
+        }
+        emit SettlementExecuted(Standard, ImplVersion, id, caller.address, nextSeq(), s.key,
+            st.action);
+    }
+
+    // close: the claimant withdraws, or a registrar of the forum declines or ends the case,
+    // before a decision; a registrar also closes a settled dispute.
+    public function close(Signer caller, Hash id, Reference reason)
+        changes storage, emits events, calls contracts
+    {
+        Dispute d = loadDispute(id);
+        Boolean open = d.status is Filed or d.status is Accepted or d.status is UnderReview;
+        if caller.address is d.claimant and open {
+            closeWith(id, d, caller.address, reason);
+            return;
+        }
+        require open or d.status is Settled otherwise InvalidState;
+        requireRole(caller.address, d.forum, registrarRole());
+        closeWith(id, d, caller.address, reason);
+    }
+
+    // ---- Reads ----
+
+    public view function disputeIdOf(Address claimant, Hash reference) returns Hash {
+        DisputeKey k;
+        k.tag = "abs021.dispute";
+        k.chain = Chain.id;
+        k.disputes = Chain.contract;
+        k.claimant = claimant;
+        k.reference = reference;
+        return hashOf(k);
+    }
+
+    public view function disputeOf(Hash id) returns Dispute {
+        return loadDispute(id);
+    }
+
+    public view function forumOf(Hash forum) returns Forum {
+        Optional of Forum found = forums.get(forum);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    // The n-th item of evidence, from 1.
+    public view function evidenceOf(Hash id, UInt8 n) returns Evidence {
+        Optional of Evidence found = evidence.get(evidenceKey(id, n));
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    // An arbitrator's vote in the current round: the hash of the decision it voted for.
+    public view function voteOf(Hash id, Address arbitrator) returns Hash {
+        Dispute d = loadDispute(id);
+        Optional of Hash found = votes.get(voteKey(id, d.round, arbitrator));
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    public view function proposalOf(Hash key) returns Decision {
+        Optional of Decision found = proposals.get(key);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    public view function registrarRole() returns Hash {
+        return blake3("abs.role.dispute.registrar");
+    }
+
+    public view function arbitratorRole() returns Hash {
+        return blake3("abs.role.dispute.arbitrator");
+    }
+
+    public view function institutionRegistry() returns Address {
+        return institutions;
+    }
+
+    public view function isGovernor(Address account) returns Boolean {
+        for each governor in governors {
+            if governor is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public view function governorSet() returns List of Address max MaxGovernors {
+        return governors;
+    }
+
+    public view function governorThreshold() returns UInt8 {
+        return threshold;
+    }
+
+    public view function governorEpoch() returns UInt64 {
+        return epoch;
+    }
+
+    public view function storageLayout() returns UInt64 {
+        return LayoutVersion;
+    }
+
+    // ---- Internals ----
+
+    // A settlement must fit the subject and stay within the amount in dispute.
+    private function checkSettlement(Dispute d, Settlement st) calls contracts {
+        Subject subject = d.subject;
+        Address zero;
+        Hash none;
+        if st.action is not EscrowDivision {
+            require st.toBeneficiary is 0 and st.toBuyer is 0 otherwise InstructionMismatch;
+        }
+        if st.action is not RefundApproval {
+            require st.refundContract is zero and st.refund is none
+                otherwise InstructionMismatch;
+        }
+        if st.action is EscrowDivision {
+            require subject.kind is EscrowMatter otherwise InstructionMismatch;
+            require st.toBeneficiary + st.toBuyer <= subject.amount
+                otherwise SettlementExceedsDispute;
+        }
+        if st.action is AgreementTermination {
+            require subject.kind is AgreementMatter otherwise InstructionMismatch;
+        }
+        if st.action is RefundApproval {
+            require subject.kind is PaymentMatter otherwise InstructionMismatch;
+            require st.refundContract is not zero otherwise ZeroAddress;
+            require st.refundContract is not Chain.contract otherwise InvalidInput;
+            Optional of Refund found = try Refunds(st.refundContract).refundOf(st.refund);
+            require found.isSome otherwise NotFound;
+            Refund f = found.value;
+            require f.paymentContract is subject.subjectContract otherwise RefundNotForDispute;
+            require f.originalPaymentId is subject.subjectId otherwise RefundNotForDispute;
+            require f.state is Requested otherwise RefundNotForDispute;
+            require f.amount <= subject.amount otherwise SettlementExceedsDispute;
+        }
+    }
+
+    private function closeWith(Hash id, Dispute d, Address actor, Reference reason)
+        changes storage, emits events
+    {
+        Hash none;
+        require reason.digest is not none otherwise InvalidInput;
+        DisputeStatus previous = d.status;
+        d.status = Closed;
+        d.closingReason = some(reason.digest);
+        disputes.put(id, d);
+        emit DisputeClosed(Standard, ImplVersion, id, actor, nextSeq(), previous,
+            reason.digest);
+    }
+
+    private function forumActive(Hash forum) returns Boolean {
+        Optional of Forum found = forums.get(forum);
+        if not found.isSome {
+            return false;
+        }
+        Forum f = found.value;
+        return f.active;
+    }
+
+    private function isDisputant(Dispute d, Address account) returns Boolean {
+        if account is d.claimant {
+            return true;
+        }
+        for each r in d.respondents {
+            if r is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function isAssigned(Dispute d, Address account) returns Boolean {
+        for each a in d.arbitrators {
+            if a is account {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function requireRole(Address account, Hash forum, Hash role) calls contracts {
+        Boolean holds = InstitutionRegistry(institutions).isRepresentative(forum, account,
+            role);
+        require holds otherwise RoleMissing;
+    }
+
+    private function loadDispute(Hash id) returns Dispute {
+        Optional of Dispute found = disputes.get(id);
+        require found.isSome otherwise NotFound;
+        return found.value;
+    }
+
+    private function evidenceKey(Hash dispute, UInt8 n) returns Hash {
+        EvidenceKey k;
+        k.dispute = dispute;
+        k.n = n;
+        return hashOf(k);
+    }
+
+    private function voteKey(Hash dispute, UInt32 round, Address arbitrator) returns Hash {
+        VoteKey k;
+        k.dispute = dispute;
+        k.round = round;
+        k.arbitrator = arbitrator;
+        return hashOf(k);
+    }
+
+    private function authorise(Address caller, Text max 48 kind, Hash params, Hash reference)
+        changes storage
+    {
+        require isGovernor(caller) otherwise Unauthorized;
+        Hash action = actionHash(kind, params, reference);
+        require not executed.contains(action) otherwise Replay;
+        Optional of Approval found = approvals.get(action);
+        require found.isSome otherwise ThresholdNotMet;
+        Approval standing = found.value;
+        require standing.count >= threshold otherwise ThresholdNotMet;
+        require UInt64(Chain.height) <= standing.firstHeight + approvalWindow
+            otherwise Expired;
+        executed.put(action, true);
+        approvals.remove(action);
+    }
+
+    private function approvalKey(Hash action, Address governor) returns Hash {
+        ApprovalKey key;
+        key.action = action;
+        key.governor = governor;
+        return hashOf(key);
+    }
+
+    private function checkGovernorSet(List of Address max MaxGovernors set, UInt8 m) {
+        require set.length > 0 otherwise InvalidInput;
+        require m >= 1 otherwise InvalidInput;
+        require UInt64(m) <= set.length otherwise InvalidInput;
+        Address zero;
+        UInt64 i = 0;
+        for each governor in set {
+            i = i + 1;
+            require governor is not zero otherwise ZeroAddress;
+            UInt64 j = 0;
+            for each other in set {
+                j = j + 1;
+                if j > i {
+                    require governor is not other otherwise AlreadyExists;
+                }
+            }
+        }
+    }
+
+    private function nextSeq() returns UInt64 changes storage {
+        eventSeq = eventSeq + 1;
+        return eventSeq;
+    }
+
+    private function describe(UInt16 standard, List of Text max 160 max 64 routines)
+        returns Hash
+    {
+        InterfaceDescription d;
+        d.tag = "abs.interface/v1";
+        d.standard = standard;
+        d.major = 1;
+        d.routines = routines;
+        return hashOf(d);
+    }
+}
