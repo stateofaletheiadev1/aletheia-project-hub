@@ -173,18 +173,24 @@ contract Abs006Payments {
 
     event PaymentSettled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
         Address payer, Address payee, PayAsset kind, Address assetContract, Hash classId,
-        UInt128 amount, UInt128 fee, Hash paymentRef);
+        UInt128 amount, UInt128 fee, Hash paymentRef)
+        topics abs, subject, actor, payee;
     event PaymentPending(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
         Address payer, Address payee, PayAsset kind, Address assetContract, Hash classId,
-        UInt128 amount, UInt64 expiresAtMs, Hash paymentRef);
+        UInt128 amount, UInt64 expiresAtMs, Hash paymentRef)
+        topics abs, subject, actor, payee;
     event PaymentFailed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address payer, UInt128 amount);
+        Address payer, UInt128 amount)
+        topics abs, subject, actor;
     event PaymentCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address payer, UInt128 amount, Hash reason);
+        UInt64 seq, Address payer, UInt128 amount, Hash reason)
+        topics abs, subject, actor;
     event PayeeTermsSet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Boolean confirmationRequired, UInt64 holdMs);
+        Boolean confirmationRequired, UInt64 holdMs)
+        topics abs, subject, actor;
     event IntentKeySet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Bytes[32] key, Boolean active);
+        Bytes[32] key, Boolean active)
+        topics abs, subject, actor;
 
     private Settings settings;
     private Map of Hash to Payment payments;

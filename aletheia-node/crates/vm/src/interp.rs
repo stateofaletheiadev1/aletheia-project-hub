@@ -82,7 +82,8 @@ pub trait Host {
     fn storage_write(&mut self, slot: u16, key: &[u8], value: Option<&[u8]>) -> Result<(), Trap>;
     /// Moves `amount` of `asset` from the contract's account to `to`.
     fn transfer(&mut self, asset: u32, amount: u128, to: &[u8; ADDRESS_BYTES]) -> Result<(), Trap>;
-    fn emit(&mut self, event: u16, data: Vec<u8>) -> Result<(), Trap>;
+    /// `topics` are derived from the event's topic fields (ADR-083); empty in format 1.
+    fn emit(&mut self, event: u16, topics: Vec<[u8; 32]>, data: Vec<u8>) -> Result<(), Trap>;
     fn verify_ed25519(&self, key: &[u8; 32], digest: &[u8; 32], signature: &[u8; 64]) -> bool;
     /// Runs another contract's routine (format 2, ADR-079). Hosts that serve only format-1
     /// packages never see this; the default refuses as a VM bug would.
@@ -142,6 +143,31 @@ struct Frame {
     regs: Vec<Value>,
     types: Vec<u16>,
     memory: u64,
+}
+
+/// An event topic from a topic field's value, and its cost (ADR-083): an address is its
+/// 32-byte word, a hash is itself, any other value is its `hashOf` digest (ADR-080).
+fn topic(package: &Package, ty: u16, value: &Value) -> Result<([u8; 32], u64), Trap> {
+    match value {
+        Value::Address(address) => {
+            let mut word = [0u8; 32];
+            for (byte, &source) in word.iter_mut().skip(32 - ADDRESS_BYTES).zip(address) {
+                *byte = source;
+            }
+            Ok((word, cost::EVENT_TOPIC))
+        }
+        Value::Hash(hash) => Ok((*hash, cost::EVENT_TOPIC)),
+        _ => {
+            let bytes = value::to_bytes(package, ty, value)?;
+            let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+            let hashing =
+                cost::BLAKE3.saturating_add(cost::per_unit(len, 64, cost::BLAKE3_PER_64_BYTES));
+            Ok((
+                crate::hash_of_encoding(&bytes),
+                cost::EVENT_TOPIC.saturating_add(hashing),
+            ))
+        }
+    }
 }
 
 fn internal(what: &'static str) -> Trap {
@@ -925,7 +951,18 @@ impl<H: Host + ?Sized> Machine<'_, H> {
                 let data = out.into_bytes();
                 let len = u64::try_from(data.len()).unwrap_or(u64::MAX);
                 self.charge(cost::EVENT.saturating_add(len.saturating_mul(cost::EVENT_BYTE)))?;
-                self.host.emit(u16::from(b), data)?;
+                let mut topics = Vec::with_capacity(event.topics.len());
+                for &field in &event.topics {
+                    let &(_, ty) = event
+                        .fields
+                        .get(usize::from(field))
+                        .ok_or(internal("topic out of range"))?;
+                    let r = a.checked_add(field).ok_or(internal("register"))?;
+                    let (topic, cost) = topic(package, ty, self.get(frame, r)?)?;
+                    self.charge(cost)?;
+                    topics.push(topic);
+                }
+                self.host.emit(u16::from(b), topics, data)?;
             }
             Op::XCall | Op::XTry => self.call_contract(frame, i)?,
             Op::Host => {

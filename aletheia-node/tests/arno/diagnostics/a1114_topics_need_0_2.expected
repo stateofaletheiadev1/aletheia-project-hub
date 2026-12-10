@@ -1,0 +1,1 @@
+a1114_topics_need_0_2.arno(5,47): error A1114: A 'topics' clause on an event needs Arno 0.2. Write 'version 0.2;' at the top of the contract.

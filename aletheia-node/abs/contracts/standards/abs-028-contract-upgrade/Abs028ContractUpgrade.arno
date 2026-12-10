@@ -235,28 +235,38 @@ contract Abs028ContractUpgrade {
     error ProposalStale "ABS 28006: The service was upgraded since this proposal.";
 
     event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 approvals);
+        UInt8 approvals)
+        topics abs, subject, actor;
     event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 approvals);
+        UInt64 seq, UInt8 approvals)
+        topics abs, subject, actor;
     event ServiceRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, Address target, Hash codeHash, ContractClass contractClass,
-        Boolean immutable, UInt64 delayMs);
+        Boolean immutable, UInt64 delayMs)
+        topics abs, subject, actor;
     event UpgradeProposed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, Hash service, Address successor, Hash codeHash, UInt64 layoutVersion,
-        Hash migration);
+        Hash migration)
+        topics abs, subject, actor;
     event UpgradeApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 approvals, Optional of UInt64 readyAtMs);
+        UInt64 seq, UInt8 approvals, Optional of UInt64 readyAtMs)
+        topics abs, subject, actor;
     event UpgradeCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq);
+        UInt64 seq)
+        topics abs, subject, actor;
     event UpgradeExecuted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, Hash proposal, UInt32 revision, Address oldTarget, Address newTarget,
-        Hash oldCodeHash, Hash newCodeHash);
+        Hash oldCodeHash, Hash newCodeHash)
+        topics abs, subject, actor;
     event ServicePaused(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt64 untilMs, UInt16 reasonCode, Hash basis);
+        UInt64 seq, UInt64 untilMs, UInt16 reasonCode, Hash basis)
+        topics abs, subject, actor;
     event PauseLifted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Hash basis);
+        Hash basis)
+        topics abs, subject, actor;
     event MembersReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 set, UInt64 setEpoch, UInt8 threshold, Hash basis);
+        UInt64 seq, UInt8 set, UInt64 setEpoch, UInt8 threshold, Hash basis)
+        topics abs, subject, actor;
 
     private List of Address max MaxMembers council;
     private UInt8 councilThreshold;

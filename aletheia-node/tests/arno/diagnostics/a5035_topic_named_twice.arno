@@ -1,0 +1,6 @@
+// A5035: each field is a topic at most once.
+contract Ledger {
+    version 0.2;
+
+    event Paid(Address payer, UInt128 amount) topics payer, payer;
+}

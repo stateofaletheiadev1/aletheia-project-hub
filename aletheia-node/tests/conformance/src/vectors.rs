@@ -468,7 +468,13 @@ impl aletheia_vm::Host for VectorHost {
     fn transfer(&mut self, _: u32, _: u128, _: &[u8; 20]) -> Result<(), aletheia_vm::Trap> {
         Ok(())
     }
-    fn emit(&mut self, event: u16, data: Vec<u8>) -> Result<(), aletheia_vm::Trap> {
+    /// The vectors are Arno 0.1 (format 1), whose events have no topics.
+    fn emit(
+        &mut self,
+        event: u16,
+        _topics: Vec<[u8; 32]>,
+        data: Vec<u8>,
+    ) -> Result<(), aletheia_vm::Trap> {
         self.events.push((event, data));
         Ok(())
     }

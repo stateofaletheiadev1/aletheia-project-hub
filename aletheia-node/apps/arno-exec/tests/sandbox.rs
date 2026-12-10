@@ -20,7 +20,7 @@ use aletheia_vm::{ChainInfo, Host, Package, Trap, Value};
 struct State {
     storage: BTreeMap<(u16, Vec<u8>), Vec<u8>>,
     transfers: Vec<(u32, u128, [u8; 20])>,
-    events: Vec<(u16, Vec<u8>)>,
+    events: Vec<(u16, Vec<[u8; 32]>, Vec<u8>)>,
 }
 
 /// A host with attempt snapshots, like the node's overlay host.
@@ -60,8 +60,8 @@ impl Host for MockHost {
         self.state.transfers.push((asset, amount, *to));
         Ok(())
     }
-    fn emit(&mut self, event: u16, data: Vec<u8>) -> Result<(), Trap> {
-        self.state.events.push((event, data));
+    fn emit(&mut self, event: u16, topics: Vec<[u8; 32]>, data: Vec<u8>) -> Result<(), Trap> {
+        self.state.events.push((event, topics, data));
         Ok(())
     }
     fn verify_ed25519(&self, _: &[u8; 32], _: &[u8; 32], _: &[u8; 64]) -> bool {
@@ -269,10 +269,10 @@ contract Asker {
         function double(UInt64 x) returns UInt64;
     }
 
-    event Got(UInt64 value);
+    event Got(Address doubler, UInt64 value) topics doubler, value;
 
     public function ask(Signer caller, Address doubler, UInt64 x) emits events, calls contracts {
-        emit Got(Doubler(doubler).double(x));
+        emit Got(doubler, Doubler(doubler).double(x));
     }
 }
 "#;
@@ -307,8 +307,8 @@ impl Host for CallingHost<'_> {
     fn transfer(&mut self, asset: u32, amount: u128, to: &[u8; 20]) -> Result<(), Trap> {
         self.inner.transfer(asset, amount, to)
     }
-    fn emit(&mut self, event: u16, data: Vec<u8>) -> Result<(), Trap> {
-        self.inner.emit(event, data)
+    fn emit(&mut self, event: u16, topics: Vec<[u8; 32]>, data: Vec<u8>) -> Result<(), Trap> {
+        self.inner.emit(event, topics, data)
     }
     fn verify_ed25519(&self, _: &[u8; 32], _: &[u8; 32], _: &[u8; 64]) -> bool {
         false
@@ -393,7 +393,13 @@ fn a_contract_call_crosses_workers_with_the_in_process_result() {
     assert!(a.is_ok(), "{a:?}");
     assert_eq!(a, b, "result and EU match");
     assert_eq!(state_a, state_b);
-    assert_eq!(state_a.events, vec![(0, 42u64.to_le_bytes().to_vec())]);
+    // The event's topics (ADR-083) cross the wire with its data.
+    let mut doubler = [0u8; 32];
+    doubler[12..].copy_from_slice(&[0x33; 20]);
+    let value = aletheia_vm::hash_of_encoding(&42u64.to_le_bytes());
+    let mut data = vec![0x33; 20];
+    data.extend(42u64.to_le_bytes());
+    assert_eq!(state_a.events, vec![(0, vec![doubler, value], data)]);
     assert!(
         sandboxed.spawned() >= 2,
         "the callee ran in a second worker while the caller's waited"

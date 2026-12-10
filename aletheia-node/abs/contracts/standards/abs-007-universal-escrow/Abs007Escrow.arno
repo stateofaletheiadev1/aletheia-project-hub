@@ -194,27 +194,38 @@ contract Abs007Escrow {
     event EscrowCreated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
         Address buyer, Address seller, Address beneficiary, EscrowAsset kind,
         Address assetContract, UInt128 total, UInt8 milestones, UInt64 fundByMs,
-        UInt64 completeByMs);
+        UInt64 completeByMs)
+        topics abs, subject, actor, beneficiary;
     event EscrowFunded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt128 amount, UInt128 funded);
+        UInt128 amount, UInt128 funded)
+        topics abs, subject, actor;
     event EscrowActivated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq);
+        UInt64 seq)
+        topics abs, subject, actor;
     event EscrowCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash reason);
+        UInt64 seq, Hash reason)
+        topics abs, subject, actor;
     event MilestoneReleased(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 index, UInt128 amount, Address beneficiary);
+        UInt64 seq, UInt8 index, UInt128 amount, Address beneficiary)
+        topics abs, subject, actor, beneficiary;
     event MilestoneRefunded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 index, UInt128 amount, Address buyer);
+        UInt64 seq, UInt8 index, UInt128 amount, Address buyer)
+        topics abs, subject, actor;
     event DisputeOpened(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Hash claim);
+        Hash claim)
+        topics abs, subject, actor;
     event DisputeResolved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt128 toBeneficiary, UInt128 toBuyer, Hash decision);
+        UInt64 seq, UInt128 toBeneficiary, UInt128 toBuyer, Hash decision)
+        topics abs, subject, actor;
     event EscrowCompleted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt128 released, UInt128 refunded);
+        UInt64 seq, UInt128 released, UInt128 refunded)
+        topics abs, subject, actor;
     event EscrowExpired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt128 toBuyer, UInt128 toBeneficiary);
+        UInt128 toBuyer, UInt128 toBeneficiary)
+        topics abs, subject, actor;
     event Withdrawn(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        EscrowAsset kind, Address assetContract, UInt128 amount);
+        EscrowAsset kind, Address assetContract, UInt128 amount)
+        topics abs, subject, actor;
 
     private Map of Hash to Escrow escrows;
     private Map of Hash to Milestone milestones;

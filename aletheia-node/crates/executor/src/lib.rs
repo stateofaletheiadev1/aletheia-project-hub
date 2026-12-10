@@ -251,7 +251,11 @@ impl ProcessRunner {
                         Err(trap) => HostReply::Refused(trap),
                     }
                 }
-                WorkerMessage::Emit { event, data } => match host.emit(event, data) {
+                WorkerMessage::Emit {
+                    event,
+                    topics,
+                    data,
+                } => match host.emit(event, topics, data) {
                     Ok(()) => HostReply::Unit,
                     Err(trap) => HostReply::Refused(trap),
                 },

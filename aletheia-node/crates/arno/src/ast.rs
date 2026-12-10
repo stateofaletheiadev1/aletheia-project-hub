@@ -102,6 +102,10 @@ pub struct ErrorDecl {
 pub struct EventDecl {
     pub name: Ident,
     pub params: Vec<FieldGroup>,
+    /// `topics a, b`: the fields that are the event's topics (Arno 0.2, ADR-083).
+    pub topics: Vec<Ident>,
+    /// The word `topics`, when written.
+    pub topics_span: Option<Span>,
 }
 
 /// `A, B: T` in storage, records, parameters and `var` blocks.

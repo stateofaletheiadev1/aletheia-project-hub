@@ -10,10 +10,13 @@
 
 use aletheia_core::{ErrorCode, Hash32};
 use aletheia_vm::package::{
-    EFFECT_CHANGES_STORAGE, EFFECT_RECEIVES_COINS, EFFECT_SENDS_COINS, ErrorDef, FLAG_ENTRY,
-    StorageSlot,
+    EFFECT_CHANGES_STORAGE, EFFECT_RECEIVES_COINS, EFFECT_SENDS_COINS, ErrorDef, EventDef,
+    FLAG_ENTRY, FORMAT_VERSION_2, StorageSlot,
 };
-use aletheia_vm::{Constant, FunctionDef, Instr, Op, Package, TypeDef, verify, verify_bytes};
+use aletheia_vm::{
+    Constant, FunctionDef, Instr, Op, Package, TypeDef, verify, verify_bytes, verify_bytes_with,
+    verify_with,
+};
 
 // Type indices used by the fixture.
 const T_U64: u16 = 0;
@@ -143,6 +146,46 @@ fn valid_packages_pass_and_survive_encoding() {
     verify(&p).unwrap();
     let decoded = verify_bytes(&p.to_bytes()).unwrap();
     assert_eq!(decoded, p);
+}
+
+/// ADR-083: format 2 carries each event's topic fields; the verifier keeps them to at most
+/// four of the event's own fields, in order, and format 1 has none.
+#[test]
+fn event_topics_are_format_2_and_name_at_most_four_fields_in_order() {
+    let event = |topics: Vec<u8>| EventDef {
+        name: 2,
+        fields: (0..6).map(|_| (2, T_U64)).collect(),
+        topics,
+    };
+    let mut p = package(vec![arithmetic()]);
+    p.format = FORMAT_VERSION_2;
+    p.events = vec![event(vec![0, 2, 5]), event(Vec::new())];
+    verify_with(&p, FORMAT_VERSION_2).unwrap();
+    let decoded = verify_bytes_with(&p.to_bytes(), FORMAT_VERSION_2).unwrap();
+    assert_eq!(decoded, p, "the topics table survives encoding");
+
+    for (topics, why) in [
+        (vec![2, 0], "out of order"),
+        (vec![1, 1], "named twice"),
+        (vec![6], "not a field"),
+        (vec![0, 1, 2, 3, 4], "more than four"),
+    ] {
+        let mut bad = p.clone();
+        bad.events[0] = event(topics);
+        let error = verify_with(&bad, FORMAT_VERSION_2).expect_err(why);
+        assert_eq!(error.code(), ErrorCode::VmVerifyFailed, "{why}: {error}");
+    }
+
+    let mut format_1 = p.clone();
+    format_1.format = aletheia_vm::package::FORMAT_VERSION;
+    assert!(rejected(&format_1).contains("topics need package format 2"));
+    format_1.events = vec![event(Vec::new())];
+    let bytes = format_1.to_bytes();
+    assert_eq!(
+        verify_bytes(&bytes).unwrap(),
+        format_1,
+        "a format-1 package has no topics table"
+    );
 }
 
 #[test]

@@ -249,18 +249,24 @@ contract Abs024Legislature {
     event ProposalCreated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, Address proposer, Hash title, Hash textHash, VotingMethod method,
         UInt16 quorumBps, UInt16 approvalBps, Hash eligibleSet, UInt32 eligibleCount,
-        UInt64 opensAtMs, UInt64 closesAtMs, UInt64 revealClosesAtMs);
+        UInt64 opensAtMs, UInt64 closesAtMs, UInt64 revealClosesAtMs)
+        topics abs, subject, actor;
     event VoteCast(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Choice choice);
+        Choice choice)
+        topics abs, subject, actor;
     event BallotCommitted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash nullifier, Hash seal);
+        UInt64 seq, Hash nullifier, Hash seal)
+        topics abs, subject, actor;
     event BallotRevealed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash nullifier, Choice choice);
+        UInt64 seq, Hash nullifier, Choice choice)
+        topics abs, subject, actor;
     event ProposalClosed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, ProposalStatus status, UInt32 yes, UInt32 no, UInt32 abstain,
-        UInt32 committed);
+        UInt32 committed)
+        topics abs, subject, actor;
     event ProposalWithdrawn(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash reason);
+        UInt64 seq, Hash reason)
+        topics abs, subject, actor;
 
     private Address permissions;
     private Hash body;

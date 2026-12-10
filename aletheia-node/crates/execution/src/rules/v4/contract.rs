@@ -313,7 +313,7 @@ impl Host for OverlayHost<'_, '_> {
         Ok(())
     }
 
-    fn emit(&mut self, event: u16, data: Vec<u8>) -> Result<(), Trap> {
+    fn emit(&mut self, event: u16, topics: Vec<[u8; 32]>, data: Vec<u8>) -> Result<(), Trap> {
         let name = self
             .event_names
             .get(usize::from(event))
@@ -322,7 +322,8 @@ impl Host for OverlayHost<'_, '_> {
         self.events.push(Event {
             emitter: self.contract,
             event_type: event_type(&format!("arno.{name}")),
-            topics: Vec::new(),
+            // Derived by the VM from the event's declared topic fields (ADR-083).
+            topics: topics.into_iter().map(Hash32::from_bytes).collect(),
             data,
         });
         Ok(())

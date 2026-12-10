@@ -17,7 +17,7 @@ use aletheia_vm::{ChainInfo, Host, Package, Trap, Value, run};
 struct MockHost {
     storage: BTreeMap<(u16, Vec<u8>), Vec<u8>>,
     transfers: Vec<(u32, u128, [u8; 20])>,
-    events: Vec<(u16, Vec<u8>)>,
+    events: Vec<(u16, Vec<[u8; 32]>, Vec<u8>)>,
     slot: u64,
 }
 
@@ -51,8 +51,8 @@ impl Host for MockHost {
         self.transfers.push((asset, amount, *to));
         Ok(())
     }
-    fn emit(&mut self, event: u16, data: Vec<u8>) -> Result<(), Trap> {
-        self.events.push((event, data));
+    fn emit(&mut self, event: u16, topics: Vec<[u8; 32]>, data: Vec<u8>) -> Result<(), Trap> {
+        self.events.push((event, topics, data));
         Ok(())
     }
     fn verify_ed25519(&self, _: &[u8; 32], _: &[u8; 32], _: &[u8; 64]) -> bool {
@@ -417,6 +417,68 @@ fn execution_stops_exactly_at_the_eu_limit() {
         .unwrap()
         .eu_used;
     assert_eq!(first - second, 5_000 - 1_500);
+}
+
+/// ADR-083: an event's topics are derived from its topic fields, in field order: an address is
+/// its 32-byte word, a hash is itself, any other value is its `hashOf` digest. Each topic costs
+/// 100 EU, and a digested one the BLAKE3 cost of its encoding as well; the data is unchanged.
+#[test]
+fn event_topics_are_derived_from_the_declared_fields_and_priced() {
+    let source = |topics: &str| {
+        format!(
+            "contract Ledger {{
+                version 0.2;
+                uses Auth;
+                event Paid(UInt64 n, Address payer, Hash reference, UInt128 amount, Text max 16 memo){topics};
+                public function pay(Signer caller, Address payer, Hash reference) emits events {{
+                    emit Paid(9, payer, reference, 500, \"hi\");
+                }}
+            }}"
+        )
+    };
+    let with = package(&source(" topics memo, payer, amount, reference"));
+    let without = package(&source(""));
+    assert_eq!(with.format, aletheia_vm::package::FORMAT_VERSION_2);
+    assert_eq!(with.events[0].topics, vec![1, 2, 3, 4], "in field order");
+    let args = vec![
+        Value::Signer(addr(1)),
+        Value::Address(addr(5)),
+        Value::Hash([0xab; 32]),
+    ];
+    let mut host = MockHost::default();
+    let used_with = run(&with, function(&with, "pay"), args.clone(), &mut host, EU)
+        .unwrap()
+        .eu_used;
+    let mut plain = MockHost::default();
+    let used_without = run(&without, function(&without, "pay"), args, &mut plain, EU)
+        .unwrap()
+        .eu_used;
+
+    let (event, topics, data) = host.events[0].clone();
+    assert_eq!(
+        (event, &data),
+        (0, &plain.events[0].2),
+        "the data is unchanged"
+    );
+    assert!(plain.events[0].1.is_empty());
+    let mut payer = [0u8; 32];
+    payer[12..].copy_from_slice(&addr(5));
+    let digest = |write: &dyn Fn(&mut aletheia_core::AceWriter)| {
+        let mut out = aletheia_core::AceWriter::new();
+        write(&mut out);
+        blake3::derive_key("ALETHEIA/ARNO-HASH/v1", &out.into_bytes())
+    };
+    assert_eq!(
+        topics,
+        vec![
+            payer,
+            [0xab; 32],
+            digest(&|o| o.u128(500)),
+            digest(&|o| o.bytes(b"hi")),
+        ]
+    );
+    // Two plain topics at 100 EU; two digested ones (16 and 6 bytes) at 100 + 30 + 1 EU.
+    assert_eq!(used_with - used_without, 100 + 100 + 131 + 131);
 }
 
 /// `hashOf` (ADR-080) in a compiled contract equals an off-chain signer's digest: BLAKE3

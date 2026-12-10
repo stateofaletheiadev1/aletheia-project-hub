@@ -1,0 +1,1 @@
+a5036_too_many_topics.arno(5,72): error A5036: Event 'Moved' names 5 topics, but an event can have at most 4.

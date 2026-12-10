@@ -153,18 +153,24 @@ contract Abs009Settlement {
 
     event SettlementPrepared(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, Address funder, SettleAsset kind, Address assetContract, UInt128 total,
-        UInt8 recipients, Address residualRecipient, UInt128 residual, UInt64 executeByMs);
+        UInt8 recipients, Address residualRecipient, UInt128 residual, UInt64 executeByMs)
+        topics abs, subject, actor;
     // index is the allocation's position from 1; 0 is the residual.
     event PayoutDelivered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 index, Address recipient, UInt128 amount);
+        UInt64 seq, UInt8 index, Address recipient, UInt128 amount)
+        topics abs, subject, actor, recipient;
     event PayoutCredited(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 index, Address recipient, UInt128 amount);
+        UInt64 seq, UInt8 index, Address recipient, UInt128 amount)
+        topics abs, subject, actor, recipient;
     event SettlementExecuted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt128 total, UInt128 residual, UInt128 credited);
+        UInt64 seq, UInt128 total, UInt128 residual, UInt128 credited)
+        topics abs, subject, actor;
     event SettlementCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash reason);
+        UInt64 seq, Hash reason)
+        topics abs, subject, actor;
     event Claimed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address assetContract, UInt128 amount);
+        Address assetContract, UInt128 amount)
+        topics abs, subject, actor;
 
     private Map of Hash to Settlement settlements;
     private Map of Address to UInt64 prepared;

@@ -68,7 +68,8 @@ Contracts live in `abs/contracts/standards/abs-NNN-<short-name>/`.
 Every ABS event starts with the envelope, then its own fields:
 
 ```text
-event Name(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq, ...);
+event Name(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq, ...)
+    topics abs, subject, actor;
 ```
 
 `abs` is the standard number, `implVersion` the packed implementation version, `subject` the
@@ -77,7 +78,12 @@ per-contract counter that increases by one with every event the contract emits. 
 name is its kind: the receipt's event type is `arno.<Name>` and its emitter is the contract.
 Events are emitted after the state change they report and are undone with it.
 
-Arno events have no indexed topics yet; indexers read the envelope from the event data.
+Every event's topics (ADR-083) start with `abs`, `subject` and `actor`, so the RPC finds every
+event of one standard, about one record, or caused by one address, across contracts. An event
+that moves value to a party (`recipient`, `payee` or `beneficiary`) has that party as a fourth
+topic, so a wallet finds every payment to an address. An address topic is the address as a
+32-byte word, as native transfers write it; `subject` is itself; `abs` is its `hashOf` digest.
+`aletheia_abs::conventions` refuses an event whose topics do not start with the envelope's.
 
 ## 6. Interfaces (ABS-027)
 

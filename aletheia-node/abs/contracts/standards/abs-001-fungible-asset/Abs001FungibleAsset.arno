@@ -203,35 +203,50 @@ contract Abs001FungibleAsset {
     error SuccessorUnverified "ABS 1007: The successor is not an ABS-001 asset with the code named that succeeds this one.";
 
     event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 set, UInt8 approvals);
+        UInt8 set, UInt8 approvals)
+        topics abs, subject, actor;
     event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 set, UInt8 approvals);
+        UInt64 seq, UInt8 set, UInt8 approvals)
+        topics abs, subject, actor;
     event Transferred(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address from, Address recipient, UInt128 amount);
+        Address from, Address recipient, UInt128 amount)
+        topics abs, subject, actor, recipient;
     event Approved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address holder, Address spender, UInt128 previous, UInt128 amount);
+        Address holder, Address spender, UInt128 previous, UInt128 amount)
+        topics abs, subject, actor;
     event Issued(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address recipient, UInt128 amount, Hash basis);
+        Address recipient, UInt128 amount, Hash basis)
+        topics abs, subject, actor, recipient;
     event Destroyed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address holder, UInt128 amount, Boolean byAuthority, Hash basis);
+        Address holder, UInt128 amount, Boolean byAuthority, Hash basis)
+        topics abs, subject, actor;
     event MembersReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 set, UInt64 setEpoch, UInt8 threshold, Hash basis);
+        UInt64 seq, UInt8 set, UInt64 setEpoch, UInt8 threshold, Hash basis)
+        topics abs, subject, actor;
     event IssuanceRenounced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash basis);
+        UInt64 seq, Hash basis)
+        topics abs, subject, actor;
     event RetirementScheduled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address successor, Hash codeHash, UInt64 readyAtMs, Hash basis);
+        UInt64 seq, Address successor, Hash codeHash, UInt64 readyAtMs, Hash basis)
+        topics abs, subject, actor;
     event RetirementCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address successor);
+        UInt64 seq, Address successor)
+        topics abs, subject, actor;
     event Retired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address successor, UInt128 supply);
+        Address successor, UInt128 supply)
+        topics abs, subject, actor;
     event Released(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address holder, UInt128 amount);
+        Address holder, UInt128 amount)
+        topics abs, subject, actor;
     event Migrated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address holder, UInt128 amount);
+        Address holder, UInt128 amount)
+        topics abs, subject, actor;
     event Recovered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address from, Address recipient, UInt128 amount);
+        Address from, Address recipient, UInt128 amount)
+        topics abs, subject, actor, recipient;
     event PredecessorRetired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address predecessor);
+        UInt64 seq, Address predecessor)
+        topics abs, subject, actor;
 
     private Settings settings;
     private UInt128 supply;

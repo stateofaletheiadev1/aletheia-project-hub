@@ -25,7 +25,8 @@ TypeAlias     = "type" Ident "=" Type ";" ;
 Enum          = "enum" Ident "{" Ident { "," Ident } [ "," ] "}" ;
 Record        = "record" Ident "{" { Declared } "}" ;
 ErrorDecl     = "error" Ident Text ";" ;
-EventDecl     = "event" Ident [ Params ] ";" ;
+EventDecl     = "event" Ident [ Params ] [ "topics" Ident { "," Ident } ] ";" ;
+                                                            (* topics: Arno 0.2, at most 4 fields, ADR-083 *)
 Variable      = [ "private" ] Declared ;                    (* 'public' is refused: A1110 *)
 Declared      = Type Ident { "," Ident } ";" ;
 Params        = "(" [ Type Ident { "," Type Ident } ] ")" ;

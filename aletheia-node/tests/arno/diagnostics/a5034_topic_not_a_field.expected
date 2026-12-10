@@ -1,0 +1,1 @@
+a5034_topic_not_a_field.arno(5,54): error A5034: Event 'Paid' has no field named 'payee'. A topic must name one of the event's fields.

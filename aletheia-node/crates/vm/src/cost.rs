@@ -20,6 +20,9 @@ pub const CONTRACT_CREATE_BYTE: u64 = 50;
 /// An event: per event plus per encoded byte.
 pub const EVENT: u64 = 300;
 pub const EVENT_BYTE: u64 = 5;
+/// Each topic of a contract event (ADR-083, protocol version 4), plus the BLAKE3 cost of a
+/// topic derived by `hashOf`.
+pub const EVENT_TOPIC: u64 = 100;
 /// Memory growth, per 32 bytes (rounded up).
 pub const MEMORY_PER_32_BYTES: u64 = 3;
 /// A call to another routine of the same contract.

@@ -182,18 +182,24 @@ contract Abs012Mandates {
     event MandateCreated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, Address payee, MandateAsset kind, Address assetContract, Hash classId,
         UInt128 amountPerPeriod, UInt128 maxTotal, UInt64 periodMs, UInt64 startMs,
-        MissedPolicy missedPolicy, UInt8 maxAccrued, Hash reference);
+        MissedPolicy missedPolicy, UInt8 maxAccrued, Hash reference)
+        topics abs, subject, actor, payee;
     event MandateExecuted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, UInt32 n, UInt64 firstPeriod, UInt8 periods, UInt128 amount,
-        UInt64 dropped, UInt128 totalPaid);
+        UInt64 dropped, UInt128 totalPaid)
+        topics abs, subject, actor;
     event MandatePaused(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq);
+        UInt64 seq)
+        topics abs, subject, actor;
     event MandateResumed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt64 dropped);
+        UInt64 seq, UInt64 dropped)
+        topics abs, subject, actor;
     event MandateRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash reason);
+        UInt64 seq, Hash reason)
+        topics abs, subject, actor;
     event MandateCompleted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt128 totalPaid);
+        UInt64 seq, UInt128 totalPaid)
+        topics abs, subject, actor;
 
     private Map of Hash to Mandate mandates;
     private Map of Hash to Execution executions;

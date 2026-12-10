@@ -1,0 +1,6 @@
+// A5036: an event has at most four topics (spec Section 39).
+contract Ledger {
+    version 0.2;
+
+    event Moved(Address a, Address b, Address c, Address d, Address e) topics a, b, c, d, e;
+}

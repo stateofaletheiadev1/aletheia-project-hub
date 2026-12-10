@@ -236,21 +236,29 @@ contract Abs023BusinessRegistry {
     error LastSigner "ABS 23007: A business keeps at least one authorised signer.";
 
     event BusinessRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash name, Hash legalForm, Hash incorporation, Hash officers, UInt8 signers);
+        UInt64 seq, Hash name, Hash legalForm, Hash incorporation, Hash officers, UInt8 signers)
+        topics abs, subject, actor;
     event BusinessAmended(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, AmendField field, Hash value, Hash instrument, UInt32 revision);
+        UInt64 seq, AmendField field, Hash value, Hash instrument, UInt32 revision)
+        topics abs, subject, actor;
     event SignerAdded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address account, Hash instrument);
+        Address account, Hash instrument)
+        topics abs, subject, actor;
     event SignerRemoved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address account, Hash instrument);
+        UInt64 seq, Address account, Hash instrument)
+        topics abs, subject, actor;
     event LicenceLinked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash licence, Hash issuer);
+        UInt64 seq, Hash licence, Hash issuer)
+        topics abs, subject, actor;
     event LicenceUnlinked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash licence, Hash instrument);
+        UInt64 seq, Hash licence, Hash instrument)
+        topics abs, subject, actor;
     event StatusChanged(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, BusinessStatus previous, BusinessStatus status, Hash basis);
+        UInt64 seq, BusinessStatus previous, BusinessStatus status, Hash basis)
+        topics abs, subject, actor;
     event ChangeFiled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Hash change, Boolean filed);
+        Hash change, Boolean filed)
+        topics abs, subject, actor;
 
     private Address institutions;
     private Hash authority;

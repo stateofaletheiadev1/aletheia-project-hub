@@ -1,0 +1,6 @@
+// A5034: a topic names one of the event's own fields.
+contract Ledger {
+    version 0.2;
+
+    event Paid(Address payer, UInt128 amount) topics payee;
+}

@@ -1065,9 +1065,14 @@ pub fn generate(
             for (field, ty) in &event.fields {
                 fields.push((tables.text(field)?, tables.ty(program, ty)?));
             }
+            if !event.topics.is_empty() {
+                // Topics are written in the format-2 table (ADR-083).
+                tables.format_2 = true;
+            }
             events.push(PEventDef {
                 name: tables.text(&event.name)?,
                 fields,
+                topics: event.topics.clone(),
             });
         }
         let mut functions = Vec::new();

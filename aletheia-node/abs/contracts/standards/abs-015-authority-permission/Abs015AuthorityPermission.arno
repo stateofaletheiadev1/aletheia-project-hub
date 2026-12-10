@@ -233,29 +233,41 @@ contract Abs015AuthorityPermission {
     error ScopeExceeded "ABS 15004: A delegation cannot exceed the delegator's resource or time.";
 
     event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 approvals);
+        UInt8 approvals)
+        topics abs, subject, actor;
     event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 approvals);
+        UInt64 seq, UInt8 approvals)
+        topics abs, subject, actor;
     event RoleDefined(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Text max 64 name, RoleNamespace namespace, Hash adminRole, Boolean critical, Hash basis);
+        Text max 64 name, RoleNamespace namespace, Hash adminRole, Boolean critical, Hash basis)
+        topics abs, subject, actor;
     event RoleGranted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Hash resource, Address holder, Optional of UInt64 validUntilMs);
+        Hash resource, Address holder, Optional of UInt64 validUntilMs)
+        topics abs, subject, actor;
     event RoleRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Hash resource, Address holder);
+        Hash resource, Address holder)
+        topics abs, subject, actor;
     event Delegated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Hash role, Hash resource, Address delegate, UInt64 expiresAtMs, Boolean mayRedelegate);
+        Hash role, Hash resource, Address delegate, UInt64 expiresAtMs, Boolean mayRedelegate)
+        topics abs, subject, actor;
     event DelegationRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq);
+        UInt64 seq)
+        topics abs, subject, actor;
     event ActionConfigured(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash approverRole, UInt8 threshold, Address consumer, Hash basis);
+        UInt64 seq, Hash approverRole, UInt8 threshold, Address consumer, Hash basis)
+        topics abs, subject, actor;
     event ApprovalRecorded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash kind, Hash resource, UInt8 approvals);
+        UInt64 seq, Hash kind, Hash resource, UInt8 approvals)
+        topics abs, subject, actor;
     event ApprovalWithdrawn(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash kind, Hash resource, UInt8 approvals);
+        UInt64 seq, Hash kind, Hash resource, UInt8 approvals)
+        topics abs, subject, actor;
     event ApprovalConsumed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash kind, Hash resource);
+        UInt64 seq, Hash kind, Hash resource)
+        topics abs, subject, actor;
     event GovernorsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis);
+        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis)
+        topics abs, subject, actor;
 
     private List of Address max MaxGovernors governors;
     private UInt8 threshold;

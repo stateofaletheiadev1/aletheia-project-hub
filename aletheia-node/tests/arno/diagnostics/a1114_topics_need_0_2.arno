@@ -1,0 +1,6 @@
+// A1114: event topics are Arno 0.2; a 0.1 contract compiles exactly as before.
+contract Ledger {
+    version 0.1;
+
+    event Paid(Address payer, UInt128 amount) topics payer;
+}

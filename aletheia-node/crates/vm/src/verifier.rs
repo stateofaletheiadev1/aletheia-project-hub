@@ -28,8 +28,8 @@ use crate::opcode::{HostFn, Instr, Op};
 use crate::package::{
     Constant, EFFECT_CALLS_CONTRACTS, EFFECT_CHANGES_STORAGE, EFFECT_EMITS_EVENTS,
     EFFECT_RECEIVES_COINS, EFFECT_SENDS_COINS, FLAG_CONSTRUCTOR, FLAG_ENTRY, FLAG_REENTRANT,
-    FLAG_VIEW, FORMAT_VERSION, FunctionDef, LATEST_FORMAT, MAX_PARAMS, MAX_TEXT_CONSTANT, Package,
-    TypeDef,
+    FLAG_VIEW, FORMAT_VERSION, FORMAT_VERSION_2, FunctionDef, LATEST_FORMAT, MAX_PARAMS,
+    MAX_TEXT_CONSTANT, MAX_TOPICS, Package, TypeDef,
 };
 use crate::value::ADDRESS_BYTES;
 
@@ -217,6 +217,27 @@ impl Verifier<'_> {
                         "event {index}: a field is not a plain value"
                     )));
                 }
+            }
+            // ADR-083: at most four topics, each a field of the event, named once, in order.
+            let increasing = event
+                .topics
+                .iter()
+                .zip(event.topics.iter().skip(1))
+                .all(|(a, b)| a < b);
+            let in_range = event
+                .topics
+                .iter()
+                .all(|t| usize::from(*t) < event.fields.len());
+            let too_many = u32::try_from(event.topics.len()).map_or(true, |n| n > MAX_TOPICS);
+            if too_many || !increasing || !in_range {
+                return Err(reject(format!(
+                    "event {index}: topics must be at most {MAX_TOPICS} of its fields, in increasing order"
+                )));
+            }
+            if p.format < FORMAT_VERSION_2 && !event.topics.is_empty() {
+                return Err(reject(format!(
+                    "event {index}: topics need package format {FORMAT_VERSION_2}"
+                )));
             }
         }
         for (index, sig) in p.calls.iter().enumerate() {

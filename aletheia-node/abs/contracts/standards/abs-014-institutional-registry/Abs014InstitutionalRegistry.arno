@@ -187,27 +187,38 @@ contract Abs014InstitutionalRegistry {
     error LastKeyAdministrator "ABS 14004: The institution would keep too few key administrators.";
 
     event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 approvals);
+        UInt8 approvals)
+        topics abs, subject, actor;
     event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 approvals);
+        UInt8 approvals)
+        topics abs, subject, actor;
     event InstitutionRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Text max 16 shortCode, InstitutionClass category, Hash basis);
+        UInt64 seq, Text max 16 shortCode, InstitutionClass category, Hash basis)
+        topics abs, subject, actor;
     event RepresentativeAdded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address account, Hash role, Hash basis);
+        UInt64 seq, Address account, Hash role, Hash basis)
+        topics abs, subject, actor;
     event RepresentativeRemoved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address account, Hash role, Hash basis);
+        UInt64 seq, Address account, Hash role, Hash basis)
+        topics abs, subject, actor;
     event StatusChanged(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Status previous, Status current, Hash basis);
+        Status previous, Status current, Hash basis)
+        topics abs, subject, actor;
     event KeysProposed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt64 executableHeight, Hash basis);
+        UInt64 executableHeight, Hash basis)
+        topics abs, subject, actor;
     event KeysApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 approvals);
+        UInt8 approvals)
+        topics abs, subject, actor;
     event KeysRotated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 keyCount, Hash basis);
+        UInt8 keyCount, Hash basis)
+        topics abs, subject, actor;
     event KeysCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Hash basis);
+        Hash basis)
+        topics abs, subject, actor;
     event RegistrarsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt64 registrarEpoch, UInt8 threshold, Hash basis);
+        UInt64 seq, UInt64 registrarEpoch, UInt8 threshold, Hash basis)
+        topics abs, subject, actor;
 
     private List of Address max MaxRegistrars registrars;
     private UInt8 threshold;

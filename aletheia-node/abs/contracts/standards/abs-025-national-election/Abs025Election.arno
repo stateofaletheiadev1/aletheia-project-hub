@@ -231,25 +231,35 @@ contract Abs025Election {
     event ElectionConfigured(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, Hash title, UInt8 contests, UInt64 registrationOpensAtMs,
         UInt64 votingOpensAtMs, UInt64 votingClosesAtMs, UInt64 revealClosesAtMs,
-        UInt8 trustees, UInt8 threshold);
+        UInt8 trustees, UInt8 threshold)
+        topics abs, subject, actor;
     event EligibilitySet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash root, UInt32 eligibleCount);
+        UInt64 seq, Hash root, UInt32 eligibleCount)
+        topics abs, subject, actor;
     event BallotCast(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Hash nullifier, Hash seal);
+        Hash nullifier, Hash seal)
+        topics abs, subject, actor;
     event BallotOpened(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash nullifier, List of UInt8 max MaxContests choices);
+        UInt64 seq, Hash nullifier, List of UInt8 max MaxContests choices)
+        topics abs, subject, actor;
     event TrusteeApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash action, UInt8 approvals);
+        UInt64 seq, Hash action, UInt8 approvals)
+        topics abs, subject, actor;
     event ResultCertified(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash result, UInt32 committed, UInt32 revealed);
+        UInt64 seq, Hash result, UInt32 committed, UInt32 revealed)
+        topics abs, subject, actor;
     event ResultPublished(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash declaration);
+        UInt64 seq, Hash declaration)
+        topics abs, subject, actor;
     event AuditRecorded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash report);
+        UInt64 seq, Hash report)
+        topics abs, subject, actor;
     event SuspensionRecorded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, ElectionPhase previous, Hash reason);
+        UInt64 seq, ElectionPhase previous, Hash reason)
+        topics abs, subject, actor;
     event ElectionResumed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt64 votingOpensAtMs, UInt64 votingClosesAtMs, UInt64 revealClosesAtMs);
+        UInt64 seq, UInt64 votingOpensAtMs, UInt64 votingClosesAtMs, UInt64 revealClosesAtMs)
+        topics abs, subject, actor;
 
     private Address institutions;
     private Hash authority;

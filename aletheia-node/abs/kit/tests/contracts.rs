@@ -89,7 +89,8 @@ contract Abs014Sample {
         List of Hash max 4 interfaces;
     }
     error NotFound "ABS 9: Missing.";
-    event Done(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq);
+    event Done(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq)
+        topics abs, subject, actor;
     public view function absInfo() returns AbsInfo {
         AbsInfo info;
         return info;
@@ -149,6 +150,16 @@ contract Abs014Sample {
             "does not start with the envelope",
         ),
         (
+            base.replace("topics abs, subject, actor;", ";"),
+            14,
+            "its topics must start with abs, subject, actor",
+        ),
+        (
+            base.replace("topics abs, subject, actor;", "topics abs, actor;"),
+            14,
+            "its topics must start with abs, subject, actor",
+        ),
+        (
             base.replace(
                 "List of Hash max 4 interfaces;",
                 "List of Hash max 5 interfaces;",
@@ -173,7 +184,7 @@ contract Abs014Sample {
             "marked reentrant",
         ),
         (
-            base.replace("UInt64 seq);", "UInt64 seq, Hash correlationId);")
+            base.replace("UInt64 seq)", "UInt64 seq, Hash correlationId)")
                 .replace(
                     "emit Done(14, 1, none, caller.address, 1)",
                     "emit Done(14, 1, none, caller.address, 1, none)",
@@ -182,14 +193,11 @@ contract Abs014Sample {
             "",
         ),
         (
-            base.replace(
-                "UInt64 seq);",
-                "UInt64 seq, UInt8 kind, Hash correlationId);",
-            )
-            .replace(
-                "emit Done(14, 1, none, caller.address, 1)",
-                "emit Done(14, 1, none, caller.address, 1, 0, none)",
-            ),
+            base.replace("UInt64 seq)", "UInt64 seq, UInt8 kind, Hash correlationId)")
+                .replace(
+                    "emit Done(14, 1, none, caller.address, 1)",
+                    "emit Done(14, 1, none, caller.address, 1, 0, none)",
+                ),
             14,
             "correlationId must be the Hash right after the envelope",
         ),

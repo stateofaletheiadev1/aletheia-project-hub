@@ -272,25 +272,35 @@ contract Abs018Procurement {
 
     event TenderCreated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
         Hash institution, Hash reference, Hash documents, UInt128 maxPrice, UInt64 closesAtMs,
-        UInt64 revealClosesAtMs);
+        UInt64 revealClosesAtMs)
+        topics abs, subject, actor;
     event TenderPublished(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt64 opensAtMs, UInt64 closesAtMs);
+        UInt64 seq, UInt64 opensAtMs, UInt64 closesAtMs)
+        topics abs, subject, actor;
     event EligibilityRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address bidder, Hash business);
+        UInt64 seq, Address bidder, Hash business)
+        topics abs, subject, actor;
     event BidCommitted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Hash commitment, UInt32 bids);
+        Hash commitment, UInt32 bids)
+        topics abs, subject, actor;
     event BidRevealed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt128 price, Hash documentHash);
+        UInt128 price, Hash documentHash)
+        topics abs, subject, actor;
     event EvaluationRecorded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address bidder, Hash scores);
+        UInt64 seq, Address bidder, Hash scores)
+        topics abs, subject, actor;
     event TenderAwarded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address bidder, UInt128 price, Hash scores, Hash agreement, UInt8 approvals);
+        Address bidder, UInt128 price, Hash scores, Hash agreement, UInt8 approvals)
+        topics abs, subject, actor;
     event EscrowLinked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Hash escrow, UInt8 milestones);
+        Hash escrow, UInt8 milestones)
+        topics abs, subject, actor;
     event MilestoneRecorded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 index, Hash evidence, TenderStatus status);
+        UInt64 seq, UInt8 index, Hash evidence, TenderStatus status)
+        topics abs, subject, actor;
     event TenderCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, TenderStatus previous, Hash reason);
+        UInt64 seq, TenderStatus previous, Hash reason)
+        topics abs, subject, actor;
 
     private Address institutions;
     private Map of Hash to Tender tenders;

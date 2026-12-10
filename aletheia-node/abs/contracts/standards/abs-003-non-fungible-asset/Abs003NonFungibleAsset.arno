@@ -200,37 +200,53 @@ contract Abs003NonFungibleAsset {
     error SuccessorInvalid "ABS 3007: The successor is not an ABS-003 collection of the same major version, with the code named, that names this one as its predecessor and has room for its tokens.";
 
     event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 set, UInt8 approvals);
+        UInt8 set, UInt8 approvals)
+        topics abs, subject, actor;
     event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 set, UInt8 approvals);
+        UInt64 seq, UInt8 set, UInt8 approvals)
+        topics abs, subject, actor;
     event NftTransferred(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address from, Address recipient, Boolean safe);
+        UInt64 seq, Address from, Address recipient, Boolean safe)
+        topics abs, subject, actor, recipient;
     event NftApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address owner, Optional of Address spender);
+        Address owner, Optional of Address spender)
+        topics abs, subject, actor;
     event OperatorSet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address operator, Boolean approved);
+        Address operator, Boolean approved)
+        topics abs, subject, actor;
     event NftMinted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address owner, Hash reference, Hash basis);
+        Address owner, Hash reference, Hash basis)
+        topics abs, subject, actor;
     event NftBurned(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address owner, Boolean byAuthority, Hash basis);
+        Address owner, Boolean byAuthority, Hash basis)
+        topics abs, subject, actor;
     event MembersReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 set, UInt64 setEpoch, UInt8 threshold, Hash basis);
+        UInt64 seq, UInt8 set, UInt64 setEpoch, UInt8 threshold, Hash basis)
+        topics abs, subject, actor;
     event MintingRenounced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash basis);
+        UInt64 seq, Hash basis)
+        topics abs, subject, actor;
     event RetirementScheduled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address successor, Hash codeHash, UInt64 readyAtMs, Hash basis);
+        UInt64 seq, Address successor, Hash codeHash, UInt64 readyAtMs, Hash basis)
+        topics abs, subject, actor;
     event RetirementCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address successor);
+        UInt64 seq, Address successor)
+        topics abs, subject, actor;
     event Retired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address successor, UInt64 tokens);
+        Address successor, UInt64 tokens)
+        topics abs, subject, actor;
     event NftReleased(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address owner);
+        Address owner)
+        topics abs, subject, actor;
     event NftMigrated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address owner);
+        Address owner)
+        topics abs, subject, actor;
     event NftRecovered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address from, Address recipient, Hash order);
+        Address from, Address recipient, Hash order)
+        topics abs, subject, actor, recipient;
     event PredecessorRetired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address predecessor);
+        UInt64 seq, Address predecessor)
+        topics abs, subject, actor;
 
     private Settings settings;
     private Map of Hash to Token tokens;

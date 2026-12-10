@@ -259,25 +259,34 @@ contract Abs022LandRegistry {
     error ParcelRetired "ABS 22007: The parcel is retired and takes no new properties.";
 
     event ParcelRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash geometry);
+        UInt64 seq, Hash geometry)
+        topics abs, subject, actor;
     event ParcelResurveyed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash geometry, UInt32 revision);
+        UInt64 seq, Hash geometry, UInt32 revision)
+        topics abs, subject, actor;
     event ParcelRetirement(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash basis);
+        UInt64 seq, Hash basis)
+        topics abs, subject, actor;
     event PropertyRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash parcel, Hash description, UInt8 owners, Hash instrument);
+        UInt64 seq, Hash parcel, Hash description, UInt8 owners, Hash instrument)
+        topics abs, subject, actor;
     event InterestRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, Hash interest, InterestKind kind, Hash holder, UInt16 shareBps,
-        UInt16 rank, Hash instrument);
+        UInt16 rank, Hash instrument)
+        topics abs, subject, actor;
     event InterestTransferred(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, Hash interest, Hash successor, Hash remainder, UInt16 shareBps,
-        Hash instrument, Boolean byCourt);
+        Hash instrument, Boolean byCourt)
+        topics abs, subject, actor;
     event InterestDischarged(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash interest, Hash instrument, Boolean byCourt);
+        UInt64 seq, Hash interest, Hash instrument, Boolean byCourt)
+        topics abs, subject, actor;
     event CourtOrderApplied(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash court, CourtAction action, Hash interest, Hash order);
+        UInt64 seq, Hash court, CourtAction action, Hash interest, Hash order)
+        topics abs, subject, actor;
     event ConsentRecorded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash holder, Boolean given, Boolean byRegistrar);
+        UInt64 seq, Hash holder, Boolean given, Boolean byRegistrar)
+        topics abs, subject, actor;
 
     private Address institutions;
     private Hash authority;

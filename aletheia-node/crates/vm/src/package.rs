@@ -6,7 +6,8 @@
 //!             | constants list<Constant> (≤ 4096) | types list<TypeDef> (≤ 4096)
 //!             | functions list<FunctionDef> (≤ 256) | storage list<StorageSlot> (≤ 256)
 //!             | errors list<ErrorDef> (≤ 256) | events list<EventDef> (≤ 256)
-//!             | [format 2: calls list<CallSig> (≤ 256)]
+//!             | [format 2: calls list<CallSig> (≤ 256)
+//!                | topics list<list<u8> (≤ 4)>, one entry per event]
 //!             | code bytes (≤ 256 KiB, whole instructions)
 //! code_hash   = BLAKE3 in key-derivation mode, context "ALETHEIA/ARNO-CODE/v1", over body
 //! ```
@@ -18,6 +19,8 @@
 //!
 //! Format 2 (ADR-079, protocol version 4) adds the `calls` table that `XCALL` and `XTRY` name.
 //! A format-1 package has no such table and its body, so its code hash, is exactly what it was.
+//! Format 2 also has the `topics` table (ADR-083): for each event, in order, the indices of the
+//! fields that are its topics.
 
 use aletheia_core::{AceDecode, AceEncode, AceReader, AceWriter, AletheiaError, ErrorCode, Hash32};
 
@@ -36,6 +39,8 @@ pub const MAX_STORAGE: u32 = 256;
 pub const MAX_ERRORS: u32 = 256;
 pub const MAX_EVENTS: u32 = 256;
 pub const MAX_FIELDS: u32 = 256;
+/// Topics of one event (spec Section 39, ADR-083).
+pub const MAX_TOPICS: u32 = 4;
 pub const MAX_CODE_BYTES: u32 = 256 * 1024;
 pub const MAX_REGISTERS: u32 = 255;
 pub const MAX_PARAMS: u32 = 32;
@@ -361,6 +366,24 @@ pub struct ErrorDef {
 pub struct EventDef {
     pub name: u16,
     pub fields: Vec<(u16, u16)>,
+    /// Indices into `fields` of the event's topics, increasing. Written in the format-2
+    /// `topics` table; always empty in format 1 (ADR-083).
+    pub topics: Vec<u8>,
+}
+
+/// One entry of the format-2 `topics` table.
+struct EventTopics(Vec<u8>);
+
+impl AceEncode for EventTopics {
+    fn encode(&self, out: &mut AceWriter) {
+        out.list(&self.0);
+    }
+}
+
+impl AceDecode for EventTopics {
+    fn decode(input: &mut AceReader<'_>) -> Result<EventTopics, AletheiaError> {
+        Ok(EventTopics(input.list(MAX_TOPICS)?))
+    }
 }
 
 impl AceEncode for StorageSlot {
@@ -413,7 +436,11 @@ impl AceDecode for EventDef {
         let fields = (0..n)
             .map(|_| Ok((input.u16()?, input.u16()?)))
             .collect::<Result<_, AletheiaError>>()?;
-        Ok(EventDef { name, fields })
+        Ok(EventDef {
+            name,
+            fields,
+            topics: Vec::new(),
+        })
     }
 }
 
@@ -489,6 +516,15 @@ pub struct Package {
 
 impl Package {
     fn body(&self) -> Vec<u8> {
+        let topics: Vec<EventTopics> = self
+            .events
+            .iter()
+            .map(|e| EventTopics(e.topics.clone()))
+            .collect();
+        self.body_with(&topics)
+    }
+
+    fn body_with(&self, topics: &[EventTopics]) -> Vec<u8> {
         let mut out = AceWriter::new();
         out.bytes(self.compiler.as_bytes());
         self.source_hash.encode(&mut out);
@@ -501,6 +537,7 @@ impl Package {
         out.list(&self.events);
         if self.format >= FORMAT_VERSION_2 {
             out.list(&self.calls);
+            out.list(topics);
         }
         out.bytes(&self.code);
         out.into_bytes()
@@ -545,7 +582,7 @@ impl Package {
         let compiler = core::str::from_utf8(compiler)
             .map_err(|_| malformed("the compiler id is not UTF-8".to_owned()))?
             .to_owned();
-        let package = Package {
+        let mut package = Package {
             format,
             arno_version,
             compiler,
@@ -562,8 +599,22 @@ impl Package {
             } else {
                 Vec::new()
             },
-            code: input.bytes(MAX_CODE_BYTES)?.to_vec(),
+            code: Vec::new(),
         };
+        if format >= FORMAT_VERSION_2 {
+            let topics: Vec<EventTopics> = input.list(MAX_EVENTS)?;
+            if topics.len() != package.events.len() {
+                return Err(malformed(format!(
+                    "the topics table has {} entries for {} events",
+                    topics.len(),
+                    package.events.len()
+                )));
+            }
+            for (event, EventTopics(topics)) in package.events.iter_mut().zip(topics) {
+                event.topics = topics;
+            }
+        }
+        package.code = input.bytes(MAX_CODE_BYTES)?.to_vec();
         input.finish()?;
         if package.code_hash() != code_hash {
             return Err(malformed(
@@ -579,5 +630,52 @@ impl Package {
             Constant::Text(bytes) => core::str::from_utf8(bytes).ok(),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    /// ADR-083: a format-2 topics table must have one entry per event; a package whose code
+    /// hash is right but whose table is short is malformed, not read with topics missing.
+    #[test]
+    fn a_topics_table_without_one_entry_per_event_is_malformed() {
+        let event = |topics: Vec<u8>| EventDef {
+            name: 0,
+            fields: vec![(0, 0), (0, 0)],
+            topics,
+        };
+        let package = Package {
+            format: FORMAT_VERSION_2,
+            arno_version: 0x0002,
+            compiler: "test".to_owned(),
+            source_hash: Hash32::ZERO,
+            name: 0,
+            constants: vec![Constant::Text(b"E".to_vec())],
+            types: vec![TypeDef::U64],
+            functions: Vec::new(),
+            storage: Vec::new(),
+            errors: Vec::new(),
+            events: vec![event(vec![1]), event(Vec::new())],
+            calls: Vec::new(),
+            code: Vec::new(),
+        };
+        assert_eq!(Package::from_bytes(&package.to_bytes()).unwrap(), package);
+
+        let body = package.body_with(&[EventTopics(vec![1])]);
+        let mut hasher = blake3::Hasher::new_derive_key(CODE_HASH_CONTEXT);
+        hasher.update(&body);
+        let mut out = AceWriter::new();
+        out.fixed(&MAGIC);
+        out.u16(package.format);
+        out.u16(package.arno_version);
+        Hash32::from_bytes(*hasher.finalize().as_bytes()).encode(&mut out);
+        out.fixed(&body);
+        let error = Package::from_bytes(&out.into_bytes()).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::VmPackageMalformed);
+        assert!(error.detail().contains("1 entries for 2 events"), "{error}");
     }
 }

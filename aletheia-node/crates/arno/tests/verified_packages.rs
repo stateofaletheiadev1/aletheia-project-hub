@@ -78,7 +78,7 @@ impl Host for MemoryHost {
     fn transfer(&mut self, _: u32, _: u128, _: &[u8; 20]) -> Result<(), Trap> {
         Ok(())
     }
-    fn emit(&mut self, _: u16, _: Vec<u8>) -> Result<(), Trap> {
+    fn emit(&mut self, _: u16, _: Vec<[u8; 32]>, _: Vec<u8>) -> Result<(), Trap> {
         Ok(())
     }
     fn verify_ed25519(&self, _: &[u8; 32], _: &[u8; 32], _: &[u8; 64]) -> bool {

@@ -146,19 +146,26 @@ contract Abs027InterfaceRegistry {
     error InterfaceNotSupported "ABS 27002: The target does not answer for this interface.";
 
     event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 approvals);
+        UInt8 approvals)
+        topics abs, subject, actor;
     event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 approvals);
+        UInt64 seq, UInt8 approvals)
+        topics abs, subject, actor;
     event ContractRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address target, UInt16 standard, UInt64 specVersion, Hash codeHash);
+        UInt64 seq, Address target, UInt16 standard, UInt64 specVersion, Hash codeHash)
+        topics abs, subject, actor;
     event ContractValidated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address target, Boolean passed);
+        UInt64 seq, Address target, Boolean passed)
+        topics abs, subject, actor;
     event ContractDeprecated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address target, Hash basis);
+        UInt64 seq, Address target, Hash basis)
+        topics abs, subject, actor;
     event PublisherChanged(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address account, Boolean allowed, Hash basis);
+        UInt64 seq, Address account, Boolean allowed, Hash basis)
+        topics abs, subject, actor;
     event GovernorsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis);
+        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis)
+        topics abs, subject, actor;
 
     private List of Address max MaxGovernors governors;
     private UInt8 threshold;

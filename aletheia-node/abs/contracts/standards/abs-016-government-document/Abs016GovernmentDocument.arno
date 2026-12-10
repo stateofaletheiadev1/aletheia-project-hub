@@ -187,18 +187,24 @@ contract Abs016GovernmentDocument {
     error SubjectCommitmentReused "ABS 16001: This subject commitment is already in use.";
 
     event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 approvals);
+        UInt8 approvals)
+        topics abs, subject, actor;
     event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 approvals);
+        UInt64 seq, UInt8 approvals)
+        topics abs, subject, actor;
     event DocumentIssued(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash issuer, DocumentKind kind, Hash typeCode, Hash contentHash);
+        UInt64 seq, Hash issuer, DocumentKind kind, Hash typeCode, Hash contentHash)
+        topics abs, subject, actor;
     event DocumentSuperseded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash previousVersion, UInt32 revision, Hash contentHash);
+        UInt64 seq, Hash previousVersion, UInt32 revision, Hash contentHash)
+        topics abs, subject, actor;
     event DocumentStatusChanged(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, DocumentStatus previous, DocumentStatus current, UInt16 reasonCode,
-        Hash basis);
+        Hash basis)
+        topics abs, subject, actor;
     event GovernorsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis);
+        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis)
+        topics abs, subject, actor;
 
     private List of Address max MaxGovernors governors;
     private UInt8 threshold;

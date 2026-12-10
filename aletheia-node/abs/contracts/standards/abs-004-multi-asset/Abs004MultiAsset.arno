@@ -235,40 +235,57 @@ contract Abs004MultiAsset {
     error BatchMismatch "ABS 4008: The batch's lists are empty or of different lengths.";
 
     event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 set, UInt8 approvals);
+        UInt8 set, UInt8 approvals)
+        topics abs, subject, actor;
     event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 set, UInt8 approvals);
+        UInt64 seq, UInt8 set, UInt8 approvals)
+        topics abs, subject, actor;
     event ClassCreated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
         ClassKind kind, UInt8 decimals, Optional of UInt128 maxSupply, Hash reference,
-        Hash basis);
+        Hash basis)
+        topics abs, subject, actor;
     event Transferred(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address from, Address recipient, UInt128 amount);
+        Address from, Address recipient, UInt128 amount)
+        topics abs, subject, actor, recipient;
     event OperatorSet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address operator, Boolean approved);
+        Address operator, Boolean approved)
+        topics abs, subject, actor;
     event Issued(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address recipient, UInt128 amount, Hash basis);
+        Address recipient, UInt128 amount, Hash basis)
+        topics abs, subject, actor, recipient;
     event Destroyed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address owner, UInt128 amount, Boolean byAuthority, Hash basis);
+        Address owner, UInt128 amount, Boolean byAuthority, Hash basis)
+        topics abs, subject, actor;
     event MembersReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 set, UInt64 setEpoch, UInt8 threshold, Hash basis);
+        UInt64 seq, UInt8 set, UInt64 setEpoch, UInt8 threshold, Hash basis)
+        topics abs, subject, actor;
     event IssuanceRenounced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash basis);
+        UInt64 seq, Hash basis)
+        topics abs, subject, actor;
     event RetirementScheduled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address successor, Hash codeHash, UInt64 readyAtMs, Hash basis);
+        UInt64 seq, Address successor, Hash codeHash, UInt64 readyAtMs, Hash basis)
+        topics abs, subject, actor;
     event RetirementCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address successor);
+        UInt64 seq, Address successor)
+        topics abs, subject, actor;
     event Retired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address successor, UInt64 classes);
+        Address successor, UInt64 classes)
+        topics abs, subject, actor;
     event Released(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address owner, UInt128 amount);
+        Address owner, UInt128 amount)
+        topics abs, subject, actor;
     event ClassCopied(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address predecessor, UInt128 outstanding);
+        Address predecessor, UInt128 outstanding)
+        topics abs, subject, actor;
     event Migrated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address owner, UInt128 amount);
+        Address owner, UInt128 amount)
+        topics abs, subject, actor;
     event Recovered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address from, Address recipient, UInt128 amount, Hash order);
+        Address from, Address recipient, UInt128 amount, Hash order)
+        topics abs, subject, actor, recipient;
     event PredecessorRetired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address predecessor);
+        UInt64 seq, Address predecessor)
+        topics abs, subject, actor;
 
     private Settings settings;
     private Map of Hash to ClassInfo classes;

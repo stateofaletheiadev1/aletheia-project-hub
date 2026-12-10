@@ -247,30 +247,41 @@ contract Abs017Treasury {
     error ExceedsAllocation "ABS 17002: The line's uncommitted allocation is less than the amount.";
 
     event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 approvals);
+        UInt8 approvals)
+        topics abs, subject, actor;
     event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 approvals);
+        UInt64 seq, UInt8 approvals)
+        topics abs, subject, actor;
     event GovernorsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis);
+        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis)
+        topics abs, subject, actor;
     event AccountOpened(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
         Hash owner, Hash code, TreasuryAsset kind, Address assetContract,
-        UInt8 approvalThreshold, UInt64 timelockMs, Hash basis);
+        UInt8 approvalThreshold, UInt64 timelockMs, Hash basis)
+        topics abs, subject, actor;
     event Deposited(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt128 amount, UInt128 balance);
+        UInt128 amount, UInt128 balance)
+        topics abs, subject, actor;
     event Allocated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
         Hash account, Hash line, UInt32 period, UInt128 amount, UInt128 allocated,
-        Hash appropriation);
+        Hash appropriation)
+        topics abs, subject, actor;
     event AllocationReleased(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt128 amount, UInt128 allocated, Hash basis);
+        UInt64 seq, UInt128 amount, UInt128 allocated, Hash basis)
+        topics abs, subject, actor;
     event DisbursementProposed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, Hash account, Hash lineKey, Address payee, UInt128 amount, Hash purpose,
-        UInt64 expiresAtMs);
+        UInt64 expiresAtMs)
+        topics abs, subject, actor, payee;
     event DisbursementApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 approvals);
+        UInt64 seq, UInt8 approvals)
+        topics abs, subject, actor;
     event DisbursementExecuted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address payee, UInt128 amount, UInt8 approvals);
+        UInt64 seq, Address payee, UInt128 amount, UInt8 approvals)
+        topics abs, subject, actor, payee;
     event DisbursementCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash reason);
+        UInt64 seq, Hash reason)
+        topics abs, subject, actor;
 
     private List of Address max MaxGovernors governors;
     private UInt8 threshold;

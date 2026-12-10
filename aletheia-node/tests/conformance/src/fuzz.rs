@@ -317,7 +317,7 @@ impl aletheia_vm::Host for NullHost {
     fn transfer(&mut self, _: u32, _: u128, _: &[u8; 20]) -> Result<(), aletheia_vm::Trap> {
         Ok(())
     }
-    fn emit(&mut self, _: u16, _: Vec<u8>) -> Result<(), aletheia_vm::Trap> {
+    fn emit(&mut self, _: u16, _: Vec<[u8; 32]>, _: Vec<u8>) -> Result<(), aletheia_vm::Trap> {
         Ok(())
     }
     fn verify_ed25519(&self, _: &[u8; 32], _: &[u8; 32], _: &[u8; 64]) -> bool {

@@ -20,6 +20,11 @@ pub const ENVELOPE: [(&str, &str); 5] = [
     ("seq", "UInt64"),
 ];
 
+/// The envelope fields every event indexes (ABS Part 5.4: abs, kind, record, actor; the kind
+/// is the event type, which the chain records anyway): their indices in `ENVELOPE`. A fourth
+/// topic, when an event has one, is the party receiving value (ADR-083).
+pub const ENVELOPE_TOPICS: [u8; 3] = [0, 2, 3];
+
 /// The `AbsInfo` record `absInfo()` returns.
 pub const ABS_INFO: [(&str, &str); 4] = [
     ("standard", "UInt16"),
@@ -103,6 +108,12 @@ pub fn check(package: &Package, standard: u16, registry: &Registry) -> Vec<Strin
             problems.push(format!(
                 "event {event_name}: does not start with the envelope abs, implVersion, \
                  subject, actor, seq (ABS Part 5.4)"
+            ));
+        }
+        if !event.topics.starts_with(&ENVELOPE_TOPICS) {
+            problems.push(format!(
+                "event {event_name}: its topics must start with abs, subject, actor \
+                 (ABS Part 5.4, ADR-083)"
             ));
         }
         // ABS-030 rule 6: a correlation id sits right after the envelope, so indexers find

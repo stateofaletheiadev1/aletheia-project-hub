@@ -29,6 +29,8 @@ pub struct ErrorDef {
 pub struct EventDef {
     pub name: String,
     pub fields: Vec<(String, Ty)>,
+    /// Indices into `fields`, increasing (ADR-083).
+    pub topics: Vec<u8>,
 }
 
 /// One routine of another contract, as declared in an interface. A leading `Signer` is not

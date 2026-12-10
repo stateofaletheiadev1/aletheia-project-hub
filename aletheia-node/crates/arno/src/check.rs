@@ -174,6 +174,54 @@ impl Checker<'_> {
         }
     }
 
+    /// The field indices of an event's `topics` clause, in field order (ADR-083).
+    fn event_topics(&mut self, declaration: &ast::EventDecl, fields: &[(String, Ty)]) -> Vec<u8> {
+        let Some(span) = declaration.topics_span else {
+            return Vec::new();
+        };
+        self.needs_v2("A 'topics' clause on an event", span);
+        if declaration.topics.len() > 4 {
+            self.error(
+                "A5036",
+                span,
+                format!(
+                    "Event '{}' names {} topics, but an event can have at most 4.",
+                    declaration.name.name,
+                    declaration.topics.len()
+                ),
+            );
+        }
+        let mut topics = Vec::new();
+        for topic in &declaration.topics {
+            let Some(index) = fields.iter().position(|(name, _)| key(name) == topic.key()) else {
+                self.error(
+                    "A5034",
+                    topic.span,
+                    format!(
+                        "Event '{}' has no field named '{}'. A topic must name one of the event's fields.",
+                        declaration.name.name, topic.name
+                    ),
+                );
+                continue;
+            };
+            let index = u8::try_from(index).unwrap_or(u8::MAX);
+            if topics.contains(&index) {
+                self.error(
+                    "A5035",
+                    topic.span,
+                    format!(
+                        "The field '{}' is already a topic of this event.",
+                        topic.name
+                    ),
+                );
+                continue;
+            }
+            topics.push(index);
+        }
+        topics.sort_unstable();
+        topics
+    }
+
     fn uses(&self, unit: &str) -> bool {
         self.uses.contains(&key(unit))
     }
@@ -577,11 +625,13 @@ impl Checker<'_> {
                 }
                 fields.extend(group.names.iter().map(|n| (n.name.clone(), ty.clone())));
             }
+            let topics = self.event_topics(declaration, &fields);
             self.events
                 .insert(declaration.name.key(), len_u16(self.program.events.len()));
             self.program.events.push(EventDef {
                 name: declaration.name.name.clone(),
                 fields,
+                topics,
             });
         }
         for group in &unit.storage {

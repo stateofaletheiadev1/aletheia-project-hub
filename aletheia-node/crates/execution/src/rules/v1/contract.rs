@@ -102,7 +102,9 @@ impl Host for OverlayHost<'_, '_> {
         Ok(())
     }
 
-    fn emit(&mut self, event: u16, data: Vec<u8>) -> Result<(), Trap> {
+    /// Versions 1 to 3 run only format-1 packages, whose events have no topics (ADR-083): the
+    /// event is written exactly as it always was.
+    fn emit(&mut self, event: u16, _topics: Vec<[u8; 32]>, data: Vec<u8>) -> Result<(), Trap> {
         let name = self
             .event_names
             .get(usize::from(event))

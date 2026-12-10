@@ -549,7 +549,8 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// `event Paid(Address wallet, UInt128 amount);`
+    /// `event Paid(Address wallet, UInt128 amount);`, optionally followed by
+    /// `topics wallet` (ADR-083). `topics` is not a reserved word.
     fn event(&mut self, out: &mut Vec<EventDecl>) -> Parse<()> {
         self.bump();
         let name = self.ident("for the event")?;
@@ -558,8 +559,22 @@ impl Parser<'_> {
         } else {
             Vec::new()
         };
+        let mut topics = Vec::new();
+        let mut topics_span = None;
+        if self.at_word("topics") {
+            topics_span = Some(self.bump());
+            topics.push(self.ident("for a topic, naming one of the event's fields")?);
+            while self.eat(&TokenKind::Comma) {
+                topics.push(self.ident("for a topic, naming one of the event's fields")?);
+            }
+        }
         self.semicolon("after the event")?;
-        out.push(EventDecl { name, params });
+        out.push(EventDecl {
+            name,
+            params,
+            topics,
+            topics_span,
+        });
         Ok(())
     }
 

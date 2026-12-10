@@ -228,28 +228,39 @@ contract Abs029OracleAttestation {
     error NotCurrent "ABS 29005: Only the provider's current attestation for the topic can be corrected.";
 
     event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 approvals);
+        UInt8 approvals)
+        topics abs, subject, actor;
     event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 approvals);
+        UInt64 seq, UInt8 approvals)
+        topics abs, subject, actor;
     event ProviderRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Text max 32 code, Hash basis);
+        UInt64 seq, Text max 32 code, Hash basis)
+        topics abs, subject, actor;
     event ProviderUpdated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash basis);
+        UInt64 seq, Hash basis)
+        topics abs, subject, actor;
     event ProviderRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash basis);
+        UInt64 seq, Hash basis)
+        topics abs, subject, actor;
     event FeedConfigured(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 quorum, Aggregation aggregation, Hash basis);
+        UInt8 quorum, Aggregation aggregation, Hash basis)
+        topics abs, subject, actor;
     event AttestationSubmitted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, Hash provider, Hash topic, UInt128 value, Hash valueHash,
-        UInt64 observedAtMs);
+        UInt64 observedAtMs)
+        topics abs, subject, actor;
     event AttestationCorrected(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash corrects, Hash provider, Hash topic);
+        UInt64 seq, Hash corrects, Hash provider, Hash topic)
+        topics abs, subject, actor;
     event AttestationDisputed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash evidence);
+        UInt64 seq, Hash evidence)
+        topics abs, subject, actor;
     event DisputeResolved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Boolean upheld, Hash basis);
+        UInt64 seq, Boolean upheld, Hash basis)
+        topics abs, subject, actor;
     event GovernorsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis);
+        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis)
+        topics abs, subject, actor;
 
     private List of Address max MaxGovernors governors;
     private UInt8 threshold;

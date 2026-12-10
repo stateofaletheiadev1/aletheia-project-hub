@@ -306,33 +306,46 @@ contract Abs021Disputes {
     error RefundNotForDispute "ABS 21008: The refund is not a requested refund of the disputed payment.";
 
     event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 approvals);
+        UInt8 approvals)
+        topics abs, subject, actor;
     event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 approvals);
+        UInt64 seq, UInt8 approvals)
+        topics abs, subject, actor;
     event GovernorsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis);
+        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis)
+        topics abs, subject, actor;
     event ForumConfigured(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash appealForum, UInt64 appealWindowMs, Boolean active, Hash basis);
+        UInt64 seq, Hash appealForum, UInt64 appealWindowMs, Boolean active, Hash basis)
+        topics abs, subject, actor;
     event DisputeFiled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
         Hash forum, SubjectKind kind, Address subjectContract, Hash subjectId, UInt128 amount,
-        Hash claim, UInt8 respondents);
+        Hash claim, UInt8 respondents)
+        topics abs, subject, actor;
     event CaseAccepted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Hash forum, UInt64 evidenceClosesAtMs);
+        Hash forum, UInt64 evidenceClosesAtMs)
+        topics abs, subject, actor;
     event ArbitratorsAssigned(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt32 round, UInt8 arbitrators, UInt8 quorum);
+        UInt64 seq, UInt32 round, UInt8 arbitrators, UInt8 quorum)
+        topics abs, subject, actor;
     event EvidenceSubmitted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 index, Hash digest);
+        UInt64 seq, UInt8 index, Hash digest)
+        topics abs, subject, actor;
     event DecisionVoted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt32 round, Hash decision);
+        UInt64 seq, UInt32 round, Hash decision)
+        topics abs, subject, actor;
     event DecisionReached(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, Hash decision, UInt16 outcome, Hash document, UInt8 votes,
-        UInt64 appealClosesAtMs);
+        UInt64 appealClosesAtMs)
+        topics abs, subject, actor;
     event DecisionAppealed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash decision, Hash forum, Hash grounds);
+        UInt64 seq, Hash decision, Hash forum, Hash grounds)
+        topics abs, subject, actor;
     event SettlementExecuted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash decision, SettlementAction action);
+        UInt64 seq, Hash decision, SettlementAction action)
+        topics abs, subject, actor;
     event DisputeClosed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, DisputeStatus previous, Hash reason);
+        UInt64 seq, DisputeStatus previous, Hash reason)
+        topics abs, subject, actor;
 
     private List of Address max MaxGovernors governors;
     private UInt8 threshold;

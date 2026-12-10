@@ -169,18 +169,24 @@ contract Abs013GovernmentIdentity {
     error IssuerKeyUnknown "ABS 13003: The key is not a current key of the issuing institution.";
 
     event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 approvals);
+        UInt8 approvals)
+        topics abs, subject, actor;
     event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 approvals);
+        UInt64 seq, UInt8 approvals)
+        topics abs, subject, actor;
     event TypeDefined(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Text max 48 code, Boolean issuing, Hash basis);
+        Text max 48 code, Boolean issuing, Hash basis)
+        topics abs, subject, actor;
     event CredentialIssued(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash issuer, Hash credentialType, UInt64 expiresAtMs);
+        UInt64 seq, Hash issuer, Hash credentialType, UInt64 expiresAtMs)
+        topics abs, subject, actor;
     event CredentialStatusChanged(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, CredentialState previous, CredentialState current, UInt16 reasonCode,
-        Hash basis);
+        Hash basis)
+        topics abs, subject, actor;
     event GovernorsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis);
+        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis)
+        topics abs, subject, actor;
 
     private List of Address max MaxGovernors governors;
     private UInt8 threshold;

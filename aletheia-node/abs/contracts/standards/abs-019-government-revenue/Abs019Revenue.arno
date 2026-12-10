@@ -299,29 +299,40 @@ contract Abs019Revenue {
     error RuleRetired "ABS 19004: The allocation rule is retired.";
 
     event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 approvals);
+        UInt8 approvals)
+        topics abs, subject, actor;
     event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 approvals);
+        UInt64 seq, UInt8 approvals)
+        topics abs, subject, actor;
     event GovernorsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis);
+        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis)
+        topics abs, subject, actor;
     event RuleDefined(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
         Hash authority, TreasuryAsset kind, Address assetContract, UInt8 shares, UInt64 holdMs,
-        Hash basis);
+        Hash basis)
+        topics abs, subject, actor;
     event AllocationRuleRetired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash basis);
+        UInt64 seq, Hash basis)
+        topics abs, subject, actor;
     event RevenueAssessed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, Hash authority, RevenueClass class, UInt32 period, Hash payerRef,
-        UInt128 amount, Hash rule, UInt64 dueAtMs, Hash basis);
+        UInt128 amount, Hash rule, UInt64 dueAtMs, Hash basis)
+        topics abs, subject, actor;
     event RevenuePaid(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt128 amount, UInt128 paid, ItemStatus status);
+        UInt128 amount, UInt128 paid, ItemStatus status)
+        topics abs, subject, actor;
     event RevenueAllocated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt128 amount, UInt128 allocated);
+        UInt64 seq, UInt128 amount, UInt128 allocated)
+        topics abs, subject, actor;
     event DecisionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash decision, DecisionKind kind, UInt8 approvals);
+        UInt64 seq, Hash decision, DecisionKind kind, UInt8 approvals)
+        topics abs, subject, actor;
     event RevenueWrittenOff(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt128 amount, UInt8 approvals, Hash reason);
+        UInt64 seq, UInt128 amount, UInt8 approvals, Hash reason)
+        topics abs, subject, actor;
     event RevenueRefunded(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address recipient, UInt128 amount, UInt8 approvals, Hash reason);
+        UInt64 seq, Address recipient, UInt128 amount, UInt8 approvals, Hash reason)
+        topics abs, subject, actor, recipient;
 
     private List of Address max MaxGovernors governors;
     private UInt8 threshold;

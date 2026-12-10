@@ -221,23 +221,32 @@ contract Abs020Agreement {
 
     event AgreementProposed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, Hash documentHash, Hash amends, UInt8 parties, UInt8 requiredSigners,
-        UInt64 signByMs);
+        UInt64 signByMs)
+        topics abs, subject, actor;
     event AgreementSigned(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address party, Boolean byKey, UInt8 requiredSigned);
+        UInt64 seq, Address party, Boolean byKey, UInt8 requiredSigned)
+        topics abs, subject, actor;
     event AgreementExecuted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash documentHash, UInt64 effectiveFromMs);
+        UInt64 seq, Hash documentHash, UInt64 effectiveFromMs)
+        topics abs, subject, actor;
     event AgreementAmended(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash amendment);
+        UInt64 seq, Hash amendment)
+        topics abs, subject, actor;
     event TerminationConsented(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash reason, Boolean given);
+        UInt64 seq, Hash reason, Boolean given)
+        topics abs, subject, actor;
     event AgreementTerminated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash reason, Boolean byResolution);
+        UInt64 seq, Hash reason, Boolean byResolution)
+        topics abs, subject, actor;
     event AgreementEscrowLinked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address escrowContract, Hash escrow);
+        UInt64 seq, Address escrowContract, Hash escrow)
+        topics abs, subject, actor;
     event DisputeLinked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash dispute);
+        UInt64 seq, Hash dispute)
+        topics abs, subject, actor;
     event SigningKeySet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Bytes[32] key, Boolean set);
+        UInt64 seq, Bytes[32] key, Boolean set)
+        topics abs, subject, actor;
 
     private Map of Hash to Agreement agreements;
     private Map of Hash to UInt64 signatures;

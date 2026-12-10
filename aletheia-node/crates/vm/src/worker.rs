@@ -80,8 +80,12 @@ impl<R: Read, W: Write> Host for PipeHost<'_, R, W> {
         }
     }
 
-    fn emit(&mut self, event: u16, data: Vec<u8>) -> Result<(), Trap> {
-        match self.ask(WorkerMessage::Emit { event, data })? {
+    fn emit(&mut self, event: u16, topics: Vec<[u8; 32]>, data: Vec<u8>) -> Result<(), Trap> {
+        match self.ask(WorkerMessage::Emit {
+            event,
+            topics,
+            data,
+        })? {
             HostReply::Unit => Ok(()),
             _ => Err(LINK_LOST),
         }

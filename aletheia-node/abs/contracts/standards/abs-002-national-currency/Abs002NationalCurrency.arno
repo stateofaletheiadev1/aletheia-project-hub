@@ -257,35 +257,49 @@ contract Abs002NationalCurrency {
     error DestructionExceedsSupply "ABS 2007: The destruction exceeds the AEY outstanding.";
 
     event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 approvals);
+        UInt8 approvals)
+        topics abs, subject, actor;
     event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 approvals);
+        UInt64 seq, UInt8 approvals)
+        topics abs, subject, actor;
     event IssuanceOrderCreated(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, OrderKind kind, UInt128 amount, Address account, UInt64 expiresAtMs,
-        Hash basis);
+        Hash basis)
+        topics abs, subject, actor;
     event IssuanceOrderApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 approvals, UInt8 approvalsNeeded, UInt64 readyAtMs);
+        UInt64 seq, UInt8 approvals, UInt8 approvalsNeeded, UInt64 readyAtMs)
+        topics abs, subject, actor;
     event OrderApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 approvals);
+        UInt64 seq, UInt8 approvals)
+        topics abs, subject, actor;
     event IssuanceOrderExecuted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, OrderKind kind, UInt128 amount, Address account, Hash basis);
+        UInt64 seq, OrderKind kind, UInt128 amount, Address account, Hash basis)
+        topics abs, subject, actor;
     event IssuanceOrderCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, OrderStatus previous);
+        UInt64 seq, OrderStatus previous)
+        topics abs, subject, actor;
     event IssuanceOrderReconciled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt128 amount, Address account, Hash nativeTx);
+        UInt64 seq, UInt128 amount, Address account, Hash nativeTx)
+        topics abs, subject, actor;
     event CurrencyDestroyed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt128 amount, Address account, Hash nativeTx);
+        UInt64 seq, UInt128 amount, Address account, Hash nativeTx)
+        topics abs, subject, actor;
     event MonetaryRecord(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, UInt128 executedIssued, UInt128 executedDestroyed, UInt128 settledIssued,
-        UInt128 settledDestroyed, UInt64 periodStartMs, UInt128 periodIssued);
+        UInt128 settledDestroyed, UInt64 periodStartMs, UInt128 periodIssued)
+        topics abs, subject, actor;
     event PolicySet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 approvals, UInt64 timelockMs, UInt64 maxValidityMs, Hash basis);
+        UInt8 approvals, UInt64 timelockMs, UInt64 maxValidityMs, Hash basis)
+        topics abs, subject, actor;
     event AccountListed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address account, Boolean listed, Boolean infrastructure, Hash basis);
+        Address account, Boolean listed, Boolean infrastructure, Hash basis)
+        topics abs, subject, actor;
     event ReserveConfigured(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Boolean enabled, Hash topic, UInt16 coverageBps, Hash basis);
+        UInt64 seq, Boolean enabled, Hash topic, UInt16 coverageBps, Hash basis)
+        topics abs, subject, actor;
     event GovernorsReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis);
+        UInt64 seq, UInt64 governorEpoch, UInt8 threshold, Hash basis)
+        topics abs, subject, actor;
 
     private List of Address max MaxGovernors governors;
     private UInt8 threshold;

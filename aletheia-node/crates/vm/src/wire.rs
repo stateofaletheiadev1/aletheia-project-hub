@@ -20,6 +20,7 @@ use std::io::{Read, Write};
 use aletheia_core::{AceDecode, AceEncode, AceReader, AceWriter, AletheiaError, ErrorCode};
 
 use crate::interp::{CallFailure, CallRequest, CallReturn, ChainInfo};
+use crate::package::MAX_TOPICS;
 use crate::trap::Trap;
 use crate::value::ADDRESS_BYTES;
 use crate::value::Value;
@@ -339,6 +340,8 @@ pub enum WorkerMessage {
     },
     Emit {
         event: u16,
+        /// At most four (ADR-083).
+        topics: Vec<[u8; 32]>,
         data: Vec<u8>,
     },
     /// Run another contract (ADR-079).
@@ -425,9 +428,14 @@ impl AceEncode for WorkerMessage {
                 out.u128(*amount);
                 out.fixed(to);
             }
-            WorkerMessage::Emit { event, data } => {
+            WorkerMessage::Emit {
+                event,
+                topics,
+                data,
+            } => {
                 out.u8(5);
                 out.u16(*event);
+                out.list(topics);
                 out.bytes(data);
             }
             WorkerMessage::Done(result) => {
@@ -487,6 +495,7 @@ impl AceDecode for WorkerMessage {
             },
             5 => WorkerMessage::Emit {
                 event: input.u16()?,
+                topics: input.list(MAX_TOPICS)?,
                 data: input.bytes(MAX_BYTES)?.to_vec(),
             },
             7 => match input.u8()? {

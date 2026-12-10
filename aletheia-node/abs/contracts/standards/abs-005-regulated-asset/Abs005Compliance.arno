@@ -278,32 +278,45 @@ contract Abs005Compliance {
     error AssetStandardUnsupported "ABS 5007: The asset is not an ABS-001, ABS-003 or ABS-004 asset.";
 
     event ActionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 set, UInt8 approvals);
+        UInt8 set, UInt8 approvals)
+        topics abs, subject, actor;
     event ApprovalRevoked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 set, UInt8 approvals);
+        UInt64 seq, UInt8 set, UInt8 approvals)
+        topics abs, subject, actor;
     event AssetListed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address asset, UInt16 standard, Boolean listed, Hash basis);
+        Address asset, UInt16 standard, Boolean listed, Hash basis)
+        topics abs, subject, actor;
     event RestrictionSet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address asset, Boolean allowListOnly, Optional of UInt128 maxAmount, Hash basis);
+        Address asset, Boolean allowListOnly, Optional of UInt128 maxAmount, Hash basis)
+        topics abs, subject, actor;
     event AuthoritiesSet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 count, Hash basis);
+        UInt8 count, Hash basis)
+        topics abs, subject, actor;
     event AccountFrozen(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address account, Optional of UInt64 untilMs, Hash basis);
+        Address account, Optional of UInt64 untilMs, Hash basis)
+        topics abs, subject, actor;
     event AccountUnfrozen(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address account, Hash basis);
+        UInt64 seq, Address account, Hash basis)
+        topics abs, subject, actor;
     event EligibilitySet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address account, Boolean eligible, Hash basis);
+        Address account, Boolean eligible, Hash basis)
+        topics abs, subject, actor;
     event RecoveryScheduled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
         UInt64 seq, Address asset, Address from, Address recipient, Hash token, UInt128 amount,
-        Hash authority, Hash order, UInt64 readyAtMs);
+        Hash authority, Hash order, UInt64 readyAtMs)
+        topics abs, subject, actor, recipient;
     event RecoveryConfirmed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash authority);
+        UInt64 seq, Hash authority)
+        topics abs, subject, actor;
     event RecoveryCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash basis);
+        UInt64 seq, Hash basis)
+        topics abs, subject, actor;
     event AssetRecovered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address asset, Address from, Address recipient, Hash token, UInt128 amount, Hash order);
+        Address asset, Address from, Address recipient, Hash token, UInt128 amount, Hash order)
+        topics abs, subject, actor, recipient;
     event MembersReplaced(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 set, UInt64 setEpoch, UInt8 threshold, Hash basis);
+        UInt64 seq, UInt8 set, UInt64 setEpoch, UInt8 threshold, Hash basis)
+        topics abs, subject, actor;
 
     private Settings settings;
     // Registered assets and the standard each implements (1, 3 or 4).

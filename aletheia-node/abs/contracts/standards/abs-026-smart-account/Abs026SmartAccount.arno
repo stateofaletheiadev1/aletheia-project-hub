@@ -186,27 +186,38 @@ contract Abs026SmartAccount {
     error OutsideDelegation "ABS 26005: The delegation does not cover this call.";
 
     event Deposited(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        PayAsset asset, UInt128 amount);
+        PayAsset asset, UInt128 amount)
+        topics abs, subject, actor;
     event Executed(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt64 nonce, Text max 32 operation);
+        UInt64 nonce, Text max 32 operation)
+        topics abs, subject, actor;
     event Paid(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        PayAsset asset, UInt128 amount, Address recipient);
+        PayAsset asset, UInt128 amount, Address recipient)
+        topics abs, subject, actor, recipient;
     event ApprovalSent(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        Address register, Boolean given);
+        Address register, Boolean given)
+        topics abs, subject, actor;
     event SignersChanged(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt64 signerEpoch, UInt8 signers, UInt16 threshold);
+        UInt64 seq, UInt64 signerEpoch, UInt8 signers, UInt16 threshold)
+        topics abs, subject, actor;
     event PolicySet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        PayAsset asset, UInt128 perPaymentLimit, UInt128 perPeriodLimit, UInt64 periodMs);
+        PayAsset asset, UInt128 perPaymentLimit, UInt128 perPeriodLimit, UInt64 periodMs)
+        topics abs, subject, actor;
     event GuardiansSet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
-        UInt8 guardians, UInt8 recoveryThreshold, UInt64 recoveryDelayMs);
+        UInt8 guardians, UInt8 recoveryThreshold, UInt64 recoveryDelayMs)
+        topics abs, subject, actor;
     event DelegationChanged(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address delegate, Boolean active, UInt64 expiresAtMs);
+        UInt64 seq, Address delegate, Boolean active, UInt64 expiresAtMs)
+        topics abs, subject, actor;
     event RecoverySupported(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 supporters, Optional of UInt64 readyAtMs);
+        UInt64 seq, UInt8 supporters, Optional of UInt64 readyAtMs)
+        topics abs, subject, actor;
     event RecoveryCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq);
+        UInt64 seq)
+        topics abs, subject, actor;
     event RecoveryFinalised(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt64 signerEpoch);
+        UInt64 seq, UInt64 signerEpoch)
+        topics abs, subject, actor;
 
     private List of SignerEntry max MaxSigners signers;
     private UInt16 threshold;

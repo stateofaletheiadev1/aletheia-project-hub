@@ -198,20 +198,27 @@ contract Abs008ConditionalPayment {
     error AttachedAmountDiffers "ABS 8006: The attached coins differ from the payment's amount.";
 
     event ConditionRegistered(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, ConditionKind kind, UInt64 expiresAtMs);
+        UInt64 seq, ConditionKind kind, UInt64 expiresAtMs)
+        topics abs, subject, actor;
     event ConditionApproved(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, UInt8 approvals, Boolean given);
+        UInt64 seq, UInt8 approvals, Boolean given)
+        topics abs, subject, actor;
     event PaymentLocked(UInt16 abs, UInt64 implVersion, Hash subject, Address actor, UInt64 seq,
         Address payee, PayAsset kind, Address assetContract, UInt128 amount, Hash condition,
-        UInt64 expiresAtMs);
+        UInt64 expiresAtMs)
+        topics abs, subject, actor, payee;
     event PaymentConditionMet(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash condition);
+        UInt64 seq, Hash condition)
+        topics abs, subject, actor;
     event PaymentExecuted(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address payee, UInt128 amount);
+        UInt64 seq, Address payee, UInt128 amount)
+        topics abs, subject, actor, payee;
     event PaymentCancelled(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Hash reason);
+        UInt64 seq, Hash reason)
+        topics abs, subject, actor;
     event PaymentExpired(UInt16 abs, UInt64 implVersion, Hash subject, Address actor,
-        UInt64 seq, Address payer, UInt128 amount);
+        UInt64 seq, Address payer, UInt128 amount)
+        topics abs, subject, actor;
 
     private Map of Hash to Condition conditions;
     private Map of Address to UInt64 conditionCounts;
