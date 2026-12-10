@@ -152,6 +152,43 @@ async fn a_compiled_contract_deploys_and_is_called_through_the_cli() {
         "{err}"
     );
 
+    // A format-2 package (Arno 0.2) passes the CLI's own check; this chain runs protocol
+    // version 1, so the simulation refuses it and nothing is signed.
+    let v2 = aletheia_arno::compile(&aletheia_arno::SourceFile::new(
+        "Later.arno",
+        "contract Later { version 0.2; uses Auth, Contracts;
+            interface Peer { function ping(); }
+            public function call(Signer caller, Address peer) calls contracts { Peer(peer).ping(); } }",
+    ))
+    .expect("the 0.2 contract compiles");
+    let v2_path = dir.join("Later.arnobc");
+    std::fs::write(&v2_path, &v2).unwrap();
+    let v2_path = v2_path.to_str().unwrap().to_owned();
+    let (ok, _, err) = run(
+        rpc,
+        &password,
+        &[
+            "--network",
+            "devnet",
+            "contract",
+            "deploy",
+            "--keystore",
+            &k,
+            "--package",
+            &v2_path,
+            "--max-fee",
+            "400000",
+            "--eu-limit",
+            "400000",
+            "--yes",
+        ],
+    )
+    .await;
+    assert!(
+        !ok && err.contains("VM_VERIFY_FAILED; nothing was signed"),
+        "the chain, not the CLI, refuses a format it does not run yet: {err}"
+    );
+
     // Deploy.
     let mut args = vec![
         "--output",

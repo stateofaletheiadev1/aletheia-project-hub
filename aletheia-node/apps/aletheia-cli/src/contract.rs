@@ -113,13 +113,16 @@ pub(crate) fn package(
             bytes.len()
         )));
     }
-    let verified = aletheia_vm::verify_bytes(&bytes).map_err(|e| {
-        fail(format!(
-            "{} is not a package the chain accepts: {}",
-            path.display(),
-            e.detail()
-        ))
-    })?;
+    // Any format this VM reads: whether the chain's protocol version accepts the format is the
+    // chain's answer, which the simulation before signing reports.
+    let verified = aletheia_vm::verify_bytes_with(&bytes, aletheia_vm::package::LATEST_FORMAT)
+        .map_err(|e| {
+            fail(format!(
+                "{} is not a package the chain accepts: {}",
+                path.display(),
+                e.detail()
+            ))
+        })?;
     Ok((bytes, verified.code_hash()))
 }
 
