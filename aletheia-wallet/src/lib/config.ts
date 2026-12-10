@@ -24,9 +24,11 @@ export const expectedNetwork: ExpectedNetwork = {
   genesisBlock: raw.genesisBlock || null,
   // Every version whose transfer encoding and fee rules this wallet implements. Versions 2
   // (validator licensing and rewards, ADR-069) and 3 (key rotation and evidence, ADR-074/075)
-  // add transaction types the wallet does not send and leave transfers unchanged. Add a version
+  // add transaction types the wallet does not send and leave transfers unchanged. Version 4
+  // (contract calls, results and event topics, ADR-079..083) changes contract rules only;
+  // receipts gain returnData and event topics, which the wallet does not read. Add a version
   // here before the chain schedules it, or signing stops when it activates.
-  protocolVersions: [1, 2, 3],
+  protocolVersions: [1, 2, 3, 4],
 };
 
 export const explorer = {
