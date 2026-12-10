@@ -1,6 +1,8 @@
 import { error } from "@sveltejs/kit";
 import { rpc, RpcError } from "$lib/server/rpc";
 import { fromNode } from "$lib/server/load";
+import { codeName, deploymentOf } from "$lib/contracts";
+import { NETWORKS } from "$lib/encoding/identifiers";
 import type { PageServerLoad } from "./$types";
 
 export const load: PageServerLoad = async ({ params, url, setHeaders }) => {
@@ -20,5 +22,14 @@ export const load: PageServerLoad = async ({ params, url, setHeaders }) => {
   const tab = url.searchParams.get("tab") === "logs" ? "logs" : "overview";
   // The transaction never changes; only its confirmation count grows, and the page keeps that live.
   setHeaders({ "cache-control": "public, max-age=5" });
-  return { tx, receipt, timeMs: block.protocolTimeMs, head: status.finalizedHeight, tab };
+  const network = NETWORKS.find((n) => n === status.network);
+  const created = network ? (receipt?.events.map((e) => deploymentOf(e, network)).find((d) => d !== null) ?? null) : null;
+  return {
+    tx,
+    receipt,
+    timeMs: block.protocolTimeMs,
+    head: status.finalizedHeight,
+    tab,
+    created: created ? { ...created, name: codeName(created.codeHash) } : null,
+  };
 };

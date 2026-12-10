@@ -4,7 +4,11 @@
   import Flow from "$lib/components/Flow.svelte";
   import Topic from "$lib/components/Topic.svelte";
   import TopicHero from "$lib/components/TopicHero.svelte";
+  import Ident from "$lib/components/Ident.svelte";
   import { ESCROW_ARNO } from "$lib/docs/escrow";
+  import { grouped } from "$lib/format/display";
+
+  let { data } = $props();
 </script>
 
 <svelte:head>
@@ -22,6 +26,40 @@
     { icon: "activity", label: "Execution", value: "Metered in execution units" },
   ]}
 />
+
+{#if data.deployed}
+  <section class="container">
+    <article class="panel deployed" id="deployed">
+      <header>
+        <h2>Deployed contracts</h2>
+        <span class="note">Every contract on this network, newest first</span>
+      </header>
+      {#if data.deployed.length > 0}
+        <div class="table" role="table" aria-label="Deployed contracts">
+          <div class="tr th" role="row">
+            <span role="columnheader">Contract</span>
+            <span role="columnheader">Address</span>
+            <span role="columnheader">Block</span>
+            <span role="columnheader">Deploy transaction</span>
+          </div>
+          {#each data.deployed as c (c.address)}
+            <div class="tr" role="row">
+              <span role="cell" class="name">{c.name ?? "Arno contract"}</span>
+              <span role="cell"><a class="link" href="/address/{encodeURIComponent(c.address)}"><Ident value={c.address} head={6} tail={4} /></a></span>
+              <span role="cell"><a class="link num" href="/blocks/{c.height}">{grouped(c.height)}</a></span>
+              <span role="cell"><a class="link" href="/tx/{encodeURIComponent(c.txId)}"><Ident value={c.txId} head={6} tail={4} /></a></span>
+            </div>
+          {/each}
+        </div>
+        {#if data.next}
+          <a class="more" href="?before={encodeURIComponent(data.next)}#deployed" data-sveltekit-noscroll>Older contracts</a>
+        {/if}
+      {:else}
+        <p class="empty">No contracts deployed yet.</p>
+      {/if}
+    </article>
+  </section>
+{/if}
 
 <div class="container grid">
   <Topic n={1} title="Why a new language">
@@ -73,6 +111,67 @@
 </div>
 
 <style>
+  .deployed {
+    margin-bottom: 1.25rem;
+    padding: 1.25rem;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.25rem 0.25rem 1rem;
+    margin-bottom: 0.5rem;
+    border-bottom: 1px solid rgb(196 154 78 / 0.28);
+  }
+  h2 {
+    font-size: var(--fs-md);
+    font-weight: 800;
+  }
+  .note {
+    font-size: var(--fs-xs);
+    color: var(--text-faint);
+  }
+  .tr {
+    display: grid;
+    grid-template-columns: minmax(12rem, 1.4fr) 1fr 0.6fr 1fr;
+    gap: 1rem;
+    align-items: center;
+    padding: 0.7rem 0.25rem;
+    font-size: var(--fs-sm);
+    border-bottom: 1px solid rgb(255 255 255 / 0.06);
+  }
+  .th {
+    font-size: var(--fs-2xs);
+    font-weight: 800;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--text-faint);
+  }
+  .name {
+    font-weight: 700;
+  }
+  .link {
+    color: var(--brand-gold-bright);
+  }
+  .more {
+    display: inline-block;
+    margin-top: 1rem;
+    font-size: var(--fs-sm);
+    font-weight: 700;
+    color: var(--brand-gold-bright);
+  }
+  .empty {
+    padding: 2rem 1rem;
+    text-align: center;
+    font-size: var(--fs-sm);
+    color: var(--text-faint);
+  }
+  @media (max-width: 48rem) {
+    .tr {
+      grid-template-columns: 1fr 1fr;
+    }
+  }
   .grid {
     display: grid;
     grid-template-columns: 1fr 1fr;

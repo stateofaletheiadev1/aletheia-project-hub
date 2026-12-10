@@ -106,6 +106,13 @@
                 </li>
               {/each}
             </ol>
+          {:else if data.created}
+            <span class="line">
+              <span class="faint">Contract created</span>
+              <a class="link party" href="/address/{encodeURIComponent(data.created.address)}"><Blazon address={data.created.address} size={16} /><Ident value={data.created.address} full /></a>
+              <CopyButton value={data.created.address} label="Copy address" />
+              {#if data.created.name}<span class="faint">{data.created.name}</span>{/if}
+            </span>
           {:else}
             <span class="faint">{typeLabel(tx.type)}, no recipient</span>
           {/if}

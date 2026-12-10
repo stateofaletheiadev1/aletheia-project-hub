@@ -4,6 +4,9 @@
   import TxRow from "$lib/components/TxRow.svelte";
   import ProofCheck from "$lib/components/ProofCheck.svelte";
   import Icon from "$lib/components/Icon.svelte";
+  import Ident from "$lib/components/Ident.svelte";
+  import Overview from "$lib/components/Overview.svelte";
+  import Row from "$lib/components/Row.svelte";
   import { useLive } from "$lib/context";
   import { amountText, grouped } from "$lib/format/display";
 
@@ -20,16 +23,18 @@
   const names: Record<string, string> = { AEY: "Aletheian Guilder", ALnT: "Aletheia Talent" };
 </script>
 
-<svelte:head><title>Address {address.slice(0, 12)}… · Aletheia Explorer</title></svelte:head>
+<svelte:head><title>{data.contract ? "Contract" : "Address"} {address.slice(0, 12)}… · Aletheia Explorer</title></svelte:head>
 
 <BackLink href="/transactions" label="All transactions" />
 
 <section class="head container">
-  <p class="eyebrow">Address</p>
-  <h1>Account</h1>
+  <p class="eyebrow">{data.contract ? "Address · Arno contract" : "Address"}</p>
+  <h1>{data.contract ? (data.contract.name ?? "Contract") : "Account"}</h1>
   <div class="id"><Hash value={address} /></div>
   <p class="lede">
-    {#if data.account.exists}
+    {#if data.contract}
+      Arno {data.contract.arnoVersion} contract{#if data.deployment}, deployed in block <a class="link num" href="/blocks/{data.deployment.height}">{grouped(data.deployment.height)}</a>{/if}
+    {:else if data.account.exists}
       Active account · {grouped(data.account.nonce)} {data.account.nonce === 1 ? "transaction" : "transactions"} sent
     {:else}
       No transactions sent yet. The address can still receive.
@@ -59,6 +64,67 @@
   {/each}
 </section>
 
+{#if data.contract}
+  {@const contract = data.contract}
+  {@const entries = contract.routines.filter((r) => r.kind === "entry")}
+  {@const views = contract.routines.filter((r) => r.kind === "view")}
+  <section class="container">
+    <article class="panel activity">
+      <header>
+        <h2>Contract</h2>
+        <span class="note">The deployed package, read from finalized state</span>
+      </header>
+      <Overview>
+        {#if contract.name}
+          <Row label="Code" hint="The Aletheia Blockchain Standard this code implements, recognised by its code hash.">{contract.name}</Row>
+        {/if}
+        <Row label="Code Hash" hint="BLAKE3 hash of the verified package. The same package always has the same code hash.">
+          <span class="mono wrap">{contract.codeHash}</span>
+        </Row>
+        <Row label="Deployer" hint="The account that signed the deploy transaction.">
+          <a class="link" href="/address/{encodeURIComponent(contract.deployer)}"><Ident value={contract.deployer} full /></a>
+        </Row>
+        {#if data.deployment}
+          <Row label="Deploy Transaction" hint="The transaction that created this contract.">
+            <a class="link" href="/tx/{encodeURIComponent(data.deployment.txId)}"><Ident value={data.deployment.txId} /></a>
+          </Row>
+        {/if}
+        <Row label="Arno Version" hint="The language version the package was compiled for.">{contract.arnoVersion}</Row>
+        <Row label="Code Size" hint="Size of the deployed package."><span class="num">{grouped(contract.codeBytes)} bytes</span></Row>
+        <hr />
+        <Row label="Entry Routines" hint="Routines a transaction can call to change the contract's state.">
+          <span class="routines">{#each entries as r (r.name)}<code>{r.name}</code>{:else}<span class="faint">None</span>{/each}</span>
+        </Row>
+        <Row label="View Routines" hint="Routines that only read the contract's storage.">
+          <span class="routines">{#each views as r (r.name)}<code>{r.name}</code>{:else}<span class="faint">None</span>{/each}</span>
+        </Row>
+      </Overview>
+    </article>
+  </section>
+
+  <section class="container">
+    <article class="panel activity">
+      <header>
+        <h2>Events</h2>
+        <span class="note">Every event this contract has emitted, newest first</span>
+      </header>
+      <div class="list">
+        {#each data.emitted as event (`${event.txId}:${event.eventType}`)}
+          <a class="event" href="/tx/{encodeURIComponent(event.txId)}?tab=logs">
+            <span class="mono">{event.eventType.slice(0, 16)}…</span>
+            <span class="faint">{event.topics} {event.topics === 1 ? "topic" : "topics"}</span>
+            <span class="num">Block {grouped(event.height)}</span>
+          </a>
+        {:else}
+          <p class="empty">No events emitted yet.</p>
+        {/each}
+      </div>
+      {#if data.next}
+        <a class="more" href="?before={encodeURIComponent(data.next)}" data-sveltekit-noscroll>Older events</a>
+      {/if}
+    </article>
+  </section>
+{:else}
 <section class="container">
   <article class="panel activity">
     <header>
@@ -77,8 +143,40 @@
     {/if}
   </article>
 </section>
+{/if}
 
 <style>
+  .wrap {
+    overflow-wrap: anywhere;
+    font-size: var(--fs-sm);
+  }
+  .faint {
+    color: var(--text-faint);
+  }
+  .link {
+    color: var(--brand-gold-bright);
+  }
+  .routines {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  .routines code {
+    padding: 0.15rem 0.5rem;
+    font-size: var(--fs-xs);
+    border: 1px solid rgb(196 154 78 / 0.3);
+    border-radius: 0.4rem;
+  }
+  .event {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 1rem;
+    align-items: center;
+    padding: 0.7rem 0.9rem;
+    font-size: var(--fs-sm);
+    border: 1px solid rgb(255 255 255 / 0.07);
+    border-radius: 0.6rem;
+  }
   .head {
     padding-top: 0.9rem;
     padding-bottom: 1.75rem;

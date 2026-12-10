@@ -12,7 +12,9 @@ import type {
   ValidatorSet,
   TransactionView,
   StateProofAnswer,
+  ReceiptEvent,
 } from "$lib/types";
+import type { ContractView } from "$lib/contracts";
 
 const TIMEOUT_MS = 4_000;
 
@@ -77,6 +79,22 @@ export const rpc = {
     get<{ events: { txId: string; height: number; index: number; eventIndex: number }[]; next: string | null }>(
       `/events?emitter=${segment(emitter)}&limit=${limit}${before ? `&before=${segment(before)}` : ""}`,
     ),
+  /** Events of one emitter carrying `topic`, newest first, with their data and topics. */
+  eventsWithTopic: (emitter: string, topic: string, limit: number) =>
+    get<{ events: (ReceiptEvent & { txId: string; height: number })[]; next: string | null }>(
+      `/events?emitter=${segment(emitter)}&topic=${segment(topic)}&limit=${limit}`,
+    ),
+  /** Every finalized event of one emitter, newest first, with data and topics. */
+  eventPage: (emitter: string, limit: number, before?: string) =>
+    get<{ events: (ReceiptEvent & { txId: string; height: number })[]; next: string | null }>(
+      `/events?emitter=${segment(emitter)}&limit=${limit}${before ? `&before=${segment(before)}` : ""}`,
+    ),
+  /** The deployed package at `address`, or null when no contract is deployed there. */
+  contract: (address: string) =>
+    get<ContractView>(`/contracts/${segment(address)}`).catch((e: unknown) => {
+      if (e instanceof RpcError && e.status === 404) return null;
+      throw e;
+    }),
   validators: (epoch?: number) => get<ValidatorSet>(epoch === undefined ? "/validators" : `/validators?epoch=${epoch}`),
   supply: (asset: string) => get<Supply>(`/monetary/${segment(asset)}/supply`),
   /** Finalized transactions touching an address, newest first (node ADR-064). */
