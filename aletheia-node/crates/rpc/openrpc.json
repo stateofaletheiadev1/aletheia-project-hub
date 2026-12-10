@@ -901,6 +901,10 @@
             "items": {
               "type": "object"
             }
+          },
+          "returnData": {
+            "type": "string",
+            "description": "Base16. A contract call's result, or on VM_CONTRACT_ABORTED / VM_CALL_FAILED the aborting contract (20 bytes) and its error index (UInt16) (ADR-081, protocol version 4); empty otherwise. Read view routines with simulateTransaction."
           }
         }
       },

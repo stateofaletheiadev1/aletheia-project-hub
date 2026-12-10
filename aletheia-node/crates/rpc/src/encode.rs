@@ -177,6 +177,9 @@ pub fn receipt_json(network: &NetworkIdentity, receipt: &Receipt) -> Value {
             "topics": e.topics.iter().map(|t| base16::encode(t.as_bytes())).collect::<Vec<_>>(),
             "data": base16::encode(&e.data),
         })).collect::<Vec<_>>(),
+        // A contract call's result, or the aborting contract and error (ADR-081): how clients
+        // read view routines through simulateTransaction. Empty for everything else.
+        "returnData": base16::encode(&receipt.return_data),
     })
 }
 
@@ -266,5 +269,36 @@ pub fn depth(value: &Value) -> usize {
         Value::Array(items) => 1usize.saturating_add(items.iter().map(depth).max().unwrap_or(0)),
         Value::Object(map) => 1usize.saturating_add(map.values().map(depth).max().unwrap_or(0)),
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use aletheia_core::{ChainId, NetworkKind};
+
+    /// ADR-081 results reach clients: a receipt's return data is in its JSON, base16, and an
+    /// empty one is an empty string.
+    #[test]
+    fn a_receipt_shows_its_return_data() {
+        let network = NetworkIdentity::new(ChainId::new(7771), NetworkKind::Devnet, Hash32::ZERO);
+        let mut receipt = Receipt {
+            tx_id: Hash32::ZERO,
+            height: 9,
+            index_in_block: 0,
+            status: ReceiptStatus::Success,
+            error_code: 0,
+            eu_used: 1_000,
+            fee_asset: AssetId::ALNT,
+            fee_amount: 1_000,
+            write_set_hash: Hash32::ZERO,
+            events: Vec::new(),
+            return_data: vec![14, 0, 1, 255],
+        };
+        assert_eq!(receipt_json(&network, &receipt)["returnData"], "0e0001ff");
+        receipt.return_data.clear();
+        assert_eq!(receipt_json(&network, &receipt)["returnData"], "");
     }
 }
