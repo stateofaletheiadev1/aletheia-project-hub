@@ -44,7 +44,7 @@ export function transporter(): Transporter | null {
 }
 
 /** Sends one message now, outside the outbox (for people without an account). Retries once; never throws. */
-export async function sendNow(mail: { to: string; subject: string; text: string; html: string }): Promise<boolean> {
+export async function sendNow(mail: { to: string; subject: string; text: string; html: string; bcc?: string[] }): Promise<boolean> {
   const t = transporter();
   if (!t) return false;
   const from = process.env.MAIL_FROM ?? 'Sovereign Covenant State of Aletheia <no-reply@stateofaletheia.org>';

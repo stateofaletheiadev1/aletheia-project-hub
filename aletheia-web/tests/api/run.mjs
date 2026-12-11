@@ -382,6 +382,7 @@ try {
     r = await ops('POST', one, { action: 'email', actor: official, rev: r.rev, subject: 'Your interest in Aletheia', message: 'Thank you for registering.\n\nWe would like to invite you to apply.' });
     check('email sent; New becomes Contacted', r.httpStatus === 200 && r.status === 'contacted' && r.emails?.length === 1, JSON.stringify(r).slice(0, 300));
     check('the person receives the letter', await waitMail((m) => m.to.includes('grace@example.org') && m.raw.includes('Your interest in Aletheia')));
+    check('the founding team gets a hidden copy', await waitMail((m) => m.raw.includes('Your interest in Aletheia') && m.to.includes('info@stateofaletheia.org') && m.to.includes('emeka@stateofaletheia.org')) && !env.mails.some((m) => m.raw.includes('Your interest in Aletheia') && /^bcc:/im.test(m.raw)));
     r = await ops('POST', one, { action: 'status', actor: official, rev: r.rev, status: 'invited' });
     check('status changed with history', r.httpStatus === 200 && r.status === 'invited' && r.history.map((h) => h.status).join() === 'contacted,invited');
     check('unknown status refused', (await ops('POST', one, { action: 'status', actor: official, rev: r.rev, status: 'citizen' })).httpStatus === 400);
