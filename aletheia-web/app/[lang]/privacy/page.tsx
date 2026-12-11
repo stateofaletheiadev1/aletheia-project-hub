@@ -33,7 +33,7 @@ export default function PrivacyPage() {
             <>
               <p>{t("Browsing the public pages of this site requires no account and sets no tracking or advertising cookies. We collect only:")}</p>
               <ul>
-                <li>{t("If you register interest as a Founding Member: your name, email address, country and, if you choose, a note on how you would like to contribute;")}</li>
+                <li>{t("If you register interest as a Founding Member: your name, email address, country, if you choose a note on how you would like to contribute, and the campaign tag of the link you arrived by (such as an advertisement), if any;")}</li>
                 <li>{t("Minimal technical logs (IP address, time, page requested) retained for no more than 30 days for security purposes.")}</li>
               </ul>
             </>

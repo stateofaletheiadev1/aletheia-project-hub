@@ -5,6 +5,8 @@ import { AletheiaDBStore } from "@/adapters/aletheiadb/aletheiadb-store";
 import { DevelopmentGateway } from "@/adapters/publication/development-gateway";
 import { PortalGateway } from "@/adapters/publication/portal-gateway";
 import { PortalApplications } from "@/adapters/applications/portal-applications";
+import { WebResidents } from "@/adapters/residents/web-residents";
+import type { ResidentsGateway } from "@/ports/residents";
 import { env } from "@/lib/env";
 import type { ApplicationsGateway } from "@/ports/applications";
 import type { PublicationGateway } from "@/ports/publication";
@@ -80,4 +82,14 @@ export function applications(): ApplicationsGateway | null {
   const e = env();
   if (!e.PORTAL_HMAC_KEY_ID || !e.PORTAL_HMAC_SECRET) return null;
   return new PortalApplications({ base: e.PORTAL_BASE_URL, keyId: e.PORTAL_HMAC_KEY_ID, secret: e.PORTAL_HMAC_SECRET });
+}
+
+/**
+ * Residents on stateofaletheia.org (ADR 0012), through that site's signed API. Null until the two
+ * sites are paired (RESIDENTS_HMAC_KEY_ID and RESIDENTS_HMAC_SECRET).
+ */
+export function residents(): ResidentsGateway | null {
+  const e = env();
+  if (!e.RESIDENTS_HMAC_KEY_ID || !e.RESIDENTS_HMAC_SECRET) return null;
+  return new WebResidents({ base: e.RESIDENTS_BASE_URL, keyId: e.RESIDENTS_HMAC_KEY_ID, secret: e.RESIDENTS_HMAC_SECRET });
 }

@@ -22,6 +22,13 @@ export function navigationFor(actor: Actor, counts: Record<string, number> = {})
   if (can(actor, "application.read")) work.push(withCount("/applications", "Applications"));
   groups.push({ label: "Work", items: work });
 
+  if (can(actor, "resident.read")) {
+    groups.push({
+      label: "Residents",
+      items: [withCount("/residents", "Founding interest"), withCount("/residents/applications", "Residency applications")],
+    });
+  }
+
   if (anywhere(actor, "record.read")) {
     groups.push({
       label: "The record",

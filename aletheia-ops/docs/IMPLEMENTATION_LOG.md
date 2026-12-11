@@ -299,3 +299,14 @@ attachments and scanning, free-standing tasks and reassignment, notifications, V
   Each republished under the same reference as version 2; aletheiagov.org confirmed and shows the
   new date. The jobs browser test now covers a correction (closing date moved, republished as
   version 2 under the same reference, shown on the portal).
+
+## 2026-12-11: Residents (ADR 0012)
+
+- New navigation group Residents: Founding interest (/residents, /residents/{id}) and Residency
+  applications (/residents/applications, /residents/applications/{id}). Write to a person (letter
+  prefilled, editable), add a sealed note, set a status, erase on request; approve or reject an
+  e-residency or citizenship application.
+- Held on stateofaletheia.org and reached through its new signed routes under /api/ops
+  (aletheia-web lib/server/ops-api.ts, lib/server/residents.ts), with its own key pair.
+- Campaign tags (?src=fb-dec) are kept with each registration and shown as "Came from".
+- Tests: tests/unit/residents.test.ts here; 21 new checks in aletheia-web tests/api/run.mjs.

@@ -28,6 +28,10 @@ const schema = z.object({
   PORTAL_BASE_URL: z.url().default("https://aletheiagov.org"),
   PORTAL_HMAC_KEY_ID: optional,
   PORTAL_HMAC_SECRET: optional.pipe(z.union([z.string().min(32, "PORTAL_HMAC_SECRET must be at least 32 characters"), z.undefined()])),
+  /** stateofaletheia.org, where residents are held (ADR 0012); its own key pair, separate from the portal's. */
+  RESIDENTS_BASE_URL: z.url().default("https://stateofaletheia.org"),
+  RESIDENTS_HMAC_KEY_ID: optional,
+  RESIDENTS_HMAC_SECRET: optional.pipe(z.union([z.string().min(32, "RESIDENTS_HMAC_SECRET must be at least 32 characters"), z.undefined()])),
   /**
    * "optional": password sign-up; two-step sign-in is each official's choice (ADR 0007), allowed
    * in production by the owner's decision of 16 October 2026. "required": every account must have

@@ -57,6 +57,8 @@ permission. Roles marked † need a second administrator to grant or remove (two
 | See integration health (`integration.read`) | ● | ● |  |  |  |  |  |  |  |  |  | ● |
 | Read applications and CVs (held on aletheiagov.org) (`application.read`) | ● |  | ● |  |  |  |  |  |  |  |  |  |
 | Change an application's status (`application.update`) | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| See founding-interest registrations and residency applications (held on stateofaletheia.org) (`resident.read`) | ● |  | ● |  |  |  |  |  |  |  |  |  |
+| Write to, annotate, erase registrations; decide residency applications (`resident.update`) | ● |  | ● |  |  |  |  |  |  |  |  |  |
 
 ## Workflow steps and the permission each needs
 

@@ -1,4 +1,7 @@
+import { after } from 'next/server';
 import { body, fail, json, oneOf, route, str } from '@/lib/server/http';
+import { sendNow, transporter } from '@/lib/server/mail';
+import { applicationNotice } from '@/lib/server/mail-templates';
 import { requireAccount } from '@/lib/server/accounts';
 import { applications, submitApplication } from '@/lib/server/registry';
 
@@ -27,5 +30,12 @@ export const POST = route(async (req) => {
     intendedEntity: str(b, 'intendedEntity', { max: 60, optional: true }),
     publicKey,
   });
+  // The founding team hears of every new application, after the response.
+  if (transporter()) {
+    const notice = applicationNotice({ reference: app.reference, kind: app.type === 'e-residency' ? 'e-residency' : 'citizenship', nationality: str(b, 'nationality', { max: 60 }) }, process.env.MAIL_NOTIFY ?? 'info@stateofaletheia.org');
+    after(async () => {
+      await sendNow(notice);
+    });
+  }
   return json({ application: { id: app._id, reference: app.reference, status: app.status, type: app.type } }, 201);
 });

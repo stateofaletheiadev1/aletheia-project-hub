@@ -57,6 +57,12 @@ const LABEL: Record<string, string> = {
   "withdrawal.unclear": "Withdrawal answer unclear; to reconcile",
   "application.status": "Application status changed (on aletheiagov.org)",
   "application.cv_download": "Applicant's CV downloaded",
+  "resident.status": "Founding-interest status changed (on stateofaletheia.org)",
+  "resident.note": "Note added to a founding-interest registration",
+  "resident.email": "Letter sent to a person who registered interest",
+  "resident.erase": "Founding-interest registration erased at the person's request",
+  "residency.approve": "Residency or citizenship application approved",
+  "residency.reject": "Residency or citizenship application rejected",
 };
 
 export type AuditRow = { seq: number; at: string; label: string; actorName: string; outcome: AuditEvent["outcome"]; reason?: string };

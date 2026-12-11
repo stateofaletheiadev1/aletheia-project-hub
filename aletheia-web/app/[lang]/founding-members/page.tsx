@@ -5,6 +5,7 @@ import React, { useState } from 'react';
 import Link from '@/components/i18n/Link';
 import { PageHero } from '@/components/ui/PageHero';
 import { CheckCircle2, Users, Compass, MessageSquare } from 'lucide-react';
+import { campaign } from '@/lib/client/campaign';
 
 type State = { phase: 'idle' | 'sending' | 'done' | 'error'; message?: string };
 
@@ -30,6 +31,7 @@ export default function FoundingMembersPage() {
           contribution: form.get('contribution'),
           consent: form.get('consent') === 'on',
           website: form.get('website'),
+          source: campaign(),
         }),
       });
       if (res.ok) {

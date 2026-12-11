@@ -131,7 +131,8 @@ export async function submitApplication(
 
 const addYears = (d: Date, years: number) => new Date(Date.UTC(d.getUTCFullYear() + years, d.getUTCMonth(), d.getUTCDate())).toISOString();
 
-export async function decideApplication(id: string, decision: 'approve' | 'reject', note: string, officer: StoredOfficer): Promise<Doc<Application>> {
+/** `officer` is a console officer, or the workbench official as `ops:<id>` (aletheia-ops ADR 0012). */
+export async function decideApplication(id: string, decision: 'approve' | 'reject', note: string, officer: Pick<StoredOfficer, 'officerId' | '_id'>): Promise<Doc<Application>> {
   const app = await applications().findById(id);
   if (!app) return fail(404, 'No such application.');
   if (app.status !== 'Pending') return fail(409, `This application was already ${app.status.toLowerCase()}.`);

@@ -5,6 +5,7 @@ import '../globals.css';
 import { Navbar } from '@/components/layout/Navbar';
 import { Footer } from '@/components/layout/Footer';
 import { SiteChrome } from '@/components/layout/SiteChrome';
+import { CampaignTag } from '@/components/layout/CampaignTag';
 import { ToastProvider } from '@/components/ui/Toast';
 import { I18nProvider } from '@/components/i18n/I18nProvider';
 import { SkipLink } from '@/components/i18n/SkipLink';
@@ -64,6 +65,7 @@ export default async function RootLayout({ children, params }: LayoutProps<'/[la
           <SkipLink />
           <ToastProvider>
             <SiteChrome />
+            <CampaignTag />
             <Navbar />
             <main id="main-content" className="flex-1">
               {children}

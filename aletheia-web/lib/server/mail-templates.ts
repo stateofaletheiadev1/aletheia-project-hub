@@ -70,3 +70,44 @@ export function foundingMemberNotice(m: FoundingMember, notify: string) {
     site: SITE,
   });
 }
+
+/**
+ * A personal letter from an official of the founding government to someone who registered
+ * (written in the operations workbench). Replies go to info@stateofaletheia.org.
+ */
+export function personalLetter(l: { to: string; name: string; subject: string; message: string; signer: string }) {
+  const paragraphs = l.message
+    .split(/\r?\n\s*\r?\n/)
+    .map((p) => p.replace(/\s*\r?\n\s*/g, ' ').trim())
+    .filter(Boolean);
+  return renderLetter({
+    to: l.to,
+    subject: l.subject,
+    preheader: paragraphs[0]?.slice(0, 120) ?? l.subject,
+    kicker: 'Founding Community',
+    heading: l.subject,
+    greeting: `Dear ${l.name},`,
+    paragraphs,
+    closing: ['To reply, write to info@stateofaletheia.org.'],
+    signature: { name: l.signer, role: 'On behalf of the Founding Government' },
+    site: SITE,
+  });
+}
+
+/** To the founding team, when someone submits an e-residency or citizenship application. */
+export function applicationNotice(a: { reference: string; kind: string; nationality: string }, notify: string) {
+  return renderLetter({
+    to: notify,
+    subject: `New ${a.kind} application: ${a.reference}`,
+    preheader: `${a.reference} was submitted on stateofaletheia.org and is waiting for review.`,
+    kicker: 'Registry · Notice',
+    heading: `A new ${a.kind} application`,
+    greeting: 'To the Founding Team,',
+    paragraphs: [`Application ${a.reference} was submitted on stateofaletheia.org. Review it in the operations workbench under Residents.`],
+    reference: { label: 'Reference', value: a.reference },
+    details: { title: 'Application', rows: [['Kind', a.kind], ['Nationality', a.nationality]] },
+    signature: { name: 'stateofaletheia.org', role: 'Automatic notice' },
+    valediction: null,
+    site: SITE,
+  });
+}

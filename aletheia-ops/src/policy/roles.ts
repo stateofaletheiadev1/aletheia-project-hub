@@ -50,6 +50,8 @@ export const PERMISSIONS = [
   "integration.read",
   "application.read",
   "application.update",
+  "resident.read",
+  "resident.update",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -83,6 +85,8 @@ export const PERMISSION_LABEL: Record<Permission, string> = {
   "integration.read": "See integration health",
   "application.read": "Read applications and CVs (held on aletheiagov.org)",
   "application.update": "Change an application's status",
+  "resident.read": "See founding-interest registrations and residency applications (held on stateofaletheia.org)",
+  "resident.update": "Write to, annotate, erase registrations; decide residency applications",
 };
 
 export const ROLE_INFO: Record<Role, { label: string; summary: string; grants: readonly Permission[] }> = {
@@ -99,7 +103,7 @@ export const ROLE_INFO: Record<Role, { label: string; summary: string; grants: r
   government_administrator: {
     label: "Government administrator",
     summary: "Administers institutions and officials across the government.",
-    grants: ["record.read", "institution.manage", "official.read", "official.invite", "official.manage", "role.propose", "role.confirm", "task.assign", "audit.read", "publication_log.read", "application.read", "application.update"],
+    grants: ["record.read", "institution.manage", "official.read", "official.invite", "official.manage", "role.propose", "role.confirm", "task.assign", "audit.read", "publication_log.read", "application.read", "application.update", "resident.read", "resident.update"],
   },
   institutional_administrator: {
     label: "Institutional administrator",

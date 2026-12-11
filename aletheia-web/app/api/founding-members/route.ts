@@ -1,7 +1,7 @@
 import { after } from 'next/server';
 import { body, clientIp, fail, isEmail, json, rateLimit, route, str } from '@/lib/server/http';
 import { databaseConfigured } from '@/lib/server/db';
-import { registerInterest } from '@/lib/server/interest';
+import { cleanSource, registerInterest } from '@/lib/server/interest';
 import { sendNow, transporter } from '@/lib/server/mail';
 import { foundingMemberNotice, foundingMemberWelcome } from '@/lib/server/mail-templates';
 
@@ -21,7 +21,7 @@ export const POST = route(async (req) => {
   if (!isEmail(email)) fail(400, 'Enter a valid email address.');
   const country = str(b, 'country', { max: 80, label: 'Country' });
   const contribution = str(b, 'contribution', { max: 1000, optional: true, label: 'How you would like to contribute' });
-  const result = await registerInterest({ name, email, country, contribution });
+  const result = await registerInterest({ name, email, country, contribution }, cleanSource(b.source));
   if (result === 'created' && transporter()) {
     const member = { name, email, country, contribution };
     after(async () => {

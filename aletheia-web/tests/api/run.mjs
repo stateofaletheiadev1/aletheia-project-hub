@@ -8,7 +8,7 @@
  * officers, and the access rules between them.
  */
 import { execFileSync } from 'node:child_process';
-import { createHmac, generateKeyPairSync } from 'node:crypto';
+import { createHash, createHmac, generateKeyPairSync } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AletheiaDB } from '@aletheia/aletheiadb';
@@ -84,7 +84,7 @@ const publicKeyHex = () => generateKeyPairSync('ed25519').publicKey.export({ for
 const PASS = 'correct horse battery staple 42';
 
 // The portal is closed in production (FEATURE_APPLICATIONS); these tests exercise it open.
-const env = await start({ env: { FEATURE_APPLICATIONS: 'true' } });
+const env = await start({ env: { FEATURE_APPLICATIONS: 'true', OPS_HMAC_KEYS: 'ops1:test-ops-secret-0123456789abcdef0123456789', MAIL_NOTIFY: 'team@example.org' } });
 try {
   const { base } = env;
 
@@ -345,6 +345,69 @@ try {
   check('no foreign passport or birth date in the database', !/GB1234567|1990-12-10/.test(everything));
   const chunks = await dump('file_chunks');
   check('uploaded files are encrypted', chunks.length > 0 && !chunks.includes(Buffer.alloc(300, 'a').toString('base64').slice(0, 200)));
+
+  console.log('operations workbench (ADR 0012)');
+  {
+    const OPS_SECRET = 'test-ops-secret-0123456789abcdef0123456789';
+    const official = { id: '0b6f1c9e-2a44-4c7e-9a51-6d2f8e3b7a10', name: 'Emeka Iwuagwu' };
+    const ops = async (method, path, data, { secret = OPS_SECRET, ts = Math.floor(Date.now() / 1000) } = {}) => {
+      const body = data === undefined ? '' : JSON.stringify(data);
+      const bodyHash = createHash('sha256').update(body).digest('hex');
+      const sig = createHmac('sha256', secret).update(`${method}\n${path}\n${ts}\n${bodyHash}`).digest('hex');
+      const res = await fetch(base + path, { method, headers: { authorization: `AGV-HMAC keyId=ops1, ts=${ts}, sig=${sig}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body || undefined });
+      return { httpStatus: res.status, ...(await res.json().catch(() => ({}))) };
+    };
+    const waitMail = async (pred) => {
+      const u = Date.now() + 10_000;
+      while (Date.now() < u) {
+        if (env.mails.some(pred)) return true;
+        await new Promise((res) => setTimeout(res, 200));
+      }
+      return false;
+    };
+    const visitor = new Client(base);
+    r = await visitor.post('/api/founding-members', { name: 'Grace Hopper', email: 'grace@example.org', country: 'United States', contribution: 'Engineering', consent: true, source: 'FB-Dec' });
+    check('interest registered with its campaign', r.status === 201, JSON.stringify(r));
+    const list = `/api/ops/interest?actor=${official.id}`;
+    check('unsigned workbench request refused', (await fetch(base + list)).status === 401);
+    check('wrong key refused', (await ops('GET', list, undefined, { secret: 'not-the-secret-0123456789abcdef0123456789' })).httpStatus === 401);
+    check('old request refused', (await ops('GET', list, undefined, { ts: Math.floor(Date.now() / 1000) - 900 })).httpStatus === 401);
+    r = await ops('GET', list);
+    const grace = r.rows?.find((x) => x.email === 'grace@example.org');
+    check('workbench lists registrations decrypted', r.httpStatus === 200 && grace?.name === 'Grace Hopper' && grace.status === 'new' && grace.source === 'fb-dec', JSON.stringify(r).slice(0, 300));
+    const one = `/api/ops/interest/${grace.id}`;
+    r = await ops('POST', one, { action: 'note', actor: official, rev: grace.rev, text: 'Spoke on the phone; wants e-residency.' });
+    check('note added', r.httpStatus === 200 && r.notes?.[0]?.text.startsWith('Spoke') && r.notes[0].byName === 'Emeka Iwuagwu', JSON.stringify(r).slice(0, 300));
+    check('stale revision refused', (await ops('POST', one, { action: 'status', actor: official, rev: grace.rev, status: 'invited' })).httpStatus === 409);
+    r = await ops('POST', one, { action: 'email', actor: official, rev: r.rev, subject: 'Your interest in Aletheia', message: 'Thank you for registering.\n\nWe would like to invite you to apply.' });
+    check('email sent; New becomes Contacted', r.httpStatus === 200 && r.status === 'contacted' && r.emails?.length === 1, JSON.stringify(r).slice(0, 300));
+    check('the person receives the letter', await waitMail((m) => m.to.includes('grace@example.org') && m.raw.includes('Your interest in Aletheia')));
+    r = await ops('POST', one, { action: 'status', actor: official, rev: r.rev, status: 'invited' });
+    check('status changed with history', r.httpStatus === 200 && r.status === 'invited' && r.history.map((h) => h.status).join() === 'contacted,invited');
+    check('unknown status refused', (await ops('POST', one, { action: 'status', actor: official, rev: r.rev, status: 'citizen' })).httpStatus === 400);
+    check('a change must name the official', (await ops('POST', one, { action: 'status', actor: { id: 'x' }, rev: r.rev, status: 'applied' })).httpStatus === 400);
+    const sealedDump = JSON.stringify(await raw.collection('founding_interest').find({}, { limit: 50 }));
+    check('notes and emails are sealed at rest', !sealedDump.includes('Spoke on the phone') && !sealedDump.includes('grace@example.org'));
+    r = await ops('GET', `/api/ops/residency-applications?actor=${official.id}`);
+    check('workbench lists residency applications', r.httpStatus === 200 && r.rows?.some((a) => a.type === 'e-residency' && a.status === 'Approved'), JSON.stringify(r).slice(0, 300));
+    // Bob (registered above, no residency yet) applies; the sign-up limit leaves no room for a new account.
+    const dana = bob;
+    r = await dana.post('/api/portal/applications', { ...appBody, passportNumber: 'us7654321', publicKey: publicKeyHex() });
+    const danaApp = r.application.id;
+    const danaRef = r.application.reference;
+    check('applications alert the founding team', await waitMail((m) => m.to.includes('team@example.org') && m.raw.includes(danaRef)));
+    const decide = `/api/ops/residency-applications/${danaApp}/decision`;
+    check('rejection needs a reason', (await ops('POST', decide, { decision: 'reject', actor: official, note: '' })).httpStatus === 400);
+    r = await ops('POST', decide, { decision: 'approve', actor: official, note: '' });
+    check('workbench approves an application', r.httpStatus === 200 && r.application?.status === 'Approved', JSON.stringify(r));
+    check('a decided application cannot be decided again', (await ops('POST', decide, { decision: 'reject', actor: official, note: 'late' })).httpStatus === 409);
+    check('the approval takes effect', (await dana.get('/api/portal/me')).account?.status === 'e-resident');
+    const g = await ops('GET', `${one}?actor=${official.id}`);
+    r = await ops('POST', one, { action: 'erase', actor: official, rev: g.rev });
+    check('erased on request', r.httpStatus === 200 && (await ops('GET', `${one}?actor=${official.id}`)).httpStatus === 404);
+    const audits = JSON.stringify(await raw.collection('audit_events').find({}, { limit: 1000 }));
+    check('workbench actions are audited by official id, not name', audits.includes(`ops:${official.id}`) && !audits.includes('Emeka Iwuagwu'));
+  }
 
   console.log('email');
   const until = Date.now() + 10_000;
