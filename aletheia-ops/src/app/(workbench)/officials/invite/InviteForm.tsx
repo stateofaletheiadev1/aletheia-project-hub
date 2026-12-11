@@ -14,6 +14,19 @@ export function InviteForm({ roles, institutions, clearances }: { roles: (Option
   const [state, action, pending] = useActionState<InviteResult, FormData>(inviteAction, {});
   const [rows, setRows] = useState(1);
 
+  if (state.done && !state.link && !state.error) {
+    return (
+      <div className="grid max-w-2xl gap-5">
+        <InlineAlert tone="success" title="Invitation sent">
+          {state.done} The link in it works once and expires in 72 hours.
+        </InlineAlert>
+        <Link href="/officials" className="link text-ui font-semibold">
+          Back to officials and access
+        </Link>
+      </div>
+    );
+  }
+
   if (state.link) {
     return (
       <div className="grid max-w-2xl gap-5">
@@ -23,7 +36,7 @@ export function InviteForm({ roles, institutions, clearances }: { roles: (Option
         <div className="border border-rule bg-sheet p-5">
           <p className="caps text-ink-2">Invitation link, shown once</p>
           <p className="mt-2 text-ui font-normal text-ink">
-            Email is not configured, so send this link to {state.name} yourself, privately. It works once and expires in 72 hours. It is not stored and cannot be shown again.
+            The invitation email could not be sent just now, so send this link to {state.name} yourself, privately. It works once and expires in 72 hours. It is not stored and cannot be shown again.
           </p>
           <div className="mt-3 overflow-x-auto bg-sunken p-3">
             <Reference value={state.link} className="break-all" />

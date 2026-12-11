@@ -9,7 +9,10 @@ import { env } from "@/lib/env";
 import { ROLES, type Grant } from "@/policy/roles";
 import { StoreConflict } from "@/ports/store";
 import { decideAccessChange, inviteOfficial, proposeAccessChange, Refused, revokeSession, setOfficialState } from "@/services/identity/identity";
-import { requireDeps } from "@/server/runtime";
+import { grantLabel } from "@/domain/labels";
+import { INVITATION_HOURS } from "@/services/identity/types";
+import { invitation } from "@/services/mail/letters";
+import { mailer, requireDeps } from "@/server/runtime";
 import { requireOfficial } from "@/server/session";
 
 // Officials and access (brief §18.5). Every input is validated here with an explicit schema
@@ -48,11 +51,24 @@ export async function inviteAction(_prev: InviteResult, form: FormData): Promise
     const d = await requireDeps();
     const { token, pending } = await inviteOfficial(d, signedIn.actor, { ...input.data, grants });
     revalidatePath("/officials", "layout");
-    return {
-      done: pending ? `Invitation created. ${pending === 1 ? "One privileged role waits" : `${pending} privileged roles wait`} for a second administrator.` : "Invitation created.",
-      link: `${env().APP_BASE_URL}/invitation/${token}`,
-      name: input.data.name,
-    };
+    const base = env().APP_BASE_URL.replace(/\/$/, "");
+    const link = `${base}/invitation/${token}`;
+    const waits = pending ? ` ${pending === 1 ? "One privileged role waits" : `${pending} privileged roles wait`} for a second administrator.` : "";
+    // The invitation goes by email (ADR 0013). The link is shown only if it could not be sent.
+    const m = mailer();
+    const letter = invitation({
+      to: { name: input.data.name.trim(), email: input.data.email.trim() },
+      by: { name: signedIn.official.name, email: "" },
+      access: grants.map(grantLabel),
+      link,
+      expiresAt: new Date(d.now().getTime() + INVITATION_HOURS * 3_600_000).toISOString(),
+      pending,
+      base,
+    });
+    if (m && (await m.send(letter, signedIn.actor.id)) === "sent") {
+      return { done: `Invitation emailed to ${input.data.name.trim()} at ${input.data.email.trim()}.${waits}` };
+    }
+    return { done: `Invitation created.${waits}`, link, name: input.data.name };
   } catch (e) {
     if (e instanceof Refused) return { error: e.message };
     throw e;

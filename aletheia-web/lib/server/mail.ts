@@ -2,6 +2,7 @@ import 'server-only';
 import nodemailer, { type Transporter } from 'nodemailer';
 import { collection } from './db';
 import { openFields, sealFields, type Sealed } from './envelope';
+import { portalLetter } from './mail-templates';
 
 // Email copies of portal notifications. A message is written to the outbox first (sealed
 // under the person's key, like the notification itself) and sent from there, so a failed
@@ -96,18 +97,15 @@ async function send(): Promise<number> {
     }
     try {
       const account = await collection<{ subject: string; pii: Sealed }>('accounts').findById(m.accountId);
-      const to = account ? (await openFields(account.subject, account.pii, 'accounts', { email: '' } as { email: string })).email : '';
+      const who = account ? await openFields(account.subject, account.pii, 'accounts', { email: '', name: '' } as { email: string; name: string }) : { email: '', name: '' };
+      const to = who.email;
       const body = await openFields(m.subject, m.sealed, 'outbox', { title: '', message: '', linkHref: null as string | null });
       if (!to || !body.title) {
         await outbox().updateOne(claimed._id, claimed._rev, { $set: { state: 'failed', lastError: 'recipient erased' } });
         continue;
       }
-      await t.sendMail({
-        from,
-        to,
-        subject: body.title,
-        text: `${body.message}\n\n${body.linkHref ? `${site}${body.linkHref}\n\n` : ''}Sovereign Covenant State of Aletheia — Citizen Portal\nYou can turn these emails off in Profile Settings.`,
-      });
+      const letter = portalLetter({ to, name: who.name, title: body.title, message: body.message, link: body.linkHref ? `${site}${body.linkHref}` : null });
+      await t.sendMail({ from, replyTo: 'info@stateofaletheia.org', to, subject: letter.subject, text: letter.text, html: letter.html });
       await outbox().updateOne(claimed._id, claimed._rev, { $set: { state: 'sent', sentAt: new Date().toISOString(), lastError: null } });
       sent++;
     } catch (e) {

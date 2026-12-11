@@ -20,6 +20,8 @@ export type Letter = {
   details?: { title: string; rows: [string, string][] };
   /** Numbered steps under a small title. */
   steps?: { title: string; items: string[] };
+  /** One button, for the single thing the reader is asked to do (an https link only). */
+  action?: { label: string; href: string };
   closing?: string[];
   signature: { name: string; role: string };
   /** Closing line above the signature; null for automatic notices. */
@@ -61,6 +63,13 @@ export function renderLetter(l: Letter): { to: string; subject: string; html: st
 </td></tr></table>
 </td></tr></table>`
     : '';
+
+  const action =
+    l.action && /^https:\/\//.test(l.action.href)
+      ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 30px;"><tr><td style="background:${NAVY};border-radius:2px;">
+<a href="${esc(l.action.href)}" style="display:inline-block;padding:14px 26px;font-family:${SANS};font-size:14px;font-weight:bold;letter-spacing:0.4px;color:#FFFFFF;text-decoration:none;">${esc(l.action.label)}</a>
+</td></tr></table>`
+      : '';
 
   const details = l.details
     ? `${smallCaps(l.details.title)}<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 30px;border-top:1px solid ${RULE};">
@@ -132,6 +141,7 @@ ${smallCaps(l.kicker)}
 <p style="margin:0 0 18px;font-family:${SERIF};font-size:17px;line-height:1.7;color:${INK};">${esc(l.greeting)}</p>
 ${l.paragraphs.map(para).join('\n')}
 ${reference}
+${action}
 ${details}
 ${steps}
 ${(l.closing ?? []).map(para).join('\n')}
@@ -171,6 +181,7 @@ ${l.valediction === null ? '' : `<p style="margin:30px 0 2px;font-family:${SERIF
     '',
     ...l.paragraphs.flatMap((p) => [p, '']),
     ...(l.reference ? [`${l.reference.label}: ${l.reference.value}`, ''] : []),
+    ...(action ? [`${l.action!.label}: ${l.action!.href}`, ''] : []),
     ...(l.details ? [l.details.title, ...l.details.rows.map(([k, v]) => `  ${k}: ${v}`), ''] : []),
     ...(l.steps ? [l.steps.title, ...l.steps.items.map((s, i) => `  ${i + 1}. ${s}`), ''] : []),
     ...(l.closing ?? []).flatMap((p) => [p, '']),

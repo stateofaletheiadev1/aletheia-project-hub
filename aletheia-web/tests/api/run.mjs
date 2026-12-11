@@ -407,6 +407,7 @@ try {
     const g = await ops('GET', `${one}?actor=${official.id}`);
     r = await ops('POST', one, { action: 'erase', actor: official, rev: g.rev });
     check('erased on request', r.httpStatus === 200 && (await ops('GET', `${one}?actor=${official.id}`)).httpStatus === 404);
+    check('the person is told of the erasure', await waitMail((m) => m.to.includes('grace@example.org') && m.raw.includes('Your details have been erased')));
     const audits = JSON.stringify(await raw.collection('audit_events').find({}, { limit: 1000 }));
     check('workbench actions are audited by official id, not name', audits.includes(`ops:${official.id}`) && !audits.includes('Emeka Iwuagwu'));
   }
@@ -415,6 +416,7 @@ try {
   const until = Date.now() + 10_000;
   while (Date.now() < until && !env.mails.some((m) => m.raw.includes('E-Residency granted'))) await new Promise((res) => setTimeout(res, 200));
   const toAda = env.mails.filter((m) => m.to.includes('ada@example.org'));
+  check('portal notices are sent as letters', toAda.some((m) => /content-type: text\/html/i.test(m.raw) && m.raw.replace(/=\r?\n/g, '').includes('Citizen Portal')));
   check('decisions are emailed', toAda.some((m) => m.raw.includes('E-Residency granted')) && toAda.some((m) => m.raw.includes('Citizenship granted')), `${env.mails.length} mails`);
 
   console.log('erasure');

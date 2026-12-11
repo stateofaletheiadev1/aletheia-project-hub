@@ -639,7 +639,7 @@ export async function setOfficialState(deps: IdentityDeps, actor: Actor, targetI
   await commitAudited(
     deps,
     [{ op: "update", collection: OFFICIALS, id: target._id, expectedRev: target._rev, update: { $set: { state, sessionVersion: target.sessionVersion + 1 } } }],
-    [{ actorId: actor.id, action: `official.${state === "active" ? "reinstate" : state === "suspended" ? "suspend" : "revoke"}`, target: { type: "official", id: target.id }, reason }],
+    [{ actorId: actor.id, action: `official.${state === "active" ? "reinstate" : state === "suspended" ? "suspend" : "revoke"}`, target: { type: "official", id: target.id }, reason, details: { from: target.state } }],
   );
 }
 
@@ -791,7 +791,7 @@ export async function confirmTwoStep(deps: IdentityDeps, signedIn: SignedIn, cod
       },
       { op: "insert", collection: SESSIONS, document: s.doc },
     ],
-    [{ actorId: o.id, action: "auth.mfa_enrol", target: { type: "official", id: o.id } }],
+    [{ actorId: o.id, action: "auth.mfa_enrol", target: { type: "official", id: o.id }, details: { via: "account" } }],
   );
   return { sessionToken: s.token };
 }
@@ -826,4 +826,26 @@ export async function foundersAmong(deps: { store: DocumentStore }, ids: string[
   if (!unique.length) return new Set();
   const page = await deps.store.find<Official>(OFFICIALS, { id: { $in: unique } }, { limit: unique.length });
   return new Set(page.documents.filter((o) => o.grants.some((g) => g.role === "founder")).map((o) => o.id));
+}
+
+// ---------------------------------------------------------------- contacts, for letters (ADR 0013)
+
+export type Contact = { id: string; name: string; email: string; state: Official["state"] };
+
+/** An official's name and email, for writing to them. Null if there is no such official. */
+export async function contactOf(deps: IdentityDeps, id: string | null | undefined): Promise<Contact | null> {
+  if (!id) return null;
+  const o = await officialById(deps.store, id);
+  return o ? { id: o.id, name: o.name, email: emailOf(deps, o), state: o.state } : null;
+}
+
+/** Every active official, with what they may do: for working out who should hear of a step. */
+export async function activeOfficials(deps: IdentityDeps): Promise<{ contact: Contact; actor: Actor }[]> {
+  const page = await deps.store.find<Official>(OFFICIALS, { state: "active" }, { limit: 500 });
+  return page.documents.map((o) => ({ contact: { id: o.id, name: o.name, email: emailOf(deps, o), state: o.state }, actor: toActor(o, mfaOff(deps)) }));
+}
+
+/** The official a session belongs to. */
+export async function sessionOwner(deps: IdentityDeps, sessionId: string): Promise<string | null> {
+  return (await deps.store.findOne<Session>(SESSIONS, { id: sessionId }))?.officialId ?? null;
 }

@@ -1,6 +1,10 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { headers } from "next/headers";
+import { after } from "next/server";
+import { PortalMail } from "@/adapters/mail/portal-mail";
+import type { Mailer } from "@/ports/mail";
+import { dispatchMail } from "@/services/mail/dispatch";
 import { AletheiaDBStore } from "@/adapters/aletheiadb/aletheiadb-store";
 import { DevelopmentGateway } from "@/adapters/publication/development-gateway";
 import { PortalGateway } from "@/adapters/publication/portal-gateway";
@@ -54,7 +58,39 @@ export async function deps(): Promise<IdentityDeps | null> {
 export async function requireDeps(): Promise<IdentityDeps> {
   const d = await deps();
   if (!d) throw new Error("The workbench is not connected to its database.");
+  scheduleMail(d);
   return d;
+}
+
+/**
+ * Letters (ADR 0013), through aletheiagov.org with the publication key. Null without the key, or
+ * with simulated publication (development), where nothing is sent.
+ */
+export function mailer(): Mailer | null {
+  const e = env();
+  if (e.PUBLICATION_MODE !== "portal" || !e.PORTAL_HMAC_KEY_ID || !e.PORTAL_HMAC_SECRET) return null;
+  return new PortalMail({ base: e.PORTAL_BASE_URL, keyId: e.PORTAL_HMAC_KEY_ID, secret: e.PORTAL_HMAC_SECRET });
+}
+
+/**
+ * After the response of any request that used the database, sends the letters its changes call
+ * for (services/mail/dispatch.ts). A run that finds nothing new costs one read; the lease in the
+ * dispatcher keeps simultaneous runs from sending a letter twice.
+ */
+function scheduleMail(d: IdentityDeps): void {
+  const m = mailer();
+  if (!m) return;
+  try {
+    after(async () => {
+      try {
+        await dispatchMail(d, m, env().APP_BASE_URL.replace(/\/$/, ""));
+      } catch (err) {
+        console.error("[mail] dispatch failed:", err);
+      }
+    });
+  } catch {
+    // outside a request (scripts, tests): the next request or the daily job sends
+  }
 }
 
 /**

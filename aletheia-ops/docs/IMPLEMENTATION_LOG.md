@@ -310,3 +310,17 @@ attachments and scanning, free-standing tasks and reassignment, notifications, V
   (aletheia-web lib/server/ops-api.ts, lib/server/residents.ts), with its own key pair.
 - Campaign tags (?src=fb-dec) are kept with each registration and shown as "Came from".
 - Tests: tests/unit/residents.test.ts here; 21 new checks in aletheia-web tests/api/run.mjs.
+
+## 2026-12-11: Letters for workbench actions (ADR 0013)
+
+- The workbench sends its letters through aletheiagov.org's new signed `POST /api/mail`
+  (aletheia-gov src/server/services/mail-relay.ts); no mail credentials here.
+- Invitations are emailed at once; the form now says "Invitation emailed to …" and shows the
+  link only if the letter could not be sent.
+- A dispatcher (src/services/mail/dispatch.ts) turns audit events into letters
+  (src/services/mail/letters.ts): access and account changes, confirmations, security notices,
+  workflow hand-offs and decisions for authors. Runs after requests and in the daily job.
+- stateofaletheia.org: portal notices now go out as the house letter; a person erased on request
+  is told so.
+- Tests: tests/unit/mail.test.ts (9); aletheia-gov tests/unit/mail-relay.test.ts; 2 new checks in
+  aletheia-web tests/api/run.mjs.

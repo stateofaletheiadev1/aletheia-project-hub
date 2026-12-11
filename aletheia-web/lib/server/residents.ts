@@ -6,7 +6,7 @@ import { ERASED, openFields, sealFields, shredSubjectKey } from './envelope';
 import { fail } from './http';
 import { interest, type InterestRegistration } from './interest';
 import { sendNow, transporter } from './mail';
-import { personalLetter } from './mail-templates';
+import { erasureConfirmation, personalLetter } from './mail-templates';
 import type { OpsActor } from './ops-api';
 import { audit } from './records';
 
@@ -144,9 +144,12 @@ export async function emailInterest(actor: OpsActor, id: string, subject: string
 export async function eraseInterest(actor: OpsActor, id: string, rev: unknown): Promise<void> {
   const r = await load(id);
   expect(r, rev);
+  // Read the address before the key is destroyed, to confirm the erasure to the person.
+  const pii = await openFields(r.subject, r.pii, 'founding-interest', ERASED_INTEREST);
   await shredSubjectKey(r.subject);
   await interest().deleteOne(r._id, r._rev);
   await audit({ category: 'Accounts', actor: opsId(actor), actorId: null, action: `Workbench erased founding-interest registration ${id} at the person's request` });
+  if (pii.email && transporter()) await sendNow(erasureConfirmation({ to: pii.email, name: pii.name }));
 }
 
 // ---------------------------------------------------------------- applications

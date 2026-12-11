@@ -112,3 +112,40 @@ export function applicationNotice(a: { reference: string; kind: string; national
     site: SITE,
   });
 }
+
+/** To someone whose founding-member registration was erased at their request. */
+export function erasureConfirmation(m: { to: string; name: string }) {
+  return renderLetter({
+    to: m.to,
+    subject: 'Your details have been erased',
+    preheader: 'As you asked, we no longer hold your registration.',
+    kicker: 'Founding Community',
+    heading: 'Your details have been erased',
+    greeting: `Dear ${m.name},`,
+    paragraphs: [
+      'As you asked, we have erased your registration as a founding member. Your name, email address, country and anything you wrote to us have been destroyed, together with the key that protected them, and cannot be recovered.',
+      'This is the last letter you will receive from us about it. If you would like to take part again in future, you are welcome to register afresh at stateofaletheia.org.',
+    ],
+    signature: { name: 'The Founding Team', role: 'Sovereign Covenant State of Aletheia' },
+    footerNote: 'Sent once, to confirm an erasure you asked for. Aletheia never asks for payment, passwords or identity documents by email.',
+    site: SITE,
+  });
+}
+
+/** A notification from the citizen portal, as a letter (lib/server/mail.ts sends it). */
+export function portalLetter(m: { to: string; name: string; title: string; message: string; link: string | null }) {
+  return renderLetter({
+    to: m.to,
+    subject: m.title,
+    preheader: m.message.slice(0, 140),
+    kicker: 'Citizen Portal',
+    heading: m.title,
+    greeting: m.name ? `Dear ${m.name},` : 'Dear applicant,',
+    paragraphs: m.message.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean),
+    ...(m.link ? { action: { label: 'Open the portal', href: m.link } } : {}),
+    signature: { name: 'Registry of Citizens and Residents', role: 'Sovereign Covenant State of Aletheia' },
+    valediction: null,
+    footerNote: 'You receive these letters because email notices are on in your portal profile; you can turn them off under Profile Settings. Aletheia never asks for payment, passwords or identity documents by email.',
+    site: SITE,
+  });
+}

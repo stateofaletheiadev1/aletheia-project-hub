@@ -20,10 +20,14 @@ export type Letter = {
   details?: { title: string; rows: [string, string][] };
   /** Numbered steps under a small title. */
   steps?: { title: string; items: string[] };
+  /** One button, for the single thing the reader is asked to do (an https link only). */
+  action?: { label: string; href: string };
   closing?: string[];
   signature: { name: string; role: string };
   /** Closing line above the signature; null for automatic notices. */
   valediction?: string | null;
+  /** Replaces the standard footer line. */
+  footerNote?: string;
   /** Where the letterhead links and which arms image it shows. */
   site: { name: string; url: string; host: string; arms: string };
 };
@@ -59,6 +63,15 @@ export function renderLetter(l: Letter): { to: string; subject: string; html: st
 </td></tr></table>
 </td></tr></table>`
     : '';
+
+  const action =
+    l.action && /^https:\/\//.test(l.action.href)
+      ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:8px 0 30px;"><tr><td style="background:${NAVY};border-radius:2px;">
+<a href="${esc(l.action.href)}" style="display:inline-block;padding:14px 26px;font-family:${SANS};font-size:14px;font-weight:bold;letter-spacing:0.4px;color:#FFFFFF;text-decoration:none;">${esc(l.action.label)}</a>
+</td></tr></table>
+<p style="margin:-18px 0 30px;font-family:${SANS};font-size:12px;line-height:1.6;color:${MUTED};">If the button does not work, copy this address into your browser:<br><span style="word-break:break-all;color:${INK};">${esc(l.action.href)}</span></p>`
+      : '';
+  const footer = l.footerNote ?? FOOTER_NOTE;
 
   const details = l.details
     ? `${smallCaps(l.details.title)}<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 30px;border-top:1px solid ${RULE};">
@@ -130,6 +143,7 @@ ${smallCaps(l.kicker)}
 <p style="margin:0 0 18px;font-family:${SERIF};font-size:17px;line-height:1.7;color:${INK};">${esc(l.greeting)}</p>
 ${l.paragraphs.map(para).join('\n')}
 ${reference}
+${action}
 ${details}
 ${steps}
 ${(l.closing ?? []).map(para).join('\n')}
@@ -141,7 +155,7 @@ ${l.valediction === null ? '' : `<p style="margin:30px 0 2px;font-family:${SERIF
 
 <tr><td class="pad" style="background:${PAPER};padding:0 52px;border-left:1px solid ${RULE};border-right:1px solid ${RULE};"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="border-top:1px solid ${RULE};font-size:0;line-height:0;height:1px;">&nbsp;</td></tr></table></td></tr>
 <tr><td class="pad" style="background:${PAPER};padding:20px 52px 34px;border-left:1px solid ${RULE};border-right:1px solid ${RULE};border-bottom:1px solid ${RULE};">
-<p style="margin:0;font-family:${SANS};font-size:12px;line-height:1.65;color:${MUTED};">${esc(FOOTER_NOTE)}</p>
+<p style="margin:0;font-family:${SANS};font-size:12px;line-height:1.65;color:${MUTED};">${esc(footer)}</p>
 </td></tr>
 
 <tr><td align="center" style="padding:24px 20px 0;">
@@ -169,6 +183,7 @@ ${l.valediction === null ? '' : `<p style="margin:30px 0 2px;font-family:${SERIF
     '',
     ...l.paragraphs.flatMap((p) => [p, '']),
     ...(l.reference ? [`${l.reference.label}: ${l.reference.value}`, ''] : []),
+    ...(action ? [`${l.action!.label}: ${l.action!.href}`, ''] : []),
     ...(l.details ? [l.details.title, ...l.details.rows.map(([k, v]) => `  ${k}: ${v}`), ''] : []),
     ...(l.steps ? [l.steps.title, ...l.steps.items.map((s, i) => `  ${i + 1}. ${s}`), ''] : []),
     ...(l.closing ?? []).flatMap((p) => [p, '']),
@@ -177,7 +192,7 @@ ${l.valediction === null ? '' : `<p style="margin:30px 0 2px;font-family:${SERIF
     l.signature.role,
     '',
     '—',
-    FOOTER_NOTE,
+    footer,
   ].join('\n');
 
   return { to: l.to, subject: l.subject, html, text };
