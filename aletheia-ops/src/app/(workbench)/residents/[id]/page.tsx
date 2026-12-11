@@ -122,7 +122,7 @@ export default async function InterestPage({ params }: { params: Promise<{ id: s
                 Write to {p.name.split(/\s+/)[0]}
               </h2>
               <p className="mt-1 text-meta text-ink-2">
-                Sent from the State&apos;s address in the house letter, signed with your name. Replies go to info@stateofaletheia.org, and info@ and emeka@ get a hidden copy. A first letter moves
+                Sent from the State&apos;s address in the house letter, signed with your name. Replies go to info@ and emeka@stateofaletheia.org, and both get a hidden copy. A first letter moves
                 New to Contacted.
               </p>
               <ActionForm action={emailAction} submit="Send letter" variant="primary" pendingLabel="Sending…" className="mt-4">

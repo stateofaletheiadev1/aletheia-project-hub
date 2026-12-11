@@ -73,7 +73,7 @@ export function invitationDraft(name: string, signer: string): { subject: string
     message: [
       `Thank you for registering your interest in the Sovereign Covenant State of Aletheia, ${first}. I am writing personally to welcome you and to learn a little more about you.`,
       "Could you tell us what drew you to Aletheia, and how you would most like to take part: as a future e-resident, a citizen, a contributor to the founding government, or in another way?",
-      "Reply to info@stateofaletheia.org and we will answer you directly. You can follow our progress at stateofaletheia.org.",
+      "Simply reply to this email and we will answer you directly. You can follow our progress at stateofaletheia.org.",
       `With best regards,\n${signer}`,
     ].join("\n\n"),
   };

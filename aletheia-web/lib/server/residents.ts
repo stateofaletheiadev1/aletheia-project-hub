@@ -120,9 +120,10 @@ export async function emailInterest(actor: OpsActor, id: string, subject: string
   expect(r, rev);
   const pii = await openFields(r.subject, r.pii, 'founding-interest', ERASED_INTEREST);
   if (!pii.email) fail(410, 'This person asked for their details to be erased.');
-  // The founding team keeps a copy of every letter (LETTER_COPY_TO, comma-separated).
-  const bcc = (process.env.LETTER_COPY_TO ?? 'info@stateofaletheia.org,emeka@stateofaletheia.org').split(',').map((s) => s.trim()).filter(Boolean);
-  const sent = await sendNow({ ...personalLetter({ to: pii.email, name: pii.name, subject, message, signer: actor.name }), bcc });
+  // The founding team keeps a copy of every letter, and replies reach the same addresses
+  // (LETTER_COPY_TO, comma-separated).
+  const team = (process.env.LETTER_COPY_TO ?? 'info@stateofaletheia.org,emeka@stateofaletheia.org').split(',').map((s) => s.trim()).filter(Boolean);
+  const sent = await sendNow({ ...personalLetter({ to: pii.email, name: pii.name, subject, message, signer: actor.name }), bcc: team, replyTo: team });
   if (!sent) fail(502, 'The email could not be sent. Nothing was recorded; try again shortly.');
   const at = new Date().toISOString();
   const current: InterestStatus = isInterestStatus(r.status) ? r.status : 'new';

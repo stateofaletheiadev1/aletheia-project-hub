@@ -24,6 +24,8 @@ export type Letter = {
   signature: { name: string; role: string };
   /** Closing line above the signature; null for automatic notices. */
   valediction?: string | null;
+  /** Replaces the standard footer line (which says the sending address takes no replies). */
+  footerNote?: string;
   /** Where the letterhead links and which arms image it shows. */
   site: { name: string; url: string; host: string; arms: string };
 };
@@ -141,7 +143,7 @@ ${l.valediction === null ? '' : `<p style="margin:30px 0 2px;font-family:${SERIF
 
 <tr><td class="pad" style="background:${PAPER};padding:0 52px;border-left:1px solid ${RULE};border-right:1px solid ${RULE};"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="border-top:1px solid ${RULE};font-size:0;line-height:0;height:1px;">&nbsp;</td></tr></table></td></tr>
 <tr><td class="pad" style="background:${PAPER};padding:20px 52px 34px;border-left:1px solid ${RULE};border-right:1px solid ${RULE};border-bottom:1px solid ${RULE};">
-<p style="margin:0;font-family:${SANS};font-size:12px;line-height:1.65;color:${MUTED};">${esc(FOOTER_NOTE)}</p>
+<p style="margin:0;font-family:${SANS};font-size:12px;line-height:1.65;color:${MUTED};">${esc(l.footerNote ?? FOOTER_NOTE)}</p>
 </td></tr>
 
 <tr><td align="center" style="padding:24px 20px 0;">
@@ -177,7 +179,7 @@ ${l.valediction === null ? '' : `<p style="margin:30px 0 2px;font-family:${SERIF
     l.signature.role,
     '',
     '—',
-    FOOTER_NOTE,
+    l.footerNote ?? FOOTER_NOTE,
   ].join('\n');
 
   return { to: l.to, subject: l.subject, html, text };

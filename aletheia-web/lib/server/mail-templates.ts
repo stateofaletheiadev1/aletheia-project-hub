@@ -88,8 +88,9 @@ export function personalLetter(l: { to: string; name: string; subject: string; m
     heading: l.subject,
     greeting: `Dear ${l.name},`,
     paragraphs,
-    closing: ['To reply, write to info@stateofaletheia.org.'],
+    closing: ['To answer, simply reply to this email: it reaches the Founding Team at info@stateofaletheia.org and emeka@stateofaletheia.org.'],
     signature: { name: l.signer, role: 'On behalf of the Founding Government' },
+    footerNote: 'Replies to this letter reach info@stateofaletheia.org and emeka@stateofaletheia.org. Aletheia never asks for payment, passwords or identity documents by email.',
     site: SITE,
   });
 }

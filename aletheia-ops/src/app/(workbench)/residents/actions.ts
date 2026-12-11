@@ -59,7 +59,7 @@ export async function emailAction(_prev: ActionResult, form: FormData): Promise<
   if (!ok || !subject || !message) return { error: "Write a subject and a message." };
   if (subject.length > 140 || message.length > 6000) return { error: "The subject or message is too long." };
   if (!gw) return { error: NOT_PAIRED };
-  return run(async () => emailInterest(await requireDeps(), gw, who, { id, subject, message, rev }), "Sent. Replies go to info@stateofaletheia.org.", `/residents/${id}`);
+  return run(async () => emailInterest(await requireDeps(), gw, who, { id, subject, message, rev }), "Sent. Replies go to info@ and emeka@stateofaletheia.org.", `/residents/${id}`);
 }
 
 export async function eraseAction(_prev: ActionResult, form: FormData): Promise<ActionResult> {
