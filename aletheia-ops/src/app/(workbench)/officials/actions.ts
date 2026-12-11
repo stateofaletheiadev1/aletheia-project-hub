@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import { z } from "zod";
 import type { ActionResult } from "@/components/patterns/ActionForm";
 import { CLASSIFICATIONS } from "@/domain/glossary";
@@ -8,7 +9,7 @@ import { INSTITUTION_SEED } from "@/domain/institutions";
 import { env } from "@/lib/env";
 import { ROLES, type Grant } from "@/policy/roles";
 import { StoreConflict } from "@/ports/store";
-import { decideAccessChange, inviteOfficial, proposeAccessChange, Refused, revokeSession, setOfficialState } from "@/services/identity/identity";
+import { decideAccessChange, deleteInvitation, inviteOfficial, proposeAccessChange, Refused, revokeSession, setOfficialState } from "@/services/identity/identity";
 import { grantLabel } from "@/domain/labels";
 import { INVITATION_HOURS } from "@/services/identity/types";
 import { invitation } from "@/services/mail/letters";
@@ -103,6 +104,16 @@ export async function stateAction(_prev: ActionResult, form: FormData): Promise<
     await setOfficialState(await requireDeps(), signedIn.actor, String(form.get("target")), state.data, String(form.get("reason") ?? ""));
     return state.data === "active" ? "Reinstated." : state.data === "suspended" ? "Suspended. Their sessions have ended." : "Access revoked. Their sessions have ended.";
   });
+}
+
+export async function deleteInvitationAction(_prev: ActionResult, form: FormData): Promise<ActionResult> {
+  const signedIn = await requireOfficial();
+  const result = await run(async () => {
+    await deleteInvitation(await requireDeps(), signedIn.actor, String(form.get("target")), String(form.get("reason") ?? ""));
+    return "Invitation deleted.";
+  });
+  if (result.error) return result;
+  redirect("/officials");
 }
 
 export async function revokeSessionAction(_prev: ActionResult, form: FormData): Promise<ActionResult> {

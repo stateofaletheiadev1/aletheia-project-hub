@@ -11,6 +11,7 @@ const LABEL: Record<string, string> = {
   "official.suspend": "Official suspended",
   "official.reinstate": "Official reinstated",
   "official.revoke": "Access revoked",
+  "official.delete": "Invitation deleted",
   "official.preferences": "Preferences changed",
   "auth.mfa_enrol": "Authenticator set up",
   "auth.password": "Password checked",

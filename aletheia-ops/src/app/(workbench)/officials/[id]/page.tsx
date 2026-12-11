@@ -11,7 +11,7 @@ import { PRIVILEGED_ROLES, ROLE_INFO, ROLES } from "@/policy/roles";
 import { getOfficial, listSessions } from "@/services/identity/identity";
 import { requireDeps } from "@/server/runtime";
 import { requirePermission } from "@/server/session";
-import { proposeGrantAction, revokeSessionAction, stateAction } from "../actions";
+import { deleteInvitationAction, proposeGrantAction, revokeSessionAction, stateAction } from "../actions";
 
 export const metadata: Metadata = { title: "Official" };
 
@@ -129,7 +129,16 @@ export default async function OfficialPage({ params }: { params: Promise<{ id: s
         </section>
 
         <aside className="grid content-start gap-8 xl:col-span-5">
-          {o.manageable && !self ? (
+          {o.manageable && !self && o.state === "revoked" && o.neverJoined ? (
+            <section aria-labelledby="account">
+              <h2 id="account" className="mb-3 border-b border-rule-strong pb-2 text-h3 text-ink">
+                Account
+              </h2>
+              <DeleteInvitation id={o.id} />
+            </section>
+          ) : null}
+
+          {o.manageable && !self && o.state !== "revoked" ? (
             <section aria-labelledby="account">
               <h2 id="account" className="mb-3 border-b border-rule-strong pb-2 text-h3 text-ink">
                 Account
@@ -145,7 +154,8 @@ export default async function OfficialPage({ params }: { params: Promise<{ id: s
                   <TextInput id="state-reason" name="reason" required />
                 </Field>
               </ActionForm>
-              {o.state !== "revoked" && o.state !== "invited" ? (
+              {o.state === "invited" && o.neverJoined ? <DeleteInvitation id={o.id} /> : null}
+              {o.state !== "invited" ? (
                 <details className="mt-4">
                   <summary className="cursor-pointer text-meta font-semibold text-status-danger">Revoke access permanently</summary>
                   <ActionForm action={stateAction} submit="Revoke access permanently" variant="danger" size="sm" className="mt-3">
@@ -186,5 +196,19 @@ export default async function OfficialPage({ params }: { params: Promise<{ id: s
         </aside>
       </div>
     </div>
+  );
+}
+
+function DeleteInvitation({ id }: { id: string }) {
+  return (
+    <details className="mt-4">
+      <summary className="cursor-pointer text-meta font-semibold text-status-danger">Delete this invitation</summary>
+      <ActionForm action={deleteInvitationAction} submit="Delete the invitation" variant="danger" size="sm" className="mt-3">
+        <input type="hidden" name="target" value={id} />
+        <Field id="delete-reason" label="Reason" hint="They never joined, so the name and email address are removed from the workbench. The audit register keeps a line saying an invitation was deleted, and by whom.">
+          <TextInput id="delete-reason" name="reason" required />
+        </Field>
+      </ActionForm>
+    </details>
   );
 }

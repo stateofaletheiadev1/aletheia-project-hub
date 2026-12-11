@@ -604,6 +604,8 @@ export type OfficialView = {
   lastSignInAt: string | null;
   createdAt: string;
   manageable: boolean;
+  /** Never joined: the invitation can be deleted outright. */
+  neverJoined: boolean;
 };
 
 export async function listOfficials(deps: IdentityDeps, actor: Actor): Promise<OfficialView[]> {
@@ -624,6 +626,7 @@ function viewOf(deps: IdentityDeps, actor: Actor, o: Official): OfficialView {
     lastSignInAt: o.lastSignInAt,
     createdAt: o.createdAt,
     manageable: managesOfficial(actor, o),
+    neverJoined: neverJoined(o),
   };
 }
 
@@ -640,6 +643,37 @@ export async function setOfficialState(deps: IdentityDeps, actor: Actor, targetI
     deps,
     [{ op: "update", collection: OFFICIALS, id: target._id, expectedRev: target._rev, update: { $set: { state, sessionVersion: target.sessionVersion + 1 } } }],
     [{ actorId: actor.id, action: `official.${state === "active" ? "reinstate" : state === "suspended" ? "suspend" : "revoke"}`, target: { type: "official", id: target.id }, reason, details: { from: target.state } }],
+  );
+}
+
+function neverJoined(o: Official): boolean {
+  return !o.activatedAt && !o.passwordHash && (o.state === "invited" || o.state === "revoked");
+}
+
+/**
+ * Deletes an invitation that was never accepted: the account, its invitations and any role
+ * changes waiting for it are removed, so the name and email address are gone from the workbench.
+ * The audit register keeps only the event and the account's id; it never held the name or email.
+ */
+export async function deleteInvitation(deps: IdentityDeps, actor: Actor, targetId: string, reason: string): Promise<void> {
+  if (reason.trim().length < 3) throw new Refused("Give a reason. It is recorded in the audit register.");
+  const target = await officialById(deps.store, targetId);
+  if (!target || !seesOfficial(actor, target)) throw new Refused("No such official.");
+  if (target.id === actor.id) throw new Refused("Nobody can delete their own account.");
+  if (!managesOfficial(actor, target)) throw new Refused("You cannot manage this official.");
+  if (!neverJoined(target)) throw new Refused("Only an invitation that was never accepted can be deleted. Revoke the access of an official who has joined.");
+  const invitations = await deps.store.find<Invitation>(INVITATIONS, { officialId: target.id }, { limit: 100 });
+  const changes = await deps.store.find<PendingChange>(CHANGES, { target: target.id }, { limit: 100 });
+  const sessions = await deps.store.find<Session>(SESSIONS, { officialId: target.id }, { limit: 100 });
+  await commitAudited(
+    deps,
+    [
+      { op: "delete", collection: OFFICIALS, id: target._id, expectedRev: target._rev },
+      ...invitations.documents.map((d) => ({ op: "delete" as const, collection: INVITATIONS, id: d._id, expectedRev: d._rev })),
+      ...changes.documents.map((d) => ({ op: "delete" as const, collection: CHANGES, id: d._id, expectedRev: d._rev })),
+      ...sessions.documents.map((d) => ({ op: "delete" as const, collection: SESSIONS, id: d._id, expectedRev: d._rev })),
+    ],
+    [{ actorId: actor.id, action: "official.delete", target: { type: "official", id: target.id }, reason }],
   );
 }
 

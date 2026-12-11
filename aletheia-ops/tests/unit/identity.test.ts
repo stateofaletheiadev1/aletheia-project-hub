@@ -15,6 +15,7 @@ import {
   choosePassword,
   confirmAuthenticator,
   decideAccessChange,
+  deleteInvitation,
   inviteOfficial,
   listOfficials,
   proposeAccessChange,
@@ -196,6 +197,27 @@ describe("access control (E2E 19, 20)", () => {
     await setOfficialState(deps, a.actor, inv.officialId, "suspended", "Left the founding team");
     expect(await resolveSession(deps, t)).toBeNull();
     await expect(signInWithPassword(deps, "tobias@example.org", PASSWORD, "t")).rejects.toBeInstanceOf(Refused);
+  });
+
+  it("an invitation never accepted can be deleted outright, and the address invited again", async () => {
+    const { a } = await founders();
+    const inv = await inviteOfficial(deps, a.actor, { name: "Dup Account", email: "dup@example.org", grants: [{ role: "founder", institution: "*", clearance: "restricted" }], reason: "duplicate" });
+    await expect(deleteInvitation(deps, a.actor, inv.officialId, "")).rejects.toThrow(/reason/);
+    await deleteInvitation(deps, a.actor, inv.officialId, "Duplicate account");
+    expect((await listOfficials(deps, a.actor)).some((o) => o.id === inv.officialId)).toBe(false);
+    expect(await store.count("invitations", { officialId: inv.officialId })).toBe(0);
+    expect(await store.count("pending_changes", { target: inv.officialId })).toBe(0);
+    expect((await verifyChain(store)).ok).toBe(true);
+    const again = await inviteOfficial(deps, a.actor, { name: "Dup Account", email: "dup@example.org", grants: [{ role: "author", institution: "treasury", clearance: "internal" }], reason: "again" });
+    expect(again.officialId).not.toBe(inv.officialId);
+  });
+
+  it("an official who has joined cannot be deleted, only revoked", async () => {
+    const { a } = await founders();
+    const inv = await inviteOfficial(deps, a.actor, { name: "Tobias Aldridge", email: "tobias@example.org", grants: [{ role: "author", institution: "treasury", clearance: "internal" }], reason: "author" });
+    await accept(inv.token);
+    await expect(deleteInvitation(deps, a.actor, inv.officialId, "Gone")).rejects.toThrow(/never accepted/);
+    await expect(deleteInvitation(deps, a.actor, a.official.id, "self")).rejects.toThrow(/own account/);
   });
 
   it("nobody grants themselves a role or changes their own account", async () => {

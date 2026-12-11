@@ -324,3 +324,7 @@ attachments and scanning, free-standing tasks and reassignment, notifications, V
   is told so.
 - Tests: tests/unit/mail.test.ts (9); aletheia-gov tests/unit/mail-relay.test.ts; 2 new checks in
   aletheia-web tests/api/run.mjs.
+- Same day: an invitation that was never accepted can be deleted outright from the official's
+  page ("Delete this invitation"): the account, its invitations and waiting role changes are
+  removed; the audit register keeps "Invitation deleted" with the id only. Officials who have
+  joined can still only be revoked.
