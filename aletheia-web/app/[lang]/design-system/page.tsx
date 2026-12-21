@@ -4,7 +4,7 @@ import { useI18n } from '@/components/i18n/I18nProvider';
 import React from 'react';
 import Image from 'next/image';
 import Link from '@/components/i18n/Link';
-import { Logo, StarOfTruth, HexagonCross } from '@/components/brand/Logo';
+import { Logo, StarOfTruth, ShieldMark } from '@/components/brand/Logo';
 import { NationalFlag, StateEnsign } from '@/components/brand/Flags';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { Shield, BookOpen, Layers, CheckCircle, ArrowRight } from 'lucide-react';
@@ -57,7 +57,7 @@ export default function DesignSystemSpecimenPage() {
                 className="object-contain"
               />
             </div>
-            <p className="text-xs text-navy/70 max-w-xs">{t("Quartered shield of the 4 founding states with Antioch inescutcheon, 8-pointed Star of Truth crest, laurel wreath, and")}{' '}<em>{t("Veritas in Foedere")}</em>{' '}{t("motto.")}</p>
+            <p className="text-xs text-navy/70 max-w-xs">{t("A gold lion rampant on a navy shield, crested by the eight-pointed Star of Truth, above a ribbon bearing the motto.")}{' '}<em>{t("Veritas in Foedere")}</em></p>
           </div>
 
           {/* National Flag Option A */}
@@ -81,15 +81,15 @@ export default function DesignSystemSpecimenPage() {
             <StarOfTruth size={36} />
             <div>
               <span className="block font-semibold text-sm text-gold">{t("Star of Truth (SVG Vector)")}</span>
-              <span className="text-xs text-parchment/60">{t("8-pointed Aletheia mark for icons and favicons")}</span>
+              <span className="text-xs text-parchment/60">{t("The eight-pointed crest of the arms, for ornament")}</span>
             </div>
           </div>
           <div className="h-10 w-[1px] bg-parchment/15 hidden sm:block" />
           <div className="flex items-center gap-3">
-            <HexagonCross size={36} />
+            <ShieldMark size={36} />
             <div>
-              <span className="block font-semibold text-sm text-gold">{t("Federal Inescutcheon (SVG Vector)")}</span>
-              <span className="text-xs text-parchment/60">{t("Antioch territorial hexagon and Latin cross")}</span>
+              <span className="block font-semibold text-sm text-gold">{t("Shield of the Arms")}</span>
+              <span className="text-xs text-parchment/60">{t("The lion shield alone, for headers, icons and favicons")}</span>
             </div>
           </div>
           <div className="h-10 w-[1px] bg-parchment/15 hidden sm:block" />

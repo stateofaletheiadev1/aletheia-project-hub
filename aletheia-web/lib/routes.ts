@@ -90,7 +90,7 @@ export async function localizedRouteMetadata(path: PublicPath, locale: Locale): 
       url: localizeHref(path, locale),
       siteName: 'The Sovereign Covenant State of Aletheia',
       locale: LOCALE_META[locale].ogLocale,
-      images: [{ url: '/coat_of_arms.png', alt: t('Arms of Aletheia') }],
+      images: [{ url: '/og.png', width: 1200, height: 630, alt: t('Arms of Aletheia') }],
     },
   };
 }

@@ -177,7 +177,7 @@ export default function AletheiaPage() {
                   />
                 </div>
                 <h3 className="text-base font-bold text-navy">{t("The Sovereign Coat of Arms")}</h3>
-                <p className="text-xs text-navy/70 leading-relaxed">{t("Four heraldic quadrants featuring the Fortified Citadel Tower, the Sacred Heart & Book of Wisdom, the Wheat Sheaf of Abundance, and the Caravel traversing oceanic swells.")}</p>
+                <p className="text-xs text-navy/70 leading-relaxed">{t("A gold lion rampant on a navy shield, crested by the eight-pointed Star of Truth, above a ribbon bearing the motto.")}</p>
                 <div className="pt-2 border-t border-navy/10 text-[11px] font-mono text-gold font-bold">{t("Motto: Veritas in Foedere")}</div>
               </div>
 

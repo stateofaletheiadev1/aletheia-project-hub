@@ -16,7 +16,7 @@ export const metadata: Metadata = {
   description: "Aletheia Government Operations: the workbench behind the public record.",
   applicationName: "Aletheia Government Operations",
   robots: { index: false, follow: false },
-  icons: { icon: "/icon.svg" },
+  icons: { icon: [{ url: "/favicon-32.png", sizes: "32x32", type: "image/png" }, { url: "/favicon-48.png", sizes: "48x48", type: "image/png" }], apple: "/apple-touch-icon.png" },
 };
 
 export const viewport: Viewport = {

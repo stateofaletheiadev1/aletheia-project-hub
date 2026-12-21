@@ -35,38 +35,17 @@ export function StarOfTruth({ size = 28, className = '' }: { size?: number; clas
   );
 }
 
-export function HexagonCross({ size = 32, className = '' }: { size?: number; className?: string }) {
+/** The shield from the State arms (gold lion on navy), for small sizes where the full arms lose detail. */
+export function ShieldMark({ size = 32, className = '' }: { size?: number; className?: string }) {
   const { t } = useI18n();
   return (
-    <svg
+    <Image
+      src="/brand/shield.png"
+      alt={t("Arms of Aletheia")}
       width={size}
-      height={size}
-      viewBox="0 0 100 115"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      className={`shrink-0 ${className}`}
-      aria-label={t("Federal Inescutcheon of Antioch")}
-    >
-      {/* Hexagon */}
-      <polygon
-        points="50,0 95,27 95,85 50,112 5,85 5,27"
-        fill="#15294A"
-        stroke="#C49A4E"
-        strokeWidth="6"
-      />
-      {/* Inner thin gold rim */}
-      <polygon
-        points="50,8 87,31 87,81 50,104 13,81 13,31"
-        fill="none"
-        stroke="#C49A4E"
-        strokeWidth="2"
-      />
-      {/* Latin Cross */}
-      <path
-        d="M45 28H55V44H70V54H55V84H45V54H30V44H45V28Z"
-        fill="#F4EEDF"
-      />
-    </svg>
+      height={Math.round(size * 1.19)}
+      className={`shrink-0 object-contain ${className}`}
+    />
   );
 }
 

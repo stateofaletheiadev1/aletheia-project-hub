@@ -4,7 +4,7 @@ import { useI18n } from '@/components/i18n/I18nProvider';
 import React from 'react';
 import Link from '@/components/i18n/Link';
 import Image from 'next/image';
-import { StarOfTruth, HexagonCross } from '@/components/brand/Logo';
+import { StarOfTruth, ShieldMark } from '@/components/brand/Logo';
 import { NationalFlag } from '@/components/brand/Flags';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { ArrowRight, CheckCircle2 } from 'lucide-react';
@@ -84,7 +84,7 @@ export default function IdentityPage() {
             </div>
 
             <div className="p-4 bg-parchment-light border border-navy/15 rounded-sm flex items-center gap-4">
-              <HexagonCross size={32} />
+              <ShieldMark size={32} />
               <div className="text-xs">
                 <strong className="text-navy block font-bold">{t("Inescutcheon of Antioch (Central Badge)")}</strong>
                 <span className="text-navy/70">{t("A hexagonal seal of navy and gold charged with a Latin cross, signifying the federal covenant center.")}</span>

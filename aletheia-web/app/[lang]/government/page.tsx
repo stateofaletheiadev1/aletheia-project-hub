@@ -4,7 +4,7 @@ import { useI18n } from '@/components/i18n/I18nProvider';
 import React, { useState } from 'react';
 import Link from '@/components/i18n/Link';
 import { StatusBadge } from '@/components/ui/StatusBadge';
-import { HexagonCross } from '@/components/brand/Logo';
+import { ShieldMark } from '@/components/brand/Logo';
 import {
   Landmark,
   Shield,
@@ -211,7 +211,7 @@ export default function GovernmentDirectoryPage() {
 
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10 space-y-7">
           <div className="inline-flex items-center gap-2.5 px-3.5 py-1.5 bg-navy-deep/80 border border-gold/40 rounded-sm backdrop-blur-sm">
-            <HexagonCross size={18} />
+            <ShieldMark size={18} />
             <span className="text-[11px] font-bold tracking-[0.2em] uppercase text-gold">{t("Proposed Institutions")}</span>
             <span className="text-parchment/30">|</span>
             <span className="text-[11px] text-parchment/70 font-serif italic">{t("The Nine Capped Ministries")}</span>

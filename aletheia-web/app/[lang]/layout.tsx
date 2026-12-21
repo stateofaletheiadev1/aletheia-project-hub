@@ -45,11 +45,11 @@ export async function generateMetadata({ params }: LayoutProps<'/[lang]'>): Prom
       description: t('The founding-phase platform of the Sovereign Covenant State of Aletheia, a seasteading new-country project. Veritas in Foedere.'),
       url: SITE_URL,
       siteName: 'The Sovereign Covenant State of Aletheia',
-      images: [{ url: '/coat_of_arms.png', width: 1200, height: 630, alt: t('Arms of Aletheia') }],
+      images: [{ url: '/og.png', width: 1200, height: 630, alt: t('Arms of Aletheia') }],
       locale: LOCALE_META[lang].ogLocale,
       type: 'website',
     },
-    icons: { icon: '/coat_of_arms.png', apple: '/coat_of_arms.png' },
+    icons: { icon: [{ url: '/favicon-32.png', sizes: '32x32', type: 'image/png' }, { url: '/favicon-48.png', sizes: '48x48', type: 'image/png' }], apple: '/apple-touch-icon.png' },
   };
 }
 

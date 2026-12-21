@@ -9,7 +9,7 @@ import { StatusBadge, StatusLegend } from '@/components/ui/StatusBadge';
 import { MontevideoTable } from '@/components/ui/StatusTables';
 import { AeyNotice } from '@/components/ui/AeyNotice';
 import { SeasteadPrinciples } from '@/components/development/SeasteadPrinciples';
-import { StarOfTruth, HexagonCross } from '@/components/brand/Logo';
+import { StarOfTruth, ShieldMark } from '@/components/brand/Logo';
 import { NationalFlag } from '@/components/brand/Flags';
 import { unsplash, type PhotoKey } from '@/lib/imagery';
 import { GAZETTE_POSTS, formatGazetteDate } from '@/lib/gazette';
@@ -381,7 +381,7 @@ export default function HomePage() {
               <div className="bg-navy-deep p-6 text-parchment rounded-sm border border-gold/25 shadow-elevated gold-glow space-y-4">
                 <div className="flex items-center justify-between border-b border-parchment/10 pb-3">
                   <span className="text-[11px] font-bold tracking-[0.20em] uppercase text-gold">{t("Four Constitutional Pillars")}</span>
-                  <HexagonCross size={18} />
+                  <ShieldMark size={18} />
                 </div>
                 <div className="grid grid-cols-2 gap-2.5">
                   {[
@@ -444,7 +444,7 @@ export default function HomePage() {
             </div>
             <div className="lg:col-span-5 p-8 space-y-5 flex flex-col justify-center">
               <div className="flex items-center gap-3">
-                <HexagonCross size={22} />
+                <ShieldMark size={22} />
                 <StatusBadge asset="antioch" size="sm" />
               </div>
               <h3 className="text-2xl font-bold text-navy">{t("The Antioch Plan")}</h3>

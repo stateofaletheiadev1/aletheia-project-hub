@@ -7,7 +7,7 @@ import { useState } from 'react';
 import { NationalMap, NationalMapLegend, REGION_COLORS, type RegionId } from '@/components/development/NationalMap';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { PageHero } from '@/components/ui/PageHero';
-import { HexagonCross } from '@/components/brand/Logo';
+import { ShieldMark } from '@/components/brand/Logo';
 import { unsplash, type PhotoKey } from '@/lib/imagery';
 import type { ManualStatus } from '@/lib/status';
 import { MontevideoTable } from '@/components/ui/StatusTables';
@@ -259,7 +259,7 @@ export default function DevelopmentPage() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
             <div className="lg:col-span-6 space-y-6">
               <div className="flex items-center gap-3">
-                <HexagonCross size={22} />
+                <ShieldMark size={22} />
                 <div className="eyebrow" style={{ color: '#E4C689' }}>{t("Antioch · Vision · design study")}</div>
                 <StatusBadge asset="antioch" size="sm" />
               </div>
