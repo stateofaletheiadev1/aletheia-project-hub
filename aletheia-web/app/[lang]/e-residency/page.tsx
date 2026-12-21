@@ -217,6 +217,27 @@ export default function EResidencyPage() {
         </div>
       </section>
 
+      {/* ── THE CARD ── */}
+      <section className="py-20 lg:py-28 bg-white border-b border-navy/[0.08]">
+        <div className="max-w-screen-xl mx-auto px-4 sm:px-6 lg:px-8 grid lg:grid-cols-2 gap-12 items-center">
+          <div className="flex justify-center">
+            <Image
+              src="/e_resident_card.png"
+              alt={t("Design concept for an Aletheian e-resident card, marked specimen")}
+              width={540}
+              height={339}
+              className="w-full max-w-[540px] h-auto rounded-[14px] shadow-[0_18px_40px_-8px_rgba(21,41,74,0.35)]"
+            />
+          </div>
+          <div className="max-w-xl">
+            <span className="text-[10px] font-bold tracking-[0.22em] uppercase text-gold block mb-2">{t("Design Concept")}</span>
+            <h2 className="text-3xl sm:text-4xl font-bold tracking-tight text-navy leading-tight mb-5">{t("The e-resident card.")}</h2>
+            <p className="text-navy/70 leading-relaxed mb-4">{t("A proposed digital identity card for e-residents, bearing the arms of the State. It would let the holder prove who they are online, sign documents and reach Aletheia's business services.")}</p>
+            <p className="text-navy/70 leading-relaxed">{t("It would not be a residence permit or a travel document. No card is issued in the founding phase; the image shows the design only.")}</p>
+          </div>
+        </div>
+      </section>
+
       {/* ── HOW IT WORKS ── */}
       <section id="how-it-works" className="py-20 lg:py-28 bg-parchment-canvas border-b border-navy/[0.08]">
         <div className="max-w-screen-xl mx-auto px-4 sm:px-6 lg:px-8">
