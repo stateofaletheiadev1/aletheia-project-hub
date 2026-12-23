@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Founding Register · Aletheia</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700&display=swap" rel="stylesheet">
+<style>{{STYLE}}</style>
+</head>
+<body>
+<header><div class="bar">
+  <img src="/arms.png" alt="">
+  <div><div class="name">STATE OF ALETHEIA</div><div class="sub">Founding Register</div></div>
+  <nav><a href="/">Check a certificate</a><a href="/issue" aria-current="page">Founding Register</a></nav>
+</div></header>
+<div class="notice"><div>Preview on a local test chain. Certificates issued here are not recorded on Mainnet Beta.</div></div>
+<main>
+  <h1>Issue a Founding Member certificate</h1>
+  <p class="lead">Enter the member's name. The certificate is drawn with a random serial and its ID printed on
+  it, its fingerprint is recorded on AletheiaChain, and the file is ready to send to the member.</p>
+
+  <label for="name">Member's name</label>
+  <input type="text" id="name" maxlength="80" autocomplete="off" placeholder="Full name as it should appear">
+  <div><button id="issue">Issue certificate</button></div>
+
+  <div id="result" aria-live="polite"></div>
+
+  <h3>Issued certificates</h3>
+  <p class="hint" id="register-line"></p>
+  <table>
+    <thead><tr><th>Member</th><th>Name</th><th>Date</th><th>Block</th><th>Status</th><th>File</th><th></th></tr></thead>
+    <tbody id="rows"><tr><td colspan="7" class="hint">None yet.</td></tr></tbody>
+  </table>
+</main>
+<footer>Each certificate is a record of founding membership. It is not citizenship, a passport, a security or a token.</footer>
+<script>
+function esc(t) {
+  return String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+}
+
+async function refresh() {
+  const r = await (await fetch("/api/issued")).json();
+  document.getElementById("register-line").textContent =
+    `Issuer: ${r.institution}. Document Register ${r.documents} on the local test chain.`;
+  const rows = document.getElementById("rows");
+  if (!r.issued.length) return;
+  rows.innerHTML = r.issued.map((c) => `<tr>
+    <td>${esc(c.memberNumber)}</td><td>${esc(c.name)}</td><td>${esc(c.date)}</td><td>#${c.height}</td>
+    <td class="${c.revoked ? "status-revoked" : "status-valid"}">${c.revoked ? "Revoked" : "Valid"}</td>
+    <td><a href="${c.download}">Download</a></td>
+    <td>${c.revoked ? "" : `<button class="secondary" data-id="${c.id}">Revoke</button>`}</td></tr>`).join("");
+  rows.querySelectorAll("button[data-id]").forEach((b) => b.addEventListener("click", async () => {
+    b.disabled = true;
+    await fetch(`/api/revoke?id=${b.dataset.id}`, { method: "POST" });
+    refresh();
+  }));
+}
+
+document.getElementById("issue").addEventListener("click", async (e) => {
+  const name = document.getElementById("name").value;
+  e.target.disabled = true;
+  const r = await (await fetch(`/api/issue?name=${encodeURIComponent(name)}`, { method: "POST" })).json();
+  e.target.disabled = false;
+  const out = document.getElementById("result");
+  if (r.error) {
+    out.innerHTML = `<div class="result bad"><h2>Not issued</h2><p>${esc(r.error)}</p></div>`;
+    return;
+  }
+  document.getElementById("name").value = "";
+  out.innerHTML = `<div class="result good"><h2>Certificate issued</h2>
+    <p>${esc(r.name)} is Founding Member ${esc(r.memberNumber)}. <a href="${r.download}">Download the certificate</a> and send it to the member.</p>
+    <dl><dt>Certificate ID</dt><dd class="mono">${r.id}</dd>
+    <dt>File fingerprint</dt><dd class="mono">${r.fingerprint}</dd>
+    <dt>Recorded in block</dt><dd>#${r.height}</dd></dl></div>`;
+  refresh();
+});
+refresh();
+</script>
+</body>
+</html>

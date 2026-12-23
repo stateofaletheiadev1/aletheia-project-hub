@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Check a certificate · Aletheia</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700&display=swap" rel="stylesheet">
+<style>{{STYLE}}</style>
+</head>
+<body>
+<header><div class="bar">
+  <img src="/arms.png" alt="">
+  <div><div class="name">STATE OF ALETHEIA</div><div class="sub">Certificate check</div></div>
+  <nav><a href="/" aria-current="page">Check a certificate</a><a href="/issue">Founding Register</a></nav>
+</div></header>
+<div class="notice"><div>Preview on a local test chain. Certificates shown here are not recorded on Mainnet Beta.</div></div>
+<main>
+  <h1>Check a certificate</h1>
+  <p class="lead">Drop the certificate file you were given. We compare its fingerprint with the record on
+  AletheiaChain and tell you whether this exact file was issued, by whom, and whether it is still in force.</p>
+
+  <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose a certificate file">
+    <strong>Drop the certificate file here</strong>, or click to choose it
+    <div class="file" id="file-name">No file chosen</div>
+  </div>
+  <input type="file" id="file" hidden>
+
+  <label for="cid">Certificate ID <span class="hint">(optional: read from the file when it is printed there)</span></label>
+  <input type="text" id="cid" class="mono" placeholder="64 characters, e.g. 3f0a…" autocomplete="off">
+
+  <div><button id="check" disabled>Check certificate</button></div>
+
+  <div id="result" aria-live="polite"></div>
+</main>
+<footer>The check reads the public Document Register (ABS-016). Only a fingerprint of the file is recorded; the
+certificate itself is never published.</footer>
+<script>
+const drop = document.getElementById("drop");
+const input = document.getElementById("file");
+const check = document.getElementById("check");
+const result = document.getElementById("result");
+let chosen = null;
+
+function choose(file) {
+  chosen = file;
+  document.getElementById("file-name").textContent = file ? file.name : "No file chosen";
+  check.disabled = !file;
+  result.innerHTML = "";
+}
+drop.addEventListener("click", () => input.click());
+drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") input.click(); });
+input.addEventListener("change", () => choose(input.files[0] || null));
+drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", (e) => {
+  e.preventDefault();
+  drop.classList.remove("over");
+  choose(e.dataTransfer.files[0] || null);
+});
+
+function esc(t) {
+  return String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+}
+
+function show(kind, title, lines, details) {
+  const rows = details.map(([k, v, mono]) => `<dt>${esc(k)}</dt><dd${mono ? ' class="mono"' : ""}>${esc(v)}</dd>`).join("");
+  result.innerHTML = `<div class="result ${kind}"><h2>${esc(title)}</h2>${lines.map((l) => `<p>${esc(l)}</p>`).join("")}<dl>${rows}</dl></div>`;
+}
+
+check.addEventListener("click", async () => {
+  if (!chosen) return;
+  check.disabled = true;
+  const id = document.getElementById("cid").value.trim();
+  const response = await fetch(`/api/verify?id=${encodeURIComponent(id)}`, { method: "POST", body: await chosen.arrayBuffer() });
+  const r = await response.json();
+  check.disabled = false;
+  if (r.error) { show("bad", "Cannot check this file", [r.error], []); return; }
+  const common = [
+    ["Certificate ID", r.id, true],
+    ["File fingerprint", r.fingerprint, true],
+  ];
+  if (r.outcome === "genuine") {
+    show("good", "Genuine certificate", [
+      `This exact file was issued by ${r.issuer} and is in force.`,
+    ], [
+      ["Issued by", r.issuer],
+      ["Member number", r.memberNumber || "not shown"],
+      ["Version", r.version],
+      ["Status", r.status],
+      ["Recorded in block", r.issuedAtHeight ? `#${r.issuedAtHeight}` : "unknown"],
+      ...common,
+      ["Register", r.documents, true],
+    ]);
+  } else if (r.outcome === "mismatch") {
+    show("bad", "Not valid: this copy was changed", [
+      "A certificate with this ID exists, but this file is not the one that was issued.",
+      "It may have been edited, or it is a different document.",
+    ], [["Issued by", r.issuer], ...common]);
+  } else if (r.outcome === "not-in-force") {
+    show("bad", `Not valid: certificate ${r.status.toLowerCase()}`, [
+      `The issuer has marked this certificate ${r.status}. It is no longer in force.`,
+    ], [["Issued by", r.issuer], ["Status", r.status], ...common]);
+  } else {
+    show("bad", "Not found", ["No certificate with this ID is recorded on AletheiaChain."], common);
+  }
+});
+</script>
+</body>
+</html>
