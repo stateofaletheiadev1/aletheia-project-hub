@@ -46,7 +46,7 @@ const TYPE_CODE: &str = "aletheia.doc.founding-member-certificate";
 const ID_MARKER: &str = "aletheia-certificate-id:";
 const MAX_BODY: usize = 5 * 1024 * 1024;
 
-const ARMS: &[u8] = include_bytes!("../../../../aletheia-explorer/static/brand/arms-360.png");
+const ARMS: &[u8] = include_bytes!("portal/arms.png");
 const VERIFY_PAGE: &str = include_str!("portal/verify.html");
 const ISSUE_PAGE: &str = include_str!("portal/issue.html");
 const STYLE: &str = include_str!("portal/style.css");
@@ -175,7 +175,7 @@ fn certificate_svg(
 <rect width="1123" height="794" fill="#F4EEDF"/>
 <rect x="28" y="28" width="1067" height="738" fill="none" stroke="#15294A" stroke-width="3"/>
 <rect x="40" y="40" width="1043" height="714" fill="none" stroke="#C49A4E" stroke-width="1.5"/>
-<image x="501" y="70" width="120" height="120" href="data:image/png;base64,{arms}"/>
+<image x="518" y="62" width="87" height="140" href="data:image/png;base64,{arms}"/>
 <g font-family="Manrope, sans-serif" text-anchor="middle" fill="#15294A">
 <text x="561.5" y="232" font-size="15" letter-spacing="5" font-weight="700">SOVEREIGN COVENANT STATE OF ALETHEIA</text>
 <text x="561.5" y="292" font-size="40" font-weight="700">Founding Member Certificate</text>

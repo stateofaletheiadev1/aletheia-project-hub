@@ -30,7 +30,7 @@ header .bar {
   align-items: center;
   gap: 14px;
 }
-header img { width: 44px; height: 44px; }
+header img { width: auto; height: 50px; }
 header .name { font-weight: 700; letter-spacing: 0.04em; }
 header .sub { font-size: 13px; opacity: 0.8; }
 header nav { margin-left: auto; font-size: 14px; }
