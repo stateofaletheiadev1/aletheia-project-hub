@@ -4,7 +4,7 @@ import { useI18n } from '@/components/i18n/I18nProvider';
 
 /** The three seastead principles, shared by the homepage and /development. */
 export const SEASTEAD_PRINCIPLES = [
-  { num: 'I.', title: 'Built, not borrowed.', desc: 'Aletheia will not lease land from another state. Its territory will be platforms it designs, builds and owns outright, so no landlord can reclaim the ground beneath it.', accent: 'bg-navy' },
+  { num: 'I.', title: 'Built, not claimed.', desc: 'Aletheia’s long-term aim is territory it builds itself: platforms it designs, builds and owns outright, so that it asks no state to give up any ground. On land, it works with host partners under their law.', accent: 'bg-navy' },
   { num: 'II.', title: 'Lawful at sea.', desc: 'Platforms would be sited beyond any state’s exclusive economic zone, under the freedoms the United Nations Convention on the Law of the Sea grants to all, and Aletheia would claim no more than international law allows.', accent: 'bg-gold' },
   { num: 'III.', title: 'One platform first.', desc: 'Aletheia begins with a single pilot platform of modest size. Its districts, port and offshore energy works would grow platform by platform, as the community and its funding grow.', accent: 'bg-laurel' },
 ];

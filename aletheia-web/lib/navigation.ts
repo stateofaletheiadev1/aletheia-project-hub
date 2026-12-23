@@ -127,6 +127,7 @@ export const MAIN_NAVIGATION: NavItem[] = [
         group: 'Territory & Design Studies',
         items: [
           { title: 'The Seastead', href: '/development#seastead', desc: 'A territory at sea that Aletheia builds and owns', asset: 'territory' },
+          { title: 'For Governments and Partners', href: '/partners', desc: 'A shore-base partnership proposal for host countries' },
           { title: 'Antioch (Federal District)', href: '/development#antioch', desc: 'Design study for a concentric capital city', asset: 'antioch' },
           { title: 'St. Barbara State', href: '/development#barbara', desc: 'Aerospace, engineering and civil-protection functions', asset: 'antioch' },
           { title: 'Augustine State', href: '/development#augustine', desc: 'Medicine, universities, research, and civic life', asset: 'antioch' },

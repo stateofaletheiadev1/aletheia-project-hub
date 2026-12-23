@@ -78,9 +78,9 @@ export default function InvestPage() {
           <p className="text-xs sm:text-sm text-parchment/70 max-w-xl mx-auto leading-relaxed">{t("Governments and organisations interested in a future partnership are welcome to write. Enquiries are confidential.")}</p>
           <div className="flex flex-wrap justify-center gap-4 pt-2">
             <Link
-              href="/development#seastead"
+              href="/partners"
               className="px-6 py-2.5 bg-gold text-navy font-bold text-xs uppercase tracking-wider rounded-sm hover:bg-gold-tint transition-all"
-            >{t("The Seastead")}</Link>
+            >{t("For Governments and Partners")}</Link>
             <Link
               href="/contact"
               className="px-6 py-2.5 border border-gold/30 text-parchment font-semibold text-xs uppercase tracking-wider rounded-sm hover:border-gold/60 transition-colors"

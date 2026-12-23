@@ -12,7 +12,6 @@ import { unsplash, type PhotoKey } from '@/lib/imagery';
 import type { ManualStatus } from '@/lib/status';
 import { MontevideoTable } from '@/components/ui/StatusTables';
 import { SeasteadPrinciples } from '@/components/development/SeasteadPrinciples';
-import { LeaseLessons } from '@/components/development/LeaseLessons';
 import { BuildFinancing } from '@/components/development/BuildFinancing';
 import { Anchor, ArrowRight, Building2, CheckCircle, Cpu, Fish, Globe, GraduationCap, Shield, Sprout, TreePine, Wheat, Zap } from 'lucide-react';
 
@@ -117,11 +116,11 @@ export default function DevelopmentPage() {
   return (
     <div className="flex flex-col bg-parchment-canvas">
       <PageHero
-        eyebrow={t("A Sovereign Seastead")}
+        eyebrow={t("A Seastead of Its Own")}
         asset="territory"
         image="oceanAerial"
         title={<>{t("A seastead of our own,")}{' '}<span className="text-gold-metallic">{t("a capital by design.")}</span></>}
-        lead={t("Aletheia will not lease land from another state. It will build its own territory at sea, beginning with a single pilot platform. Antioch and the four founding states are long-term design studies.")}
+        lead={t("Aletheia will build its own territory at sea, beginning with a single pilot platform, and work with host countries on land under their law. Antioch and the four founding states are long-term design studies.")}
       >
         <Link href="#seastead" className="btn-sovereign-gold px-7 py-3.5 rounded-sm text-sm flex items-center gap-2 group">{t("The Seastead")}{' '}<ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
         </Link>
@@ -151,12 +150,18 @@ export default function DevelopmentPage() {
       <section id="seastead" className="section-xl border-b border-navy/08">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
           <div className="max-w-3xl space-y-4">
-            <div className="eyebrow">{t("A Sovereign Seastead")}</div>
-            <h2 className="text-4xl font-bold tracking-tight text-navy leading-tight">{t("Aletheia will not lease land. It will build its own.")}</h2>
-            <p className="text-navy/65 leading-[1.85] font-light">{t("Land leased from an existing state can be taken back, and a nation built on it would live under its landlord’s law. Aletheia will instead be a seastead: platforms that it designs, builds and owns outright, sited beyond any state’s exclusive economic zone under the freedoms of the high seas. It begins with a single pilot platform and grows platform by platform. Recognition as a state is not automatic; it must be earned, openly, from other nations.")}</p>
+            <div className="eyebrow">{t("A Seastead of Its Own")}</div>
+            <h2 className="text-4xl font-bold tracking-tight text-navy leading-tight">{t("Aletheia will build its own territory, at sea.")}</h2>
+            <p className="text-navy/65 leading-[1.85] font-light">{t("Aletheia asks no country to give up land. Its territory will be a seastead: platforms that it designs, builds and owns outright, sited beyond any state’s exclusive economic zone under the freedoms of the high seas. It begins with a single pilot platform and grows platform by platform, while the yards and ports it needs on land are run in partnership with host countries, under their law. Recognition as a state is not automatic; it must be earned, openly, from other nations.")}</p>
           </div>
           <SeasteadPrinciples />
-          <LeaseLessons />
+          <div className="sovereign-card-premium rounded-sm p-6 lg:p-8 flex flex-col md:flex-row md:items-center gap-5 justify-between">
+            <div className="max-w-3xl space-y-2">
+              <h3 className="text-xl font-bold text-navy">{t("Working with host countries")}</h3>
+              <p className="text-sm text-navy/65 leading-relaxed">{t("Building at sea needs a yard, a port and an office on land. Aletheia proposes to set these up in a partner country, under that country’s law, bringing investment and skilled work.")}</p>
+            </div>
+            <Link href="/partners" className="shrink-0 px-5 py-2.5 bg-navy text-parchment font-semibold text-xs uppercase tracking-wider rounded-sm hover:bg-navy-deep transition-colors">{t("For Governments and Partners")}</Link>
+          </div>
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
             <div className="lg:col-span-7 space-y-4">
               <h3 className="text-2xl font-bold text-navy">{t("The path to statehood")}</h3>

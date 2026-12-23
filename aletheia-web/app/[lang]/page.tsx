@@ -258,9 +258,9 @@ export default function HomePage() {
                 desc: 'A Byzantine-fault-tolerant ledger on Mainnet Beta, designed for 500 ms slots, published supply rules and fixed-fee settlement.',
               },
               {
-                num: '03', title: 'A Sovereign Seastead', asset: 'territory' as const,
+                num: '03', title: 'A Seastead of Its Own', asset: 'territory' as const,
                 color: 'bg-navy',
-                desc: 'Platforms that Aletheia designs, builds and owns outright, beginning with a single pilot platform. No landlord can reclaim them. Antioch and the maritime districts remain design studies.',
+                desc: 'Platforms that Aletheia designs, builds and owns outright, beginning with a single pilot platform. They take no land from any country. Antioch and the maritime districts remain design studies.',
               },
             ].map(({ num, title, asset, color, desc }) => (
               <div key={num} className="sovereign-card-premium rounded-sm overflow-hidden flex flex-col">
@@ -410,8 +410,8 @@ export default function HomePage() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-end">
             <div className="lg:col-span-7 space-y-4">
               <div className="eyebrow">{t("Part II: The Territory")}</div>
-              <h2 className="text-4xl font-bold tracking-tight text-navy leading-tight">{t("A Sovereign Seastead")}</h2>
-              <p className="text-xl text-navy/80 leading-snug font-light">{t("Aletheia will not lease land from another state. It will build its own.")}</p>
+              <h2 className="text-4xl font-bold tracking-tight text-navy leading-tight">{t("A Seastead of Its Own")}</h2>
+              <p className="text-xl text-navy/80 leading-snug font-light">{t("Aletheia will build its own territory, at sea.")}</p>
             </div>
             <div className="lg:col-span-5 flex items-center gap-3 lg:justify-end">
               <StatusBadge asset="territory" size="sm" />
@@ -419,7 +419,7 @@ export default function HomePage() {
             </div>
           </div>
 
-          <p className="text-navy/65 max-w-3xl text-base leading-[1.85] font-light">{t("Land leased from an existing state can be taken back, and a nation built on it would live under its landlord’s law. Aletheia will instead be a seastead: platforms that it designs, builds and owns outright, sited beyond any state’s exclusive economic zone under the freedoms of the high seas. It begins with a single pilot platform and grows platform by platform. Recognition as a state is not automatic; it must be earned, openly, from other nations.")}</p>
+          <p className="text-navy/65 max-w-3xl text-base leading-[1.85] font-light">{t("Aletheia asks no country to give up land. Its territory will be a seastead: platforms that it designs, builds and owns outright, sited beyond any state’s exclusive economic zone under the freedoms of the high seas. It begins with a single pilot platform and grows platform by platform, while the yards and ports it needs on land are run in partnership with host countries, under their law. Recognition as a state is not automatic; it must be earned, openly, from other nations.")}</p>
 
           {/* Our principles */}
           <div className="space-y-5">
@@ -497,8 +497,8 @@ export default function HomePage() {
                   <Anchor className="w-5 h-5 text-gold" aria-hidden="true" />
                   <h3 className="text-lg font-bold">{t("Why a seastead")}</h3>
                 </div>
-                <p className="text-sm text-parchment/72 leading-relaxed font-light flex-1">{t("A territory held on lease depends on the goodwill of its landlord: when the lease ends or a government changes its mind, the land can be taken back, and the people living on it lose their home. A seastead that Aletheia builds and owns cannot be reclaimed in that way. Its ground is its own.")}</p>
-                <p className="text-sm text-parchment/60 leading-relaxed font-light">{t("History bears this out: Hong Kong’s 99-year lease ran out in 1997, Madagascar cancelled a 99-year land lease within months in 2009, and Honduras struck down its self-governing zones in 2024.")}</p>
+                <p className="text-sm text-parchment/72 leading-relaxed font-light flex-1">{t("A seastead lets Aletheia grow without asking any country to give up land or authority. Its platforms would be its own, built and paid for in the open, and its work on shore would be done with host countries as an ordinary partner, under their law.")}</p>
+                <Link href="/partners" className="text-sm text-gold underline underline-offset-4 decoration-gold/40 hover:decoration-gold self-start">{t("For Governments and Partners")}</Link>
                 <Link href="/development#seastead" className="btn-sovereign-gold px-6 py-3 rounded-sm text-xs font-bold uppercase tracking-wider inline-flex items-center gap-2 self-start group">
                   <span>{t("Read the seastead plan")}</span>
                   <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />

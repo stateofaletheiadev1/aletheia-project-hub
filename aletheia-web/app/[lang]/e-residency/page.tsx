@@ -223,7 +223,7 @@ export default function EResidencyPage() {
           <div className="flex justify-center">
             <Image
               src="/e_resident_card.png"
-              alt={t("Design concept for an Aletheian e-resident card, marked specimen")}
+              alt={t("Design concept for an Aletheian e-resident card")}
               width={540}
               height={339}
               className="w-full max-w-[540px] h-auto rounded-[14px] shadow-[0_18px_40px_-8px_rgba(21,41,74,0.35)]"

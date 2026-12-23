@@ -313,7 +313,7 @@ export default function AletheiaPage() {
               <div className="p-6 bg-navy text-parchment rounded-sm space-y-3 flex flex-col justify-center">
                 <span className="text-xs font-mono text-gold uppercase">{t("Territorial Masterplan")}</span>
                 <h4 className="text-base font-bold text-parchment">{t("The Development Design Study")}</h4>
-                <p className="text-xs text-parchment/70">{t("Explore the design study, and the plan for a sovereign seastead.")}</p>
+                <p className="text-xs text-parchment/70">{t("Explore the design study, and the plan for the seastead.")}</p>
                 <Link href="/development" className="text-xs text-gold font-bold hover:underline inline-flex items-center gap-1 pt-1">{t("View Development Plan")}{' '}<ArrowRight className="w-3.5 h-3.5" />
                 </Link>
               </div>
