@@ -1,0 +1,11 @@
+# Check in every two minutes, so a five-minute uptime slot is covered even if one try fails.
+[Unit]
+Description=AletheiaChain checker node check-in, every two minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+RandomizedDelaySec=20s
+
+[Install]
+WantedBy=timers.target

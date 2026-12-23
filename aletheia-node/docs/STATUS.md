@@ -52,6 +52,14 @@ partly written; see the end of this file.
 | Persistent transport certificate; validator connections pinned to the registered hash (`tls.rs`, `network.rs`, ADR-071) | 36 | yes | yes | restart and mismatched pair, wrong vs registered hash, end-to-end pinned operator | no | rustdoc | no |
 | Keepalive pings, peer-version reporting | 36 | yes | **no** | no | no | no | no |
 
+## Checker nodes (ADR-084, test chain only)
+
+| Item | Spec | State |
+| --- | --- | --- |
+| Installer `deploy/checker/install-checker-node.sh` and bundle `scripts/package-checker-node.sh` | 46A.2 | Implemented: machine and checksum checks, node key in a keystore made on the host, checker `node.toml`, systemd units or `--prefix` test mode. Exercised by hand in test mode (5 nodes on one host, `scripts/checker-test-network.sh`); the systemd path is **not yet** run on a real VPS |
+| Signed check-ins and uptime register (`apps/checkin`) | ADR-084 | Implemented: message, acceptance rules, uptime slots, collector HTTP and status page. Unit tests for every refusal; end to end on the 5-node test network (offline detection and recovery) |
+| Tested at 50 to 100 nodes | 62 | **No** |
+
 ## apps/aletheiad
 
 | Item | Spec | State |

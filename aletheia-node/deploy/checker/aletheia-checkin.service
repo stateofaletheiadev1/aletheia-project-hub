@@ -1,0 +1,22 @@
+# One signed check-in to the State's collector (ADR-084). Started by aletheia-checkin.timer.
+# Installed by install-checker-node.sh; settings in /etc/aletheia/checkin.env.
+[Unit]
+Description=AletheiaChain checker node check-in
+After=aletheiad.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=aletheia
+Group=aletheia
+EnvironmentFile=/etc/aletheia/checkin.env
+LoadCredential=node-key-password:/etc/aletheia/node-key-password
+ExecStart=/usr/local/bin/aletheia-checkin send --rpc ${CHECKIN_RPC} --to ${CHECKIN_TO} --licence ${CHECKIN_LICENCE} --node-keystore /etc/aletheia/node-key.json --password-file ${CREDENTIALS_DIRECTORY}/node-key-password
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+CapabilityBoundingSet=
+UMask=0077

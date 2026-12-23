@@ -63,6 +63,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "aletheia-checkin"
+version = "0.1.0"
+dependencies = [
+ "aletheia-core",
+ "aletheia-crypto",
+ "aletheia-wallet",
+ "axum",
+ "blake3",
+ "clap",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "aletheia-cli"
 version = "0.1.0"
 dependencies = [

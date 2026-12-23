@@ -28,6 +28,7 @@ members = [
   "apps/aletheiad",
   "apps/arno",
   "apps/arno-exec",
+  "apps/checkin",
   "apps/devnet-traffic",
   "apps/signerd",
   "tests/conformance",
