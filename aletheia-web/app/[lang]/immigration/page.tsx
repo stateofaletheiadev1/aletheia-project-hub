@@ -229,6 +229,27 @@ export default function ImmigrationPage() {
         </div>
       </section>
 
+      {/* ── RESIDENCE PERMIT CARD ── */}
+      <section className="py-20 lg:py-28 bg-white border-y border-navy/[0.08]">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid lg:grid-cols-2 gap-12 items-center">
+          <div className="max-w-xl lg:order-1 order-2">
+            <span className="text-[10px] font-bold tracking-[0.22em] uppercase text-gold block mb-2">{t("Design Concept")}</span>
+            <h2 className="text-3xl sm:text-4xl font-bold tracking-tight text-navy leading-tight mb-5">{t("The residence permit card.")}</h2>
+            <p className="text-navy/70 leading-relaxed mb-4">{t("A proposed card for people granted residence, bearing the arms of the State. It would show who the holder is, the kind of permit they hold and how long it is valid.")}</p>
+            <p className="text-navy/70 leading-relaxed">{t("It would not be a travel document. No permit is issued in the founding phase; the image shows the design only.")}</p>
+          </div>
+          <div className="flex justify-center lg:order-2 order-1">
+            <Image
+              src="/residence_card.png"
+              alt={t("Design concept for an Aletheian residence permit card")}
+              width={540}
+              height={339}
+              className="w-full max-w-[540px] h-auto rounded-[14px] shadow-[0_18px_40px_-8px_rgba(21,41,74,0.35)]"
+            />
+          </div>
+        </div>
+      </section>
+
       {/* ── CITIZENSHIP PATHWAY CALLOUT ── */}
       <section className="bg-navy text-parchment py-16 border-t border-gold/20">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
