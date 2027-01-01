@@ -17,6 +17,7 @@ import { HeroBackdrop } from '@/components/ui/HeroBackdrop';
 import { LiveChainCard, LiveChainStrip } from '@/components/stablechain/LiveChain';
 import { NetworkDetails } from '@/components/stablechain/NetworkDetails';
 import { STABLECHAIN } from '@/lib/stablechain';
+import { ARNO_DOCS } from '@/lib/services';
 
 export default function AletheiaChainPage() {
   const { t } = useI18n();
@@ -65,6 +66,10 @@ export default function AletheiaChainPage() {
                   href="/transparency"
                   className="btn-sovereign-ghost px-6 py-3.5 rounded-sm text-sm"
                 >{t("Status & Disclaimers")}</Link>
+                <a
+                  href={ARNO_DOCS.url}
+                  className="btn-sovereign-ghost px-6 py-3.5 rounded-sm text-sm"
+                >{t("Arno documentation")}</a>
                 {STABLECHAIN.explorerLive && (
                   <a
                     href={STABLECHAIN.explorer}
@@ -156,6 +161,8 @@ export default function AletheiaChainPage() {
                 <span className="text-parchment/20">·</span>
               </>
             )}
+            <a href={ARNO_DOCS.url} className="text-sm font-semibold text-parchment/60 hover:text-parchment transition-colors">{t("Arno documentation")}</a>
+            <span className="text-parchment/20">·</span>
             <Link href="/transparency" className="text-sm font-semibold text-parchment/60 hover:text-parchment transition-colors">{t("Status & Disclaimers")}</Link>
             <span className="text-parchment/20">·</span>
             <Link href="/government" className="text-sm font-semibold text-parchment/60 hover:text-parchment transition-colors">{t("Digital State (proposed)")}</Link>

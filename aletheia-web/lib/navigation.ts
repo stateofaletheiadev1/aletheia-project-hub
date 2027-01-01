@@ -1,5 +1,5 @@
 import { STABLECHAIN } from '@/lib/stablechain';
-import { E_BUSINESS, E_RESIDENCY } from '@/lib/services';
+import { ARNO_DOCS, E_BUSINESS, E_RESIDENCY } from '@/lib/services';
 import type { AssetKey, ManualStatus } from '@/lib/status';
 
 export interface NavItem {
@@ -159,6 +159,7 @@ export const MAIN_NAVIGATION: NavItem[] = [
           { title: 'AEY Paper Currency', href: '/aey/paper-currency', desc: 'Banknote design concepts, 1 to 100 AEY', status: 'Proposed' },
           { title: 'AletheiaChain', href: '/aletheiachain', desc: 'Mainnet Beta ledger infrastructure (500 ms slots, fixed fee schedule)', asset: 'stablechain' },
           ...(STABLECHAIN.explorerLive ? [{ title: 'AletheiaChain Explorer', href: STABLECHAIN.explorer, desc: 'Blocks, transactions and accounts on Mainnet Beta', asset: 'stablechain' as const }] : []),
+          { title: 'Arno Documentation', href: ARNO_DOCS.url, desc: 'The smart contract language of AletheiaChain, explained in plain words' },
         ],
       },
       {

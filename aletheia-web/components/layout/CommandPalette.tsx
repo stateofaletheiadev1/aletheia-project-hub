@@ -3,7 +3,7 @@
 import { useI18n } from '@/components/i18n/I18nProvider';
 import React, { useState, useEffect } from 'react';
 import Link from '@/components/i18n/Link';
-import { E_BUSINESS, E_RESIDENCY } from '@/lib/services';
+import { ARNO_DOCS, E_BUSINESS, E_RESIDENCY } from '@/lib/services';
 import { Search, X } from 'lucide-react';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import type { AssetKey, ManualStatus } from '@/lib/status';
@@ -45,6 +45,7 @@ const SEARCH_DATABASE: SearchItem[] = [
 
   // Services
   { title: 'e-Residency', category: 'Service', href: E_RESIDENCY.url, desc: 'Open to the public: apply for membership of the State on the e-Residency website.', asset: 'eResidency' },
+  { title: 'Arno Documentation', category: 'Service', href: ARNO_DOCS.url, desc: 'The smart contract language of AletheiaChain, explained in plain words.' },
   { title: 'e-Business', category: 'Service', href: E_BUSINESS.url, desc: 'Company registration and the Business Register, for active e-Residency members.', asset: 'eBusiness' },
   { title: 'Travel Document Design Concept', category: 'Service', href: '/design/travel-document', desc: 'A design concept. Not a travel document.', status: 'Proposed' },
   { title: 'Immigration & Residence', category: 'Service', href: '/immigration', desc: 'Proposed residence permits, within a future territory.', asset: 'residence' },

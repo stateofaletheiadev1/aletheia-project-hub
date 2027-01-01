@@ -13,7 +13,7 @@ import { StarOfTruth } from '@/components/brand/Logo';
 import { NationalFlag, StateEnsign } from '@/components/brand/Flags';
 
 import { STABLECHAIN } from '@/lib/stablechain';
-import { E_BUSINESS, E_RESIDENCY } from '@/lib/services';
+import { ARNO_DOCS, E_BUSINESS, E_RESIDENCY } from '@/lib/services';
 export function Footer() {
   const { t, tx } = useI18n();
   const pathname = usePathname();
@@ -151,6 +151,9 @@ export function Footer() {
                   <a href={STABLECHAIN.explorer} target="_blank" rel="noopener noreferrer" className="hover:text-gold transition-colors">{t("AletheiaChain Explorer")}</a>
                 </li>
               )}
+              <li>
+                <a href={ARNO_DOCS.url} className="hover:text-gold transition-colors">{t("Arno documentation")}</a>
+              </li>
             </ul>
           </div>
 

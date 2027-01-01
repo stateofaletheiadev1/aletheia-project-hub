@@ -6,6 +6,7 @@ import { CopyValue } from '@/components/stablechain/CopyValue';
 import { useChainStatus } from '@/components/stablechain/useChainStatus';
 import { SourceBadge } from '@/components/stablechain/LiveChain';
 import { EXAMPLE, STABLECHAIN, WALLET } from '@/lib/stablechain';
+import { ARNO_DOCS } from '@/lib/services';
 
 /**
  * The network's public details, as a wallet, exchange or auditor needs them: endpoints,
@@ -118,7 +119,10 @@ export function NetworkDetails() {
         </div>
         <div className={row}>
           <span className={label}>{t('Virtual machine')}</span>
-          <span className={value}>{t('Native Arno contracts; not an EVM chain')}</span>
+          <span className={value}>
+            {t('Native Arno contracts; not an EVM chain')}{' '}
+            <a href={ARNO_DOCS.url} className="text-gold hover:text-gold-tint underline underline-offset-2">{t('Arno documentation')}</a>
+          </span>
         </div>
       </div>
 

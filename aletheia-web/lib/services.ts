@@ -20,3 +20,9 @@ export const E_BUSINESS = {
   url: 'https://e-business.stateofaletheia.org',
   register: 'https://e-business.stateofaletheia.org/register',
 } as const;
+
+/** Arno, the smart contract language of AletheiaChain: its documentation website. */
+export const ARNO_DOCS = {
+  name: 'Arno documentation',
+  url: 'https://arno.stateofaletheia.org/index.html',
+} as const;
