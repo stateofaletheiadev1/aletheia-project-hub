@@ -1,5 +1,6 @@
 import { Fragment, type ReactNode } from 'react';
 import { CONSTITUTION, type Article, type Clause } from '@/lib/constitution';
+import { keepServiceNamesTogether } from '@/lib/i18n/translate';
 
 /**
  * The full text of the draft Constitution, rendered on the server. Cross-references
@@ -10,7 +11,8 @@ import { CONSTITUTION, type Article, type Clause } from '@/lib/constitution';
 
 const REF = /\b(Articles? (\d+)(\(\d+\))?(?:–(\d+))?|Schedules? (\d+)|Part ([IVX]+)\b)/g;
 
-function linkify(text: string): ReactNode[] {
+function linkify(source: string): ReactNode[] {
+  const text = keepServiceNamesTogether(source);
   const out: ReactNode[] = [];
   let last = 0;
   for (const m of text.matchAll(REF)) {
@@ -65,7 +67,7 @@ function ArticleBlock({ a, prev, next }: { a: Article; prev?: Article; next?: Ar
       <header className="constitution-article-head">
         <h4 id={`${a.id}-h`}>
           <span className="constitution-article-num">Article {a.number}</span>
-          <span className="constitution-article-title">{a.title}</span>
+          <span className="constitution-article-title">{keepServiceNamesTogether(a.title)}</span>
         </h4>
         <a href={`#${a.id}`} className="constitution-permalink" aria-label={`Link to Article ${a.number}`} data-print-hide>
           §
@@ -104,11 +106,11 @@ export function ConstitutionText({ lead }: { lead?: ReactNode }) {
         <section key={p.id} id={p.id} data-part-section={p.numeral} className="constitution-part scroll-mt-28" aria-labelledby={`${p.id}-h`}>
           <h2 id={`${p.id}-h`} className="constitution-part-title">
             <span className="constitution-part-num">Part {p.numeral}</span>
-            <span>{p.title}</span>
+            <span>{keepServiceNamesTogether(p.title)}</span>
           </h2>
           {p.chapters.map((c, ci) => (
             <div key={ci} className="constitution-chapter" data-chapter>
-              <h3 className="constitution-chapter-title">{c.title}</h3>
+              <h3 className="constitution-chapter-title">{keepServiceNamesTogether(c.title)}</h3>
               {c.articles.map((a) => (
                 <ArticleBlock key={a.id} a={a} {...around(a)} />
               ))}
@@ -127,7 +129,7 @@ export function ConstitutionText({ lead }: { lead?: ReactNode }) {
             <header className="constitution-article-head">
               <h4 id={`${s.id}-h`}>
                 <span className="constitution-article-num">Schedule {s.number}</span>
-                <span className="constitution-article-title">{s.title}</span>
+                <span className="constitution-article-title">{keepServiceNamesTogether(s.title)}</span>
               </h4>
               <a href={`#${s.id}`} className="constitution-permalink" aria-label={`Link to Schedule ${s.number}`} data-print-hide>
                 §

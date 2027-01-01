@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, Search, X } from 'lucide-react';
+import { keepServiceNamesTogether } from '@/lib/i18n/translate';
 
 export interface TocPart {
   id: string;
@@ -42,7 +43,8 @@ function articleNumber(q: string): number | null {
 /** Shows only the blocks that match; returns how many are shown, or null when no filter is active. */
 function applyFilter(query: string, part: string): number | null {
   const blocks = Array.from(document.querySelectorAll<HTMLElement>('.constitution-doc [data-search]'));
-  const q = query.trim().toLowerCase();
+  // Search ignores the word joiners that keep e-Residency on one line (keepServiceNamesTogether).
+  const q = query.replace(/\u2060/g, '').trim().toLowerCase();
   const num = articleNumber(q);
   const terms = q.split(/\s+/).filter(Boolean);
   const active = Boolean(q || part);
@@ -53,7 +55,7 @@ function applyFilter(query: string, part: string): number | null {
     let match = true;
     if (num !== null) match = el.id === `article-${num}`;
     else if (terms.length) {
-      const text = (el.textContent ?? '').toLowerCase();
+      const text = (el.textContent ?? '').replace(/\u2060/g, '').toLowerCase();
       match = terms.every((t) => text.includes(t));
     }
     const visible = inPart && match;
@@ -163,7 +165,7 @@ export function ConstitutionNav({ parts, schedules, legacy, labels }: Props) {
             >
               <option value="">{labels.allParts}</option>
               {parts.map((p) => (
-                <option key={p.id} value={p.numeral}>{labels.part} {p.numeral}: {p.title}</option>
+                <option key={p.id} value={p.numeral}>{labels.part} {p.numeral}: {keepServiceNamesTogether(p.title)}</option>
               ))}
               <option value="S">{labels.schedules}</option>
             </select>
@@ -186,7 +188,7 @@ export function ConstitutionNav({ parts, schedules, legacy, labels }: Props) {
             <details key={p.id} className="group">
               <summary className="flex items-start gap-2 px-2 py-1.5 rounded-sm cursor-pointer text-navy hover:bg-parchment-canvas list-none focus-visible:outline-2 focus-visible:outline-gold">
                 <span className="font-mono text-[11px] text-gold-shadow w-9 shrink-0 pt-px">{p.numeral}</span>
-                <span className="font-semibold leading-snug">{p.title}</span>
+                <span className="font-semibold leading-snug">{keepServiceNamesTogether(p.title)}</span>
               </summary>
               <ul className="pl-11 pb-1.5 space-y-0.5">
                 <li>
@@ -196,7 +198,7 @@ export function ConstitutionNav({ parts, schedules, legacy, labels }: Props) {
                   <li key={a.id}>
                     <a href={`#${a.id}`} className="block py-1 text-navy/75 hover:text-gold-shadow leading-snug">
                       <span className="font-mono text-[11px] text-navy/50 mr-1.5">{a.number}</span>
-                      {a.title}
+                      {keepServiceNamesTogether(a.title)}
                     </a>
                   </li>
                 ))}
@@ -213,7 +215,7 @@ export function ConstitutionNav({ parts, schedules, legacy, labels }: Props) {
                 <li key={s.id}>
                   <a href={`#${s.id}`} className="block py-1 text-navy/75 hover:text-gold-shadow leading-snug">
                     <span className="font-mono text-[11px] text-navy/50 mr-1.5">{s.number}</span>
-                    {s.title}
+                    {keepServiceNamesTogether(s.title)}
                   </a>
                 </li>
               ))}

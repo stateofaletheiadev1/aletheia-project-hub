@@ -15,7 +15,7 @@ function longDate(iso: string, intl: string) {
 export default async function ConstitutionPage({ params }: PageProps<'/[lang]/constitution'>) {
   const { lang } = await params;
   const locale = isLocale(lang) ? lang : DEFAULT_LOCALE;
-  const { t } = await getTranslator(locale);
+  const { t } = await getTranslator(locale, { display: true });
   const intl = locale === 'en' ? 'en-GB' : locale;
 
   const { parts, articles, schedules, legacy } = CONSTITUTION;

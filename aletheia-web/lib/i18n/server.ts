@@ -15,6 +15,10 @@ export async function getMessages(locale: Locale): Promise<Messages> {
   return loaders[locale]();
 }
 
-export async function getTranslator(locale: Locale) {
-  return createTranslator(locale, await getMessages(locale));
+/**
+ * For metadata (titles, descriptions) by default. A server component that renders text on the
+ * page asks for `{ display: true }`, as the client translator always does.
+ */
+export async function getTranslator(locale: Locale, { display = false }: { display?: boolean } = {}) {
+  return createTranslator(locale, await getMessages(locale), { display });
 }
