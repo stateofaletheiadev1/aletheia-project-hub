@@ -4,6 +4,7 @@ import { Manrope } from 'next/font/google';
 import '../globals.css';
 import { Navbar } from '@/components/layout/Navbar';
 import { Footer } from '@/components/layout/Footer';
+import { EResidencyAnnouncement } from '@/components/layout/EResidencyAnnouncement';
 import { SiteChrome } from '@/components/layout/SiteChrome';
 import { CampaignTag } from '@/components/layout/CampaignTag';
 import { ToastProvider } from '@/components/ui/Toast';
@@ -71,6 +72,7 @@ export default async function RootLayout({ children, params }: LayoutProps<'/[la
               {children}
             </main>
             <Footer />
+            <EResidencyAnnouncement />
           </ToastProvider>
         </I18nProvider>
       </body>

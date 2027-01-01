@@ -15,6 +15,18 @@ export const E_RESIDENCY = {
   price: { launch: '€60', launchMembers: 500, standard: '€135' },
 } as const;
 
+/**
+ * The opening announcement shown once to each visitor of stateofaletheia.org
+ * (components/layout/EResidencyAnnouncement.tsx): three weeks from the opening, in UTC.
+ * It switches itself off at `until`, with no deploy needed.
+ */
+export const E_RESIDENCY_ANNOUNCEMENT = {
+  from: Date.parse('2027-01-01T00:00:00Z'),
+  until: Date.parse('2027-01-22T00:00:00Z'),
+  /** Changing the key shows a new announcement to people who closed this one. */
+  storageKey: 'aletheia:e-residency-opening-2027-01',
+} as const;
+
 export const E_BUSINESS = {
   name: 'e-Business',
   url: 'https://e-business.stateofaletheia.org',
