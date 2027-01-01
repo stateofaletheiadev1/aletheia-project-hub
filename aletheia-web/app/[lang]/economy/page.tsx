@@ -53,8 +53,8 @@ const REVENUE_STREAMS = [
   },
   {
     id: 'eresidency',
-    title: 'e-Residency Membership',
-    desc: 'Membership fees of e-Residency: €60 for the first 500 members, then €135.',
+    title: 'e-Residency Fees',
+    desc: 'Fees of e-Residency: €60 for the first 500 e-residents, then €135.',
     amount: 'Proposed',
     icon: <Globe className="w-4 h-4 text-gold" />,
   },

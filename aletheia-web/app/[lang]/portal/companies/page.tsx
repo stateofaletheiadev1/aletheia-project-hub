@@ -60,7 +60,7 @@ export default function PortalMyCompaniesPage() {
             </div>
             <p className="text-[12px] text-navy/50 mt-0.5">{t("Corporate entities registered under the Covenant Commercial Code with 0% corporate tax")}</p>
           </div>
-          {/* Companies are registered through e-Business, for active e-Residency members. */}
+          {/* Companies are registered through e-Business, for e-residents. */}
           <a href={E_BUSINESS.url} className="px-3.5 py-1.5 bg-navy text-parchment text-xs font-semibold rounded-sm hover:bg-navy-deep transition-colors flex items-center gap-1.5">
             <Plus className="w-3.5 h-3.5 text-gold" />
             <span>{t("Register a company with e-Business")}</span>

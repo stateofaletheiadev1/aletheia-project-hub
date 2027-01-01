@@ -73,7 +73,7 @@ export const NATIONAL_ASSETS = {
   police: { label: 'Police Directorate', status: 'Planned', note: 'Civilian policing, within a future territory.' },
   immigration: { label: 'Immigration Directorate', status: 'Planned', note: 'Residence and border administration, within a future territory.' },
   eResidency: { label: 'e-Residency', status: 'Operational', note: 'Open to the public. Apply at e-residency.stateofaletheia.org.' },
-  eBusiness: { label: 'e-Business', status: 'Under Development', note: 'Company registration for active e-Residency members, at e-business.stateofaletheia.org.' },
+  eBusiness: { label: 'e-Business', status: 'Under Development', note: 'Company registration for e-residents, at e-business.stateofaletheia.org.' },
   residence: { label: 'Lawful Residence', status: 'Planned', note: 'Depends on statehood and a built platform.' },
   citizenship: { label: 'Citizenship & travel document', status: 'Proposed', note: 'Citizenship only by birth or naturalisation, once Aletheia is established as a state.' },
   territory: { label: 'Territory', status: 'Planned', note: 'A seastead: platforms Aletheia builds and owns.' },

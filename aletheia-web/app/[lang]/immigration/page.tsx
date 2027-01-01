@@ -93,7 +93,7 @@ export default function ImmigrationPage() {
             <div className="p-4 bg-navy-deep/80 border border-gold/25 rounded-sm flex items-start gap-3 max-w-2xl">
               <AlertTriangle className="w-5 h-5 text-gold shrink-0 mt-0.5" />
               <div className="text-xs text-parchment/80 leading-relaxed">
-                <strong className="text-parchment block mb-0.5">{t("Crucial Legal Distinction: e-Residency vs. Physical Immigration")}</strong>{t("e-Residency, open to the public, is a membership of the State, with access to company registration through e-Business. It confers")}{' '}<em>{t("no physical right to enter or reside")}</em>{' '}{t("in Aletheia.")}</div>
+                <strong className="text-parchment block mb-0.5">{t("Crucial Legal Distinction: e-Residency vs. Physical Immigration")}</strong>{t("e-Residency, open to the public, is a digital identity and status issued by the State, with access to company registration through e-Business. It confers")}{' '}<em>{t("no physical right to enter or reside")}</em>{' '}{t("in Aletheia.")}</div>
             </div>
           </div>
         </div>

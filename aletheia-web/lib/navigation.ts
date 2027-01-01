@@ -104,7 +104,7 @@ export const MAIN_NAVIGATION: NavItem[] = [
         group: 'The National Register',
         items: [
           { title: 'The Founding Register', href: '/registry', desc: 'How the register is designed, and the public record' },
-          { title: 'e-Residency', href: E_RESIDENCY.url, desc: 'Open to the public: membership of the State, applied for online', asset: 'eResidency' },
+          { title: 'e-Residency', href: E_RESIDENCY.url, desc: 'Open to the public: a digital identity and status, applied for online', asset: 'eResidency' },
           { title: 'Immigration & Residence', href: '/immigration', desc: 'Proposed residence permits, within a future territory', asset: 'residence' },
         ],
       },
@@ -113,7 +113,7 @@ export const MAIN_NAVIGATION: NavItem[] = [
   {
     label: 'e-Residency',
     href: E_RESIDENCY.url,
-    description: 'Open to the public: apply for membership of the Sovereign Covenant State',
+    description: 'Open to the public: apply for a digital identity and status issued by the Sovereign Covenant State',
   },
   {
     label: 'Immigration',
@@ -165,7 +165,7 @@ export const MAIN_NAVIGATION: NavItem[] = [
       {
         group: 'Enterprise & Capital',
         items: [
-          { title: 'e-Business', href: E_BUSINESS.url, desc: 'Company registration and the Business Register, for active e-Residency members', asset: 'eBusiness' },
+          { title: 'e-Business', href: E_BUSINESS.url, desc: 'Company registration and the Business Register, for e-residents', asset: 'eBusiness' },
           { title: 'Investment & Partnerships', href: '/invest', desc: 'How future partners and investors could take part. Nothing is offered' },
         ],
       },

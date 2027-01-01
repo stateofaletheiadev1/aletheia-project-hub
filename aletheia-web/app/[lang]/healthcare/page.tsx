@@ -194,7 +194,7 @@ export default function HealthcarePage() {
           <div className="space-y-3 max-w-2xl">
             <div className="flex items-center gap-2 text-gold text-[11px] font-bold uppercase tracking-[0.2em]"><Users className="w-4 h-4" />{' '}{t("Who is covered")}</div>
             <h2 className="text-3xl font-bold text-parchment">{t("Coverage would begin the day lawful residence begins.")}</h2>
-            <p className="text-parchment/60 text-sm font-light">{t("e-Residency is a membership without healthcare. Lawful residents and citizens would be covered in full.")}</p>
+            <p className="text-parchment/60 text-sm font-light">{t("e-Residency is a digital identity and status without healthcare. Lawful residents and citizens would be covered in full.")}</p>
           </div>
           <div className="flex flex-wrap gap-3">
             <Link href="/immigration" className="btn-sovereign-gold px-7 py-3.5 rounded-sm text-sm">{t("Residence permits")}</Link>

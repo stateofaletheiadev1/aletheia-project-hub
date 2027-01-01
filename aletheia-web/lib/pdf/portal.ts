@@ -31,12 +31,12 @@ function spec(kind: PortalDocumentKind, u: Holder, doc: PortalDocument, company?
       return {
         code: `ERES-${u.id.slice(-6)}`,
         kind: 'Certificate of e-Residency',
-        title: 'Certificate of e-Residency Membership',
+        title: 'Certificate of e-Residency',
         meta: [...holder, ['Status', u.status], ['Issued', today()], SPECIMEN],
-        lead: `The General Secretariat of State certifies that ${u.name} has been admitted as a member of the Sovereign Covenant State of Aletheia under the e-Residency Membership Act.`,
+        lead: `The General Secretariat of State certifies that ${u.name} has been granted e-Residency, a digital identity and status of the Sovereign Covenant State of Aletheia, under the e-Residency Act.`,
         sections: [
-          { heading: 'What membership gives', paragraphs: ['An account, a membership card and, while active, access to e-Business for company registration and the Business Register.'] },
-          { heading: 'What membership is not', paragraphs: ['Membership is not citizenship or nationality, a passport, visa or government identity document, or tax residence. It confers no right to enter, live, work or travel in any country.'] },
+          { heading: 'What e-Residency gives', paragraphs: ['A digital ID card and, once it is activated, access to e-Business for company registration and the Business Register.'] },
+          { heading: 'What e-Residency is not', paragraphs: ['e-Residency is not citizenship or nationality, residence, a travel document or tax residence. It confers no right to enter, live or work in any country.'] },
         ],
         attestation: ['General Secretariat of State', 'Verify at stateofaletheia.org using the registry number above'],
       };

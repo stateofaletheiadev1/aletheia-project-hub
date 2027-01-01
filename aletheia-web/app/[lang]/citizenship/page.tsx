@@ -266,7 +266,7 @@ export default function CitizenshipPage() {
               <h2 className="text-4xl sm:text-5xl font-bold tracking-tight text-navy leading-tight">{t("Want to take part now?")}{' '}
                 <span className="text-gold-metallic">{t("Join the founding community.")}</span>
               </h2>
-              <p className="text-navy/65 leading-relaxed text-base max-w-xl mx-auto">{t("Registering interest as a Founding Member is free and confers no status. e-Residency, membership of the State, is open to the public now; citizenship is not.")}</p>
+              <p className="text-navy/65 leading-relaxed text-base max-w-xl mx-auto">{t("Registering interest as a Founding Member is free and confers no status. e-Residency, a digital identity and status issued by the State, is open to the public now; citizenship is not.")}</p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-4">
               <Link

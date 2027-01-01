@@ -15,7 +15,7 @@ const COPY = {
   applications: {
     eyebrow: 'Citizenship applications · Closed',
     title: 'Citizenship applications are not open.',
-    body: 'In its founding phase Aletheia accepts no applications for citizenship or residence. e-Residency, membership of the State, is open to the public on its own website.',
+    body: 'In its founding phase Aletheia accepts no applications for citizenship or residence. e-Residency, a digital identity and status issued by the State, is open to the public on its own website.',
     links: [
       { label: 'Apply for e-Residency', href: E_RESIDENCY.apply },
       { label: 'Register interest as a Founding Member', href: '/founding-members' },
@@ -26,7 +26,7 @@ const COPY = {
   portal: {
     eyebrow: 'Citizen Portal · Not yet open',
     title: 'The Citizen Portal is not open yet.',
-    body: 'No citizen accounts have been issued. e-Residency members apply and sign in on the e-Residency website.',
+    body: 'No citizen accounts have been issued. e-residents apply and sign in on the e-Residency website.',
     links: [
       { label: 'e-Residency', href: E_RESIDENCY.url },
       { label: 'Founding Members', href: '/founding-members' },

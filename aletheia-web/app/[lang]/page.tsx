@@ -96,7 +96,7 @@ export default function HomePage() {
                 className="animate-fade-in-up inline-flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 bg-gold/15 border border-gold/60 rounded-sm text-[12px] text-parchment hover:bg-gold/25 transition-colors group"
               >
                 <span className="font-bold tracking-[0.18em] uppercase text-gold">{t("Now open")}</span>
-                <span>{t("e-Residency is open to the public. Apply for membership of the Sovereign Covenant State.")}</span>
+                <span>{t("e-Residency is open to the public. Apply for a digital identity and status issued by the Sovereign Covenant State.")}</span>
                 <span className="inline-flex items-center gap-1 font-semibold text-gold">{t("Apply now")}<ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" /></span>
               </a>
 
@@ -557,12 +557,12 @@ export default function HomePage() {
                 <h2 className="text-4xl font-bold tracking-tight text-navy leading-[1.15]">{t("Membership by Covenant:")}<br />
                   <span className="text-navy/60 font-light">{t("transparent standards for all.")}</span>
                 </h2>
-                <p className="text-navy/62 text-base leading-relaxed font-light max-w-xl">{t("Citizenship is a covenant, never an auction. Aletheia keeps a clear distinction between e-Residency, a membership open to the public today, lawful residence and full citizenship. Citizenship will be conferred only by birth or naturalisation, once Aletheia is established as a state.")}</p>
+                <p className="text-navy/62 text-base leading-relaxed font-light max-w-xl">{t("Citizenship is a covenant, never an auction. Aletheia keeps a clear distinction between e-Residency, a digital identity and status open to the public today, lawful residence and full citizenship. Citizenship will be conferred only by birth or naturalisation, once Aletheia is established as a state.")}</p>
               </div>
 
               <div className="space-y-3">
                 {[
-                  { icon: Cpu, title: 'e-Residency', asset: 'eResidency' as const, desc: 'Open to the public: membership of the State, with a card to sign in and access to e-Business. It is not citizenship, residence, a passport or tax residence.' },
+                  { icon: Cpu, title: 'e-Residency', asset: 'eResidency' as const, desc: 'Open to the public: a digital identity and status issued by the State, with a digital ID card and access to e-Business. It is not citizenship, residence, a travel document or tax residence.' },
                   { icon: Users, title: 'Lawful Residence', asset: 'residence' as const, desc: 'Proposed: a 5-year renewable permit to live, work and study in a future Aletheian territory, with access to healthcare and education.' },
                   { icon: Shield, title: 'Citizenship & Travel Document', asset: 'citizenship' as const, desc: 'Citizenship will be conferred only by birth or naturalisation, once Aletheia is established as a state, and sealed by the public Covenant Oath.' },
                 ].map(({ icon: Icon, title, asset, desc }) => (

@@ -90,7 +90,7 @@ export function EResidencyAnnouncement() {
         </p>
         <p className="text-lg font-bold leading-snug">{t('e-Residency is open to the public.')}</p>
         <p className="text-[13px] text-parchment/75 leading-relaxed">
-          {t('Apply online for membership of the Sovereign Covenant State: €60 for the first 500 members, then €135.')}
+          {t('Apply online for a digital identity and status issued by the Sovereign Covenant State: €60 for the first 500 e-residents, then €135.')}
         </p>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1">
           <a

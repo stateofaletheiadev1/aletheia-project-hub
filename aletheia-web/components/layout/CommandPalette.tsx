@@ -30,7 +30,7 @@ const SEARCH_DATABASE: SearchItem[] = [
   // Constitution
   { title: 'Article 1: Nature of the Sovereign Covenant State', category: 'Constitution', href: '/constitution#article-1', desc: 'A federal democratic republic and maritime nation, founded on truth and covenant.' },
   { title: 'Part IV: Citizenship and Dual Citizenship', category: 'Constitution', href: '/constitution#part-iv', desc: 'Citizenship by birth, descent and naturalisation; dual citizenship permitted.' },
-  { title: 'Article 185: e-Residency', category: 'Constitution', href: '/constitution#article-185', desc: 'Membership of the State, open to the public; not citizenship, residence or tax residence.' },
+  { title: 'Article 185: e-Residency', category: 'Constitution', href: '/constitution#article-185', desc: 'A digital identity and status, open to the public; not citizenship, residence or tax residence.' },
   { title: 'Part XII: The Reserve Bank and the Guilder', category: 'Constitution', href: '/constitution#part-xii', desc: 'The proposed currency, its single issuer and the rules for its issue.' },
   { title: 'Article 188: The Aletheian Defence & Security Service', category: 'Constitution', href: '/constitution#article-188', desc: 'Proposed civilian command and the separation of the police.' },
   { title: 'Article 196: Aletheian Cybersecurity Department', category: 'Constitution', href: '/constitution#article-196', desc: 'A proposed department to protect digital infrastructure.' },
@@ -44,9 +44,9 @@ const SEARCH_DATABASE: SearchItem[] = [
   { title: 'The High Court of Aletheia', category: 'Government', href: '/government#judiciary', desc: 'A proposed constitutional court and dispute arbitration.', asset: 'institutions' },
 
   // Services
-  { title: 'e-Residency', category: 'Service', href: E_RESIDENCY.url, desc: 'Open to the public: apply for membership of the State on the e-Residency website.', asset: 'eResidency' },
+  { title: 'e-Residency', category: 'Service', href: E_RESIDENCY.url, desc: 'Open to the public: apply for a digital identity and status on the e-Residency website.', asset: 'eResidency' },
   { title: 'Arno Documentation', category: 'Service', href: ARNO_DOCS.url, desc: 'The smart contract language of AletheiaChain, explained in plain words.' },
-  { title: 'e-Business', category: 'Service', href: E_BUSINESS.url, desc: 'Company registration and the Business Register, for active e-Residency members.', asset: 'eBusiness' },
+  { title: 'e-Business', category: 'Service', href: E_BUSINESS.url, desc: 'Company registration and the Business Register, for e-residents.', asset: 'eBusiness' },
   { title: 'Travel Document Design Concept', category: 'Service', href: '/design/travel-document', desc: 'A design concept. Not a travel document.', status: 'Proposed' },
   { title: 'Immigration & Residence', category: 'Service', href: '/immigration', desc: 'Proposed residence permits, within a future territory.', asset: 'residence' },
 

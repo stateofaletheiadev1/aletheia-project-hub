@@ -63,7 +63,7 @@ const MINISTRIES: Ministry[] = [
     responsibilities: [
       'AletheiaChain node governance and validator uptime',
       'National Identity Registry',
-      'e-Residency membership and e-Business company registration',
+      'e-Residency and e-Business company registration',
       'Data sovereignty and public API infrastructure',
     ],
     legalBasis: 'Draft Constitution Art. 185, 196–202; AletheiaChain Governance Act',

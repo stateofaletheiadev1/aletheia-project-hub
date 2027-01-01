@@ -22,7 +22,7 @@ export default function RegistryPage() {
         eyebrow="The Founding Register"
         image="paperwork"
         title={<>{t("The register,")}{' '}<span className="text-gold-metallic">{t("as it stands.")}</span></>}
-        lead="Aletheia accepts no citizenship applications in its founding phase, so the register holds no citizens. e-Residency is open to the public and keeps its own register of members; e-Business will register members' companies."
+        lead="Aletheia accepts no citizenship applications in its founding phase, so the register holds no citizens. e-Residency is open to the public and keeps its own register of e-residents; e-Business will register their companies."
       >
         <Link href="/founding-members" className="btn-sovereign-gold px-7 py-3.5 rounded-sm text-sm flex items-center gap-2 group">{t("Register interest as a Founding Member")}{' '}<ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
         </Link>
@@ -34,8 +34,8 @@ export default function RegistryPage() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 sm:grid-cols-3 sm:divide-x divide-gold/15">
           {[
             { icon: Landmark, label: 'Citizens', sub: 'Citizenship only by birth or naturalisation, once Aletheia is established as a state' },
-            { icon: Users, label: 'e-Residency members', sub: 'Applications are open; members are recorded by e-Residency', open: true },
-            { icon: Building2, label: 'Registered companies', sub: 'Registered through e-Business, for active e-Residency members' },
+            { icon: Users, label: 'e-residents', sub: 'Applications are open; e-residents are recorded by e-Residency', open: true },
+            { icon: Building2, label: 'Registered companies', sub: 'Registered through e-Business, for e-residents' },
           ].map(({ icon: Icon, label, sub, open }: { icon: typeof Users; label: string; sub: string; open?: boolean }) => (
             <div key={label} className="py-8 px-6 text-center space-y-2">
               <Icon className="w-5 h-5 text-gold mx-auto" aria-hidden="true" />

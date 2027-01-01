@@ -2,9 +2,10 @@
  * The State's services that run as their own applications, outside this website. This site
  * describes them and links to them; it takes no applications or orders for them itself.
  *
- * e-Residency: membership of the Sovereign Covenant State, open to the public. A membership,
- * not citizenship, nationality, a passport, a visa, a government ID or tax residence.
- * e-Business: company registration and the Business Register, for active e-Residency members.
+ * e-Residency: a digital identity and status issued by the Sovereign Covenant State of Aletheia,
+ * open to the public. It is not citizenship, nationality, residence, a right of entry, a travel
+ * document or tax residence; the holder is an e-resident, and the card is a digital ID card.
+ * e-Business: company registration and the Business Register, for e-residents.
  */
 export const E_RESIDENCY = {
   name: 'e-Residency',
@@ -12,7 +13,7 @@ export const E_RESIDENCY = {
   apply: 'https://e-residency.stateofaletheia.org/apply',
   guide: 'https://e-residency.stateofaletheia.org/how-to',
   /** As the e-Residency site states it. */
-  price: { launch: '€60', launchMembers: 500, standard: '€135' },
+  price: { launch: '€60', launchResidents: 500, standard: '€135' },
 } as const;
 
 /**

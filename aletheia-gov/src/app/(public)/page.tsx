@@ -58,7 +58,7 @@ export default async function HomePage() {
                 style={css({ "--d": "400ms" })}
               >
                 <span className="t-meta text-[0.6875rem] text-gold-300">Now open</span>
-                <span>{keepTogether("e-Residency, membership of the Sovereign Covenant State, is open to the public.")}</span>
+                <span>{keepTogether("e-Residency, a digital identity and status issued by the Sovereign Covenant State, is open to the public.")}</span>
                 <span className="flex items-center gap-1.5 font-semibold text-gold-300">
                   <span className="draw-link">Apply</span>
                   <span aria-hidden className="arrow-nudge">→</span>

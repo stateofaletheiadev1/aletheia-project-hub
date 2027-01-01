@@ -220,10 +220,10 @@ export const PARTS_XII_XV: PartSource[] = [
       chapter(
         'Digital Status',
         art('e-residency', 'e-Residency', [
-          'e-Residency is membership of the Sovereign Covenant State and is open to the public. It is conferred on applicants who meet the criteria published by law, after a person has reviewed each application.',
-          'Membership confers an account, a membership card and, while the member is active, access to e-Business, through which companies are registered with an external authority chosen by the State and not under Aletheian law.',
-          'e-Residency is not citizenship or nationality, a passport, a visa or a government identity document. It confers no right of entry into the national territory or any other country, no right to reside, work or vote, and no residence for tax purposes. It is not a step towards citizenship and shall not be counted as residence for naturalisation.',
-          'The membership fee and the terms of its refund shall be published before an application is made, and an applicant who is refused shall be refunded in full.',
+          'e-Residency is a digital identity and status issued by the Sovereign Covenant State and is open to the public. It is conferred on applicants who meet the criteria published by law, after a person has reviewed each application.',
+          'e-Residency confers an account, a digital ID card and, once the card is activated, access to e-Business, through which companies are registered with an external authority chosen by the State and not under Aletheian law.',
+          'e-Residency is not citizenship or nationality, residence, a travel document or a visa. It confers no right of entry into the national territory or any other country, no right to reside, work or vote, and no residence for tax purposes. It is not a step towards citizenship and shall not be counted as residence for naturalisation.',
+          'The e-Residency fee and the terms of its refund shall be published before an application is made, and an applicant who is refused shall be refunded in full.',
           'e-Residency may be refused, suspended or withdrawn only under law, by a reasoned decision subject to appeal.',
         ]),
         art('digital-identity', 'Digital Identity and Fraud Prevention', [

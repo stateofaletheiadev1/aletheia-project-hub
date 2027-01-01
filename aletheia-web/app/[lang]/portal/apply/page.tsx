@@ -128,7 +128,7 @@ export default function ApplicationWizardPage() {
         <div className="p-6 lg:p-8">
           <div className="max-w-xl p-6 rounded-sm bg-white border border-navy/10 space-y-4">
             <h1 className="text-xl font-bold text-navy">{t("e-Residency has its own website")}</h1>
-            <p className="text-sm text-navy/70 leading-relaxed">{t("e-Residency, membership of the State, is open to the public. Applications are made, paid for and followed on the e-Residency website.")}</p>
+            <p className="text-sm text-navy/70 leading-relaxed">{t("e-Residency, a digital identity and status issued by the State, is open to the public. Applications are made, paid for and followed on the e-Residency website.")}</p>
             <a href={E_RESIDENCY.apply} className="inline-flex items-center gap-2 px-5 py-2.5 bg-navy text-parchment text-xs font-semibold rounded-sm hover:bg-navy-deep transition-colors">
               {t("Apply for e-Residency")} <ArrowRight className="w-3.5 h-3.5 text-gold" />
             </a>
