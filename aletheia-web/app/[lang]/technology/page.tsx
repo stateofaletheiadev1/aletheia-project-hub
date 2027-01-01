@@ -3,6 +3,7 @@
 import { useI18n } from '@/components/i18n/I18nProvider';
 import React, { useState } from 'react';
 import Link from '@/components/i18n/Link';
+import { E_BUSINESS } from '@/lib/services';
 import { StarOfTruth } from '@/components/brand/Logo';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import {
@@ -147,7 +148,7 @@ export default function TechnologyPage() {
               <div className="pt-4 border-t border-navy/10 flex items-center justify-between text-xs">
                 <span className="text-navy/50 font-mono text-[11px]">{t("Status: proposed · no records")}</span>
                 <Link
-                  href={reg.id === 'companies' ? '/business' : reg.id === 'identity' ? '/design/travel-document' : '/development#seastead'}
+                  href={reg.id === 'companies' ? E_BUSINESS.url : reg.id === 'identity' ? '/design/travel-document' : '/development#seastead'}
                   className="text-navy font-bold hover:text-gold flex items-center gap-1 transition-colors"
                 >{t("Learn More")}{' '}<ArrowRight className="w-3 h-3" />
                 </Link>
@@ -227,9 +228,9 @@ export default function TechnologyPage() {
               className="px-6 py-2.5 bg-gold text-navy font-bold text-xs uppercase tracking-wider rounded-sm hover:bg-gold-tint transition-all"
             >{t("Register interest as a Founding Member")}</Link>
             <Link
-              href="/business"
+              href={E_BUSINESS.url}
               className="px-6 py-2.5 border border-gold/30 text-parchment font-semibold text-xs uppercase tracking-wider rounded-sm hover:border-gold/60 transition-colors"
-            >{t("Business Platform (proposed)")}</Link>
+            >{t("e-Business")}</Link>
           </div>
         </div>
       </section>

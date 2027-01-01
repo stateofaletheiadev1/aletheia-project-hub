@@ -85,7 +85,7 @@ export default function TransparencyPage() {
         <div className="max-w-3xl space-y-3">
           <div className="eyebrow">{t("Currency, Documents & Membership")}</div>
           <h2 className="text-3xl font-bold text-navy tracking-tight">{t("Nothing is sold")}</h2>
-          <p className="text-sm text-navy/70 leading-relaxed">{t("Aletheia does not sell citizenship, residency, passports or currency, and accepts no applications. Registering interest as a Founding Member is free.")}</p>
+          <p className="text-sm text-navy/70 leading-relaxed">{t("Aletheia does not sell citizenship, passports or currency, and accepts no citizenship applications. e-Residency, a membership of the State, is open to the public on its own website. Registering interest as a Founding Member is free.")}</p>
         </div>
         <AeyNotice />
         <Link href="/founding-members" className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-navy hover:text-gold transition-colors group">

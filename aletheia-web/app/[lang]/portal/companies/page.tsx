@@ -3,10 +3,11 @@
 import { useI18n } from '@/components/i18n/I18nProvider';
 import React, { useState } from 'react';
 import Link from '@/components/i18n/Link';
+import { E_BUSINESS } from '@/lib/services';
 import { PortalShell } from '@/components/layout/PortalShell';
 import { Download, Plus, X } from 'lucide-react';
 import { api, reload, useApi } from '@/lib/client/api';
-import { day, ME, type CompanyRecord, type PortalAccount } from '@/lib/auth';
+import { day, type CompanyRecord } from '@/lib/auth';
 
 const PATH = '/api/portal/companies';
 const STRUCTURES: CompanyRecord['structure'][] = ['SARL (Limited)', 'AG (Corporation)', 'Maritime Trust'];
@@ -14,17 +15,14 @@ const EMPTY = { name: '', structure: STRUCTURES[0], shareCapital: '', beneficial
 
 export default function PortalMyCompaniesPage() {
   const { t, tx, intl } = useI18n();
-  const me = useApi<{ account: PortalAccount }>(ME);
   const { data, loading } = useApi<{ companies: CompanyRecord[] }>(PATH);
   const companies = data?.companies ?? [];
-  const eligible = me.data?.account.status === 'e-resident' || me.data?.account.status === 'citizen';
   const [editing, setEditing] = useState<{ id: string | null } | null>(null);
   const [form, setForm] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const startNew = () => { setForm(EMPTY); setEditing({ id: null }); setError(null); };
   const startAmend = (c: CompanyRecord) => {
     setForm({ name: c.name, structure: c.structure, shareCapital: String(c.shareCapital), beneficialOwners: c.beneficialOwners, purpose: c.purpose });
     setEditing({ id: c.id });
@@ -62,14 +60,11 @@ export default function PortalMyCompaniesPage() {
             </div>
             <p className="text-[12px] text-navy/50 mt-0.5">{t("Corporate entities registered under the Covenant Commercial Code with 0% corporate tax")}</p>
           </div>
-          {tx(eligible ? (
-            <button type="button" onClick={startNew} className="px-3.5 py-1.5 bg-navy text-parchment text-xs font-semibold rounded-sm hover:bg-navy-deep transition-colors flex items-center gap-1.5">
-              <Plus className="w-3.5 h-3.5 text-gold" />
-              <span>{t("Incorporate New Entity")}</span>
-            </button>
-          ) : (
-            <Link href="/portal/apply" className="px-3.5 py-1.5 bg-navy text-parchment text-xs font-semibold rounded-sm hover:bg-navy-deep transition-colors">{t("Apply for e-residency to form a company")}</Link>
-          ))}
+          {/* Companies are registered through e-Business, for active e-Residency members. */}
+          <a href={E_BUSINESS.url} className="px-3.5 py-1.5 bg-navy text-parchment text-xs font-semibold rounded-sm hover:bg-navy-deep transition-colors flex items-center gap-1.5">
+            <Plus className="w-3.5 h-3.5 text-gold" />
+            <span>{t("Register a company with e-Business")}</span>
+          </a>
         </div>
 
         {tx(notice && <p role="status" className="p-3 text-xs rounded-sm bg-emerald-50 text-emerald-800 border border-emerald-200">{tx(notice)}</p>)}

@@ -51,7 +51,7 @@ export default function CivicPortalDashboard() {
       : t('No residency yet');
 
   const STATUS_CARDS = [
-    { label: 'Residency Status', value: account?.role ?? '—', sub: account?.residency ? t('Valid until {date}', { date: day(account.residency.validUntil, intl) }) : t('Apply for e-residency'), icon: Globe2, accent: '#3D8664', bg: 'rgba(47,107,79,0.08)' },
+    { label: 'Residency Status', value: account?.role ?? '—', sub: account?.residency ? t('Valid until {date}', { date: day(account.residency.validUntil, intl) }) : t('Apply for e-Residency'), icon: Globe2, accent: '#3D8664', bg: 'rgba(47,107,79,0.08)' },
     { label: 'Companies', value: t('{count} Active', { count: activeCompanies.length }), sub: activeCompanies[0]?.name ?? t('None registered yet'), icon: Building2, accent: '#C49A4E', bg: 'rgba(196,154,78,0.08)' },
     { label: 'AletheiaChain', value: account?.chainAddress ? `${account.chainAddress.slice(0, 10)}…${account.chainAddress.slice(-4)}` : t('Not linked'), sub: account?.chainAddress ? t('Account linked') : t('Link your address'), icon: CreditCard, accent: '#15294A', bg: 'rgba(21,41,74,0.06)' },
     { label: 'Pending', value: t('{count} Items', { count: pending.length }), sub: pending[0]?.reference ?? t('Nothing waiting'), icon: Clock, accent: '#E4A628', bg: 'rgba(228,166,40,0.08)' },

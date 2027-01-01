@@ -3,6 +3,7 @@
 import { useI18n } from '@/components/i18n/I18nProvider';
 import React, { useState, useEffect } from 'react';
 import Link from '@/components/i18n/Link';
+import { E_BUSINESS, E_RESIDENCY } from '@/lib/services';
 import { Search, X } from 'lucide-react';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import type { AssetKey, ManualStatus } from '@/lib/status';
@@ -43,7 +44,8 @@ const SEARCH_DATABASE: SearchItem[] = [
   { title: 'The High Court of Aletheia', category: 'Government', href: '/government#judiciary', desc: 'A proposed constitutional court and dispute arbitration.', asset: 'institutions' },
 
   // Services
-  { title: 'E-Residency', category: 'Service', href: '/e-residency', desc: 'Proposed digital identity and company formation. No applications are accepted.', asset: 'eResidency' },
+  { title: 'e-Residency', category: 'Service', href: E_RESIDENCY.url, desc: 'Open to the public: apply for membership of the State on the e-Residency website.', asset: 'eResidency' },
+  { title: 'e-Business', category: 'Service', href: E_BUSINESS.url, desc: 'Company registration and the Business Register, for active e-Residency members.', asset: 'eBusiness' },
   { title: 'Travel Document Design Concept', category: 'Service', href: '/design/travel-document', desc: 'A design concept. Not a travel document.', status: 'Proposed' },
   { title: 'Immigration & Residence', category: 'Service', href: '/immigration', desc: 'Proposed residence permits, within a future territory.', asset: 'residence' },
 

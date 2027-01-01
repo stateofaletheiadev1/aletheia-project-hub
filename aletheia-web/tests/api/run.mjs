@@ -84,7 +84,9 @@ const publicKeyHex = () => generateKeyPairSync('ed25519').publicKey.export({ for
 const PASS = 'correct horse battery staple 42';
 
 // The portal is closed in production (FEATURE_APPLICATIONS); these tests exercise it open.
-const env = await start({ env: { FEATURE_APPLICATIONS: 'true', OPS_HMAC_KEYS: 'ops1:test-ops-secret-0123456789abcdef0123456789', MAIL_NOTIFY: 'team@example.org' } });
+// LEGACY_INSITE_INTAKE keeps the review pipeline for records made before e-Residency and e-Business
+// became their own applications under test; production leaves it off (checked at the end).
+const env = await start({ env: { FEATURE_APPLICATIONS: 'true', LEGACY_INSITE_INTAKE: 'true', OPS_HMAC_KEYS: 'ops1:test-ops-secret-0123456789abcdef0123456789', MAIL_NOTIFY: 'team@example.org' } });
 try {
   const { base } = env;
 
@@ -439,6 +441,28 @@ try {
   check('locked account refuses even the right passphrase', locked.status === 423 || locked.status === 429, String(locked.status));
 } finally {
   env.stop();
+}
+
+// As in production: the portal may be open, but this site takes no e-residency applications or
+// company filings; both point to their own services (lib/services.ts).
+{
+  console.log('e-Residency and e-Business are their own applications');
+  const prod = await start({ dbPort: 7798, webPort: 3198, smtpPort: 2598, env: { FEATURE_APPLICATIONS: 'true' } });
+  try {
+    const eve = new Client(prod.base);
+    const made = await eve.post('/api/portal/auth/register', { name: 'Eve Example', email: 'eve@example.org', passphrase: PASS });
+    check('an account can still be made', made.status === 201, JSON.stringify(made));
+    const app = await eve.post('/api/portal/applications', { route: 'e-residency', nationality: 'GB', dob: '1990-01-01', passportNumber: 'X1', purpose: 'business', publicKey: 'a'.repeat(64), acceptedCovenant: true });
+    check('no e-residency applications here (410)', app.status === 410 && /e-residency\.stateofaletheia\.org\/apply/.test(app.error), JSON.stringify(app));
+    const co = await eve.post('/api/portal/companies', { name: 'X Ltd', structure: 'SARL (Limited)', shareCapital: 1000, beneficialOwners: 'Eve (100%)', purpose: 'Software' });
+    check('no company filings here (410)', co.status === 410 && /e-business\.stateofaletheia\.org/.test(co.error), JSON.stringify(co));
+    const page = await fetch(`${prod.base}/e-residency`, { redirect: 'manual' });
+    check('/e-residency moves to the e-Residency website', page.status === 308 && /^https:\/\/e-residency\.stateofaletheia\.org\/?$/.test(page.headers.get('location') ?? ''), `${page.status} ${page.headers.get('location')}`);
+    const de = await fetch(`${prod.base}/de/business`, { redirect: 'manual' });
+    check('/de/business moves to the e-Business website', de.status === 308 && /^https:\/\/e-business\.stateofaletheia\.org\/?$/.test(de.headers.get('location') ?? ''), `${de.status} ${de.headers.get('location')}`);
+  } finally {
+    prod.stop();
+  }
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

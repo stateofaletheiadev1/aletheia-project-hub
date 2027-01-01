@@ -72,7 +72,8 @@ export const NATIONAL_ASSETS = {
   cyber: { label: 'Cybersecurity Department', status: 'Planned', note: 'To protect digital infrastructure.' },
   police: { label: 'Police Directorate', status: 'Planned', note: 'Civilian policing, within a future territory.' },
   immigration: { label: 'Immigration Directorate', status: 'Planned', note: 'Residence and border administration, within a future territory.' },
-  eResidency: { label: 'E-Residency', status: 'Planned', note: 'No applications are accepted.' },
+  eResidency: { label: 'e-Residency', status: 'Operational', note: 'Open to the public. Apply at e-residency.stateofaletheia.org.' },
+  eBusiness: { label: 'e-Business', status: 'Under Development', note: 'Company registration for active e-Residency members, at e-business.stateofaletheia.org.' },
   residence: { label: 'Lawful Residence', status: 'Planned', note: 'Depends on statehood and a built platform.' },
   citizenship: { label: 'Citizenship & travel document', status: 'Proposed', note: 'Citizenship only by birth or naturalisation, once Aletheia is established as a state.' },
   territory: { label: 'Territory', status: 'Planned', note: 'A seastead: platforms Aletheia builds and owns.' },
@@ -88,7 +89,7 @@ export type AssetKey = keyof typeof NATIONAL_ASSETS;
 /** Assets listed in the public status register on /transparency, in order. */
 export const STATUS_REGISTER: AssetKey[] = [
   'platform', 'stablechain', 'finality', 'apn', 'aey', 'reserveBank', 'constitution', 'incomeTax',
-  'institutions', 'cyber', 'police', 'immigration', 'eResidency', 'residence', 'citizenship',
+  'institutions', 'cyber', 'police', 'immigration', 'eResidency', 'eBusiness', 'residence', 'citizenship',
   'territory', 'antioch', 'maritime',
 ];
 

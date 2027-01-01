@@ -1,3 +1,5 @@
+import { legacyInsiteIntake } from '@/lib/features';
+import { E_RESIDENCY } from '@/lib/services';
 import { after } from 'next/server';
 import { body, fail, json, oneOf, route, str } from '@/lib/server/http';
 import { sendNow, transporter } from '@/lib/server/mail';
@@ -15,6 +17,10 @@ export const POST = route(async (req) => {
   const { account } = await requireAccount(req);
   const b = await body(req);
   const route_ = oneOf(b, 'route', ['e-residency', 'naturalisation'] as const);
+  // e-Residency is its own application: this site takes no e-residency applications.
+  if (route_ === 'e-residency' && !legacyInsiteIntake()) {
+    return fail(410, `e-Residency applications are made at ${E_RESIDENCY.apply}`);
+  }
   const dob = str(b, 'dob', { max: 10, label: 'Date of birth' });
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dob) || Number.isNaN(Date.parse(dob)) || Date.parse(dob) > Date.now()) fail(400, 'Enter a valid date of birth.');
   const publicKey = str(b, 'publicKey', { max: 64, label: 'Public key' }).toLowerCase();

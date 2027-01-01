@@ -13,6 +13,7 @@ import { StarOfTruth, ShieldMark } from '@/components/brand/Logo';
 import { NationalFlag } from '@/components/brand/Flags';
 import { unsplash, type PhotoKey } from '@/lib/imagery';
 import { GAZETTE_POSTS, formatGazetteDate } from '@/lib/gazette';
+import { E_RESIDENCY } from '@/lib/services';
 import {
   Shield,
   FileText,
@@ -89,6 +90,16 @@ export default function HomePage() {
             {/* ─── LEFT: HEADLINE + CTA ─── */}
             <div className="lg:col-span-7 space-y-7">
 
+              {/* Announcement: e-Residency is open */}
+              <a
+                href={E_RESIDENCY.apply}
+                className="animate-fade-in-up inline-flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 bg-gold/15 border border-gold/60 rounded-sm text-[12px] text-parchment hover:bg-gold/25 transition-colors group"
+              >
+                <span className="font-bold tracking-[0.18em] uppercase text-gold">{t("Now open")}</span>
+                <span>{t("e-Residency is open to the public. Apply for membership of the Sovereign Covenant State.")}</span>
+                <span className="inline-flex items-center gap-1 font-semibold text-gold">{t("Apply now")}<ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" /></span>
+              </a>
+
               {/* Sovereign badge */}
               <div className="animate-fade-in-up">
                 <div className="inline-flex items-center gap-3 px-4 py-2 bg-[#0E1B31]/80 border border-gold/40 rounded-sm backdrop-blur-sm">
@@ -119,9 +130,16 @@ export default function HomePage() {
 
               {/* CTA buttons */}
               <div className="flex flex-wrap items-center gap-4 animate-fade-in-up delay-400">
+                <a
+                  href={E_RESIDENCY.apply}
+                  className="btn-sovereign-gold px-8 py-4 rounded-sm flex items-center gap-3 group text-sm"
+                >
+                  <span>{t("Apply for e-Residency")}</span>
+                  <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform duration-200" />
+                </a>
                 <Link
                   href="/constitution"
-                  className="btn-sovereign-gold px-8 py-4 rounded-sm flex items-center gap-3 group text-sm"
+                  className="btn-sovereign-navy px-7 py-4 rounded-sm flex items-center gap-3 group text-sm"
                 >
                   <span>{t("Explore the Constitution")}</span>
                   <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform duration-200" />
@@ -539,12 +557,12 @@ export default function HomePage() {
                 <h2 className="text-4xl font-bold tracking-tight text-navy leading-[1.15]">{t("Membership by Covenant:")}<br />
                   <span className="text-navy/60 font-light">{t("transparent standards for all.")}</span>
                 </h2>
-                <p className="text-navy/62 text-base leading-relaxed font-light max-w-xl">{t("Citizenship is a covenant, never an auction. Aletheia is to keep a clear distinction between digital e-residency, physical residency and full citizenship. Citizenship will be conferred only by birth or naturalisation, once Aletheia is established as a state.")}</p>
+                <p className="text-navy/62 text-base leading-relaxed font-light max-w-xl">{t("Citizenship is a covenant, never an auction. Aletheia keeps a clear distinction between e-Residency, a membership open to the public today, lawful residence and full citizenship. Citizenship will be conferred only by birth or naturalisation, once Aletheia is established as a state.")}</p>
               </div>
 
               <div className="space-y-3">
                 {[
-                  { icon: Cpu, title: 'E-Residency', asset: 'eResidency' as const, desc: 'Proposed: digital identity, online company formation and remote contract execution. It would convey no physical residence or voting rights.' },
+                  { icon: Cpu, title: 'e-Residency', asset: 'eResidency' as const, desc: 'Open to the public: membership of the State, with a card to sign in and access to e-Business. It is not citizenship, residence, a passport or tax residence.' },
                   { icon: Users, title: 'Lawful Residence', asset: 'residence' as const, desc: 'Proposed: a 5-year renewable permit to live, work and study in a future Aletheian territory, with access to healthcare and education.' },
                   { icon: Shield, title: 'Citizenship & Travel Document', asset: 'citizenship' as const, desc: 'Citizenship will be conferred only by birth or naturalisation, once Aletheia is established as a state, and sealed by the public Covenant Oath.' },
                 ].map(({ icon: Icon, title, asset, desc }) => (

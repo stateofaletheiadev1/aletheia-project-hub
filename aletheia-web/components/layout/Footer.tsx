@@ -13,6 +13,7 @@ import { StarOfTruth } from '@/components/brand/Logo';
 import { NationalFlag, StateEnsign } from '@/components/brand/Flags';
 
 import { STABLECHAIN } from '@/lib/stablechain';
+import { E_BUSINESS, E_RESIDENCY } from '@/lib/services';
 export function Footer() {
   const { t, tx } = useI18n();
   const pathname = usePathname();
@@ -119,7 +120,10 @@ export function Footer() {
                 <Link href="/registry" className="hover:text-gold transition-colors">{t("The Founding Register")}</Link>
               </li>
               <li>
-                <Link href="/e-residency" className="hover:text-gold transition-colors">{t("E-Residency (proposed)")}</Link>
+                <Link href={E_RESIDENCY.url} className="hover:text-gold transition-colors">{t("e-Residency: applications open")}</Link>
+              </li>
+              <li>
+                <Link href={E_BUSINESS.url} className="hover:text-gold transition-colors">{t("e-Business")}</Link>
               </li>
               <li>
                 <Link href="/design/travel-document" className="hover:text-gold transition-colors">{t("Travel Document Design")}</Link>

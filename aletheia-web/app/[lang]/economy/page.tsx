@@ -3,6 +3,7 @@
 import { useI18n } from '@/components/i18n/I18nProvider';
 import React from 'react';
 import Link from '@/components/i18n/Link';
+import { E_BUSINESS } from '@/lib/services';
 import Image from 'next/image';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { StarOfTruth } from '@/components/brand/Logo';
@@ -52,8 +53,8 @@ const REVENUE_STREAMS = [
   },
   {
     id: 'eresidency',
-    title: 'E-Residency Programme',
-    desc: 'Annual fees for digital residency, should the programme ever be offered.',
+    title: 'e-Residency Membership',
+    desc: 'Membership fees of e-Residency: €60 for the first 500 members, then €135.',
     amount: 'Proposed',
     icon: <Globe className="w-4 h-4 text-gold" />,
   },
@@ -320,7 +321,7 @@ export default function EconomyPage() {
                 ))}
               </div>
               <div className="flex gap-3 pt-2">
-                <Link href="/business" className="px-5 py-2.5 bg-navy text-parchment font-bold text-[12px] uppercase tracking-wider rounded-[3px] hover:bg-navy-deep transition-colors flex items-center gap-2 border border-gold/20 group">{t("Business Platform")}{' '}<ArrowRight className="w-3.5 h-3.5 text-gold group-hover:translate-x-0.5 transition-transform" />
+                <Link href={E_BUSINESS.url} className="px-5 py-2.5 bg-navy text-parchment font-bold text-[12px] uppercase tracking-wider rounded-[3px] hover:bg-navy-deep transition-colors flex items-center gap-2 border border-gold/20 group">{t("e-Business")}{' '}<ArrowRight className="w-3.5 h-3.5 text-gold group-hover:translate-x-0.5 transition-transform" />
                 </Link>
                 <Link href="/development#seastead" className="px-5 py-2.5 border border-navy/15 text-navy font-semibold text-[12px] uppercase tracking-wider rounded-[3px] hover:border-navy/30 hover:bg-navy/[0.03] transition-all">{t("The Seastead")}</Link>
               </div>

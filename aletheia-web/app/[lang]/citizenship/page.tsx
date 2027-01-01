@@ -3,6 +3,7 @@
 import { useI18n } from '@/components/i18n/I18nProvider';
 import React from 'react';
 import Link from '@/components/i18n/Link';
+import { E_RESIDENCY } from '@/lib/services';
 import Image from 'next/image';
 import { StarOfTruth } from '@/components/brand/Logo';
 import { StatusBadge } from '@/components/ui/StatusBadge';
@@ -92,7 +93,7 @@ export default function CitizenshipPage() {
               <h1 className="text-5xl sm:text-6xl lg:text-7xl font-extrabold tracking-tight leading-[1.04] text-parchment">{t("Membership by")}{' '}
                 <span className="text-gold-metallic">{t("covenant,")}</span>
                 <br />{t("not by accident of birth.")}</h1>
-              <p className="text-base sm:text-xl text-parchment/70 leading-relaxed font-light max-w-2xl">{t("Aletheian citizenship is proposed as a voluntary, bilateral covenant between the individual and the Sovereign Covenant State. Citizenship will be conferred only by birth or naturalisation, once Aletheia is established as a state. It is never sold, and no applications are accepted.")}</p>
+              <p className="text-base sm:text-xl text-parchment/70 leading-relaxed font-light max-w-2xl">{t("Aletheian citizenship is proposed as a voluntary, bilateral covenant between the individual and the Sovereign Covenant State. Citizenship will be conferred only by birth or naturalisation, once Aletheia is established as a state. It is never sold, and no citizenship applications are accepted.")}</p>
             </div>
 
             <div className="flex flex-wrap gap-4 pt-2">
@@ -265,7 +266,7 @@ export default function CitizenshipPage() {
               <h2 className="text-4xl sm:text-5xl font-bold tracking-tight text-navy leading-tight">{t("Want to take part now?")}{' '}
                 <span className="text-gold-metallic">{t("Join the founding community.")}</span>
               </h2>
-              <p className="text-navy/65 leading-relaxed text-base max-w-xl mx-auto">{t("Registering interest as a Founding Member is free and confers no status. It tells us you would like to follow and support the founding of Aletheia.")}</p>
+              <p className="text-navy/65 leading-relaxed text-base max-w-xl mx-auto">{t("Registering interest as a Founding Member is free and confers no status. e-Residency, membership of the State, is open to the public now; citizenship is not.")}</p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-4">
               <Link
@@ -275,6 +276,13 @@ export default function CitizenshipPage() {
                 <span>{t("Register interest as a Founding Member")}</span>
                 <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
               </Link>
+              <a
+                href={E_RESIDENCY.apply}
+                className="inline-flex items-center gap-2 px-6 py-4 text-[11px] font-bold uppercase tracking-wider text-navy border border-gold/60 rounded-sm hover:bg-gold/10 transition-all"
+              >
+                <span>{t("Apply for e-Residency")}</span>
+                <ArrowRight className="w-3.5 h-3.5 text-gold" />
+              </a>
               <Link
                 href="/design/travel-document"
                 className="inline-flex items-center gap-2 px-6 py-4 text-[11px] font-bold uppercase tracking-wider text-navy border border-navy/20 rounded-sm hover:border-gold/50 hover:bg-navy/5 transition-all"

@@ -77,7 +77,7 @@ export default function TreasuryPage() {
           <div className="bg-white p-6 border border-navy/15 rounded-sm space-y-3 hover:shadow-md transition-shadow">
             <Coins className="w-6 h-6 text-navy" />
             <h3 className="text-base font-bold text-navy">{t("2. Digital Registry Fees")}</h3>
-            <p className="text-xs text-navy/70 leading-relaxed">{t("Proposed fees for e-residency, company filings and ledger settlement, once Aletheia may lawfully charge them.")}</p>
+            <p className="text-xs text-navy/70 leading-relaxed">{t("e-Residency membership and e-Business filing fees, charged on those services, and proposed ledger settlement fees.")}</p>
           </div>
 
           <div className="bg-white p-6 border border-navy/15 rounded-sm space-y-3 hover:shadow-md transition-shadow">

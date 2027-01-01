@@ -2,6 +2,7 @@
 
 import { useI18n } from '@/components/i18n/I18nProvider';
 import Link from '@/components/i18n/Link';
+import { E_RESIDENCY } from '@/lib/services';
 import Image from 'next/image';
 import { HeroBackdrop } from '@/components/ui/HeroBackdrop';
 import { ArrowRight } from 'lucide-react';
@@ -12,10 +13,11 @@ import { ArrowRight } from 'lucide-react';
  */
 const COPY = {
   applications: {
-    eyebrow: 'Applications · Closed',
-    title: 'Aletheia does not accept applications.',
-    body: 'Aletheia is a new-country project in its founding phase. It does not accept applications for citizenship, residency or e-residency, and does not collect identity documents or payments. You can register interest as a Founding Member instead.',
+    eyebrow: 'Citizenship applications · Closed',
+    title: 'Citizenship applications are not open.',
+    body: 'In its founding phase Aletheia accepts no applications for citizenship or residence. e-Residency, membership of the State, is open to the public on its own website.',
     links: [
+      { label: 'Apply for e-Residency', href: E_RESIDENCY.apply },
       { label: 'Register interest as a Founding Member', href: '/founding-members' },
       { label: 'Status & Disclaimers', href: '/transparency' },
       { label: 'Contact', href: '/contact' },
@@ -24,8 +26,9 @@ const COPY = {
   portal: {
     eyebrow: 'Citizen Portal · Not yet open',
     title: 'The Citizen Portal is not open yet.',
-    body: 'No citizen or e-resident accounts have been issued, and applications are not accepted. Any opening of the portal will be announced in the Gazette.',
+    body: 'No citizen accounts have been issued. e-Residency members apply and sign in on the e-Residency website.',
     links: [
+      { label: 'e-Residency', href: E_RESIDENCY.url },
       { label: 'Founding Members', href: '/founding-members' },
       { label: 'Gazette', href: '/news' },
       { label: 'Contact', href: '/contact' },

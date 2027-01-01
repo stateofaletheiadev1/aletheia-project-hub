@@ -2,6 +2,7 @@
 
 import { useI18n } from '@/components/i18n/I18nProvider';
 import Link from '@/components/i18n/Link';
+import { E_RESIDENCY } from '@/lib/services';
 import { PageHero } from '@/components/ui/PageHero';
 import { ArrowRight, Mail, Plus } from 'lucide-react';
 
@@ -19,10 +20,10 @@ const FAQ: { group: string; items: { q: string; a: string; link?: { href: string
   {
     group: 'Membership & Citizenship',
     items: [
-      { q: 'Can I buy citizenship or a passport?', a: 'No. Aletheia does not sell citizenship, residency, passports or currency, and accepts no applications. Citizenship will be conferred only by birth or naturalisation, once Aletheia is established as a state. Anyone offering Aletheian citizenship or documents for money is not acting for Aletheia.', link: { href: '/founding-members', label: 'Become a founding member' } },
+      { q: 'Can I buy citizenship or a passport?', a: 'No. Aletheia does not sell citizenship, passports or currency, and accepts no citizenship applications. Citizenship will be conferred only by birth or naturalisation, once Aletheia is established as a state. e-Residency is a membership of the State, not citizenship or a passport. Anyone offering Aletheian citizenship or documents for money is not acting for Aletheia.', link: { href: '/founding-members', label: 'Become a founding member' } },
       { q: 'How can I take part now?', a: 'Register interest as a Founding Member. It is free, it confers no status or rights, and it tells us you would like to follow and support the founding of Aletheia.', link: { href: '/founding-members', label: 'Register interest' } },
       { q: 'How would naturalisation work?', a: 'As proposed in the draft Constitution: after five years of lawful, continuous residence in an Aletheian territory, residents proficient in English and one further official language, who have completed civic integration and hold a clean record, could apply, and would become citizens on swearing the Covenant Oath.', link: { href: '/citizenship', label: 'Proposed citizenship standards' } },
-      { q: 'What would the difference be between e-residency and residency?', a: 'E-residency is proposed as a digital status for founders and remote companies, conveying no right to live in Aletheia, no healthcare and no vote. Lawful residence would be a permit to live, work and study in an Aletheian territory. Neither is available today.', link: { href: '/e-residency', label: 'E-Residency (proposed)' } },
+      { q: 'What is the difference between e-Residency and residence?', a: 'e-Residency is a membership of the State, open to the public now. It gives a membership card to sign in, and access to e-Business for company registration. It gives no right to live, work or travel, no healthcare, no vote and no tax residence. Lawful residence would be a permit to live, work and study in an Aletheian territory, and is not available yet.', link: { href: E_RESIDENCY.url, label: 'Apply for e-Residency' } },
       { q: 'Is there an Aletheian passport?', a: 'No. There is a design concept for a future travel document. Aletheia issues no passports, and none will be issued unless it is established as a state and has the lawful authority to do so.', link: { href: '/design/travel-document', label: 'Travel document design concept' } },
     ],
   },

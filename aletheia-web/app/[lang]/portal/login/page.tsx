@@ -3,6 +3,7 @@
 import { useI18n } from '@/components/i18n/I18nProvider';
 import React, { useState, useEffect } from 'react';
 import Link from '@/components/i18n/Link';
+import { E_RESIDENCY } from '@/lib/services';
 import { useRouter } from '@/lib/i18n/navigation';
 import { StarOfTruth } from '@/components/brand/Logo';
 import {
@@ -296,9 +297,9 @@ export default function CitizenPortalLoginPage() {
 
           {/* New user / return link */}
           <div className="flex items-center justify-between mt-6 pt-5" style={{ borderTop: '1px solid rgba(21,41,74,0.08)' }}>
-            <Link href="/e-residency" className="text-[11px] font-bold transition-colors" style={{ color: 'rgba(21,41,74,0.40)' }}
+            <Link href={E_RESIDENCY.apply} className="text-[11px] font-bold transition-colors" style={{ color: 'rgba(21,41,74,0.40)' }}
               onMouseEnter={e => { (e.target as HTMLElement).style.color = '#C49A4E'; }}
-              onMouseLeave={e => { (e.target as HTMLElement).style.color = 'rgba(21,41,74,0.40)'; }}>{t("Apply for E-Residency →")}</Link>
+              onMouseLeave={e => { (e.target as HTMLElement).style.color = 'rgba(21,41,74,0.40)'; }}>{t("Apply for e-Residency →")}</Link>
             <Link href="/" className="text-[11px] font-semibold transition-colors" style={{ color: 'rgba(21,41,74,0.40)' }}
               onMouseEnter={e => { (e.target as HTMLElement).style.color = '#15294A'; }}
               onMouseLeave={e => { (e.target as HTMLElement).style.color = 'rgba(21,41,74,0.40)'; }}>{t("← Back to Home")}</Link>

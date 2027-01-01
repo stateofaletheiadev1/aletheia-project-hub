@@ -27,7 +27,7 @@ const NAV_LABELS: Record<string, string> = {
   'Aletheia':       'Aletheia',
   'Government':     'Government',
   'Citizenship':    'Citizenship',
-  'E-Residency':    'E-Residency',
+  'e-Residency':    'e-Residency',
   'Immigration':    'Immigration',
   'Development':    'Development',
   'Economy':        'Economy',

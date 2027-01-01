@@ -2,6 +2,7 @@
 
 import { useI18n } from '@/components/i18n/I18nProvider';
 import Link from '@/components/i18n/Link';
+import { E_RESIDENCY } from '@/lib/services';
 import Image from 'next/image';
 import { HeroBackdrop } from '@/components/ui/HeroBackdrop';
 import { ArrowRight, Compass } from 'lucide-react';
@@ -9,7 +10,7 @@ import { ArrowRight, Compass } from 'lucide-react';
 const DESTINATIONS = [
   { label: 'The Constitution', href: '/constitution' },
   { label: 'Citizenship', href: '/citizenship' },
-  { label: 'E-Residency', href: '/e-residency' },
+  { label: 'e-Residency', href: E_RESIDENCY.url },
   { label: 'Gazette', href: '/news' },
   { label: 'Government', href: '/government' },
   { label: 'Contact', href: '/contact' },

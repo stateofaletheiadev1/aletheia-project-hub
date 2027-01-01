@@ -37,6 +37,12 @@ const nextConfig = {
       { source: '/host-nations', destination: '/development', permanent: true },
       { source: '/:lang(en|de|nl|sr|it)/host-nations', destination: '/:lang/development', permanent: true },
       { source: '/:lang(en|de|nl|sr|it)/passport', destination: '/:lang/design/travel-document', permanent: true },
+      // e-Residency and e-Business are their own applications (lib/services.ts); this site
+      // links to them and keeps no pages of its own for them.
+      { source: '/e-residency', destination: 'https://e-residency.stateofaletheia.org', permanent: true },
+      { source: '/:lang(en|de|nl|sr|it)/e-residency', destination: 'https://e-residency.stateofaletheia.org', permanent: true },
+      { source: '/business', destination: 'https://e-business.stateofaletheia.org', permanent: true },
+      { source: '/:lang(en|de|nl|sr|it)/business', destination: 'https://e-business.stateofaletheia.org', permanent: true },
       // The ledger was named AletheiaChain (formerly StableChain).
       { source: '/stablechain', destination: '/aletheiachain', permanent: true },
       { source: '/:lang(en|de|nl|sr|it)/stablechain', destination: '/:lang/aletheiachain', permanent: true },

@@ -3,6 +3,7 @@
 import { useI18n } from '@/components/i18n/I18nProvider';
 import React, { useState } from 'react';
 import Link from '@/components/i18n/Link';
+import { E_RESIDENCY } from '@/lib/services';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { ShieldMark } from '@/components/brand/Logo';
 import {
@@ -57,19 +58,19 @@ const MINISTRIES: Ministry[] = [
   {
     id: 'digital-state',
     name: 'Ministry of Digital State & Registries',
-    portfolio: 'AletheiaChain, Digital ID & E-Residency',
+    portfolio: 'AletheiaChain, Digital ID & e-Residency',
     mandate: 'Would run the State’s validators, supervise the identity registry, coordinate e-residency and keep civil records. Today AletheiaChain runs as Mainnet Beta.',
     responsibilities: [
       'AletheiaChain node governance and validator uptime',
       'National Identity Registry',
-      'E-Residency digital incorporation rail',
+      'e-Residency membership and e-Business company registration',
       'Data sovereignty and public API infrastructure',
     ],
     legalBasis: 'Draft Constitution Art. 185, 196–202; AletheiaChain Governance Act',
     status: 'Planned',
     icon: <Cpu className="w-5 h-5 text-gold" />,
-    serviceHref: '/e-residency',
-    serviceName: 'E-Residency (proposed)',
+    serviceHref: E_RESIDENCY.url,
+    serviceName: 'e-Residency',
   },
   {
     id: 'security',

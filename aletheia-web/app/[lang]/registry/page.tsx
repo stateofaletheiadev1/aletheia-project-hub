@@ -2,6 +2,7 @@
 
 import { useI18n } from '@/components/i18n/I18nProvider';
 import Link from '@/components/i18n/Link';
+import { E_RESIDENCY } from '@/lib/services';
 import { PageHero } from '@/components/ui/PageHero';
 import { CountUp } from '@/components/ui/CountUp';
 import { ArrowRight, Building2, Landmark, Users, FileCheck2, KeyRound, EyeOff } from 'lucide-react';
@@ -21,7 +22,7 @@ export default function RegistryPage() {
         eyebrow="The Founding Register"
         image="paperwork"
         title={<>{t("The register,")}{' '}<span className="text-gold-metallic">{t("as it stands.")}</span></>}
-        lead="Aletheia accepts no applications in its founding phase, so the register holds no citizens, e-residents or companies. When it opens, every count will be published here."
+        lead="Aletheia accepts no citizenship applications in its founding phase, so the register holds no citizens. e-Residency is open to the public and keeps its own register of members; e-Business will register members' companies."
       >
         <Link href="/founding-members" className="btn-sovereign-gold px-7 py-3.5 rounded-sm text-sm flex items-center gap-2 group">{t("Register interest as a Founding Member")}{' '}<ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
         </Link>
@@ -33,12 +34,12 @@ export default function RegistryPage() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 sm:grid-cols-3 sm:divide-x divide-gold/15">
           {[
             { icon: Landmark, label: 'Citizens', sub: 'Citizenship only by birth or naturalisation, once Aletheia is established as a state' },
-            { icon: Users, label: 'E-residents', sub: 'E-residency is proposed; no applications are accepted' },
-            { icon: Building2, label: 'Registered companies', sub: 'Incorporation is proposed; nothing is registered' },
-          ].map(({ icon: Icon, label, sub }) => (
+            { icon: Users, label: 'e-Residency members', sub: 'Applications are open; members are recorded by e-Residency', open: true },
+            { icon: Building2, label: 'Registered companies', sub: 'Registered through e-Business, for active e-Residency members' },
+          ].map(({ icon: Icon, label, sub, open }: { icon: typeof Users; label: string; sub: string; open?: boolean }) => (
             <div key={label} className="py-8 px-6 text-center space-y-2">
               <Icon className="w-5 h-5 text-gold mx-auto" aria-hidden="true" />
-              <div className="big-stat-value"><CountUp value={0} /></div>
+              <div className="big-stat-value">{open ? <a href={E_RESIDENCY.url} className="hover:text-gold transition-colors">{t("Open")}</a> : <CountUp value={0} />}</div>
               <div className="text-xs font-semibold text-parchment/90">{tx(label)}</div>
               <div className="text-[11px] text-parchment/45 max-w-[16rem] mx-auto">{tx(sub)}</div>
             </div>

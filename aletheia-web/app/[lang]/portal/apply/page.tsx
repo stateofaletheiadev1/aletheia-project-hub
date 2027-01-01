@@ -5,6 +5,7 @@ import React, { useState, useSyncExternalStore } from 'react';
 
 import { useToast } from '@/components/ui/Toast';
 import Link from '@/components/i18n/Link';
+import { E_RESIDENCY } from '@/lib/services';
 import { PortalShell } from '@/components/layout/PortalShell';
 import { StarOfTruth } from '@/components/brand/Logo';
 import { api, reload, useApi } from '@/lib/client/api';
@@ -119,6 +120,23 @@ export default function ApplicationWizardPage() {
     }
     setBusy(false);
   };
+
+  // e-Residency is its own application (lib/services.ts): nobody applies for it on this site.
+  if (route === 'e-residency') {
+    return (
+      <PortalShell>
+        <div className="p-6 lg:p-8">
+          <div className="max-w-xl p-6 rounded-sm bg-white border border-navy/10 space-y-4">
+            <h1 className="text-xl font-bold text-navy">{t("e-Residency has its own website")}</h1>
+            <p className="text-sm text-navy/70 leading-relaxed">{t("e-Residency, membership of the State, is open to the public. Applications are made, paid for and followed on the e-Residency website.")}</p>
+            <a href={E_RESIDENCY.apply} className="inline-flex items-center gap-2 px-5 py-2.5 bg-navy text-parchment text-xs font-semibold rounded-sm hover:bg-navy-deep transition-colors">
+              {t("Apply for e-Residency")} <ArrowRight className="w-3.5 h-3.5 text-gold" />
+            </a>
+          </div>
+        </div>
+      </PortalShell>
+    );
+  }
 
   return (
     <PortalShell>
