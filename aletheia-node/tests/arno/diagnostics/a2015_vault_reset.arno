@@ -1,0 +1,26 @@
+// A2015: writing 'Vault.Empty' over a vault would strand the coins in it.
+contract Box {
+    version 0.1;
+    uses Auth, Coins;
+
+    private Vault of AEY safe;
+
+    constructor(Signer caller) changes storage {
+        safe = Vault.Empty;
+    }
+
+    public function save(Signer caller, Coins of AEY money)
+        changes storage, receives coins
+    {
+        safe.deposit(move money);
+    }
+
+    public function reset(Signer caller) changes storage {
+        clear();
+        safe = Vault.Empty;
+    }
+
+    private function clear() changes storage {
+        safe = Vault.Empty;
+    }
+}

@@ -18,6 +18,7 @@ pub mod package;
 pub mod signature;
 pub mod trap;
 pub mod value;
+pub mod vaults;
 pub mod verifier;
 pub mod wire;
 pub mod worker;
@@ -29,6 +30,7 @@ pub use opcode::{HostFn, Instr, Op};
 pub use package::{CallSig, Constant, FunctionDef, Package, TypeDef};
 pub use trap::Trap;
 pub use value::Value;
+pub use vaults::vaults_start_empty;
 pub use verifier::{verify, verify_bytes, verify_bytes_with, verify_with};
 
 /// The BLAKE3 derive-key context of `hashOf` (ADR-080). Off-chain signers reproduce a

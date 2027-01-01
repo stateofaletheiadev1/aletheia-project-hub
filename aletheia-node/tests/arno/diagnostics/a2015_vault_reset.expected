@@ -1,0 +1,2 @@
+a2015_vault_reset.arno(20,16): error A2015: 'Vault.Empty' is only for the constructor. Here it would lose the coins in 'safe'. To take them out, use 'safe.withdrawAll'.
+a2015_vault_reset.arno(24,16): error A2015: 'Vault.Empty' is only for the constructor. Here it would lose the coins in 'safe'. To take them out, use 'safe.withdrawAll'.

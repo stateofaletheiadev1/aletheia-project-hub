@@ -1,0 +1,2 @@
+a2016_vault_already_filled.arno(11,22): error A2016: 'second' may already hold coins here, and 'Vault.Empty' would lose them. Set it once, before anything is paid in.
+a2016_vault_already_filled.arno(14,17): error A2016: 'first' may already hold coins here, and 'Vault.Empty' would lose them. Set it once, before anything is paid in.

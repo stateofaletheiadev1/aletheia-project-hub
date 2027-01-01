@@ -152,6 +152,51 @@ async fn a_compiled_contract_deploys_and_is_called_through_the_cli() {
         "{err}"
     );
 
+    // So is one that could empty a vault of its coins (ADR-084). The compiler refuses the
+    // source, so the reset is written into the compiled package.
+    let mut reset = aletheia_vm::Package::from_bytes(
+        &aletheia_arno::compile(&aletheia_arno::SourceFile::new(
+            "Reset.arno",
+            "contract Reset { version 0.1; uses Auth, Coins; private Vault of AEY safe; private UInt64 n;
+            constructor(Signer caller) changes storage { safe = Vault.Empty; }
+            public function f(Signer caller) changes storage { n = 1; } }",
+        ))
+        .expect("the contract compiles"),
+    )
+    .unwrap();
+    let store = aletheia_vm::Instr::abx(aletheia_vm::Op::SStore, 0, 0).encode()[3];
+    let at = reset
+        .code
+        .iter()
+        .skip(3)
+        .step_by(4)
+        .position(|op| *op == store)
+        .unwrap()
+        * 4;
+    reset.code[at..at + 4]
+        .copy_from_slice(&aletheia_vm::Instr::abx(aletheia_vm::Op::VEmpty, 0, 0).encode());
+    let reset_path = dir.join("Reset.arnobc");
+    std::fs::write(&reset_path, reset.to_bytes()).unwrap();
+    let reset_path = reset_path.to_str().unwrap().to_owned();
+    let (ok, _, err) = run(
+        rpc,
+        &password,
+        &[
+            "contract",
+            "deploy",
+            "--keystore",
+            &k,
+            "--package",
+            &reset_path,
+            "--yes",
+        ],
+    )
+    .await;
+    assert!(
+        !ok && err.contains("'safe' is set to empty outside the constructor"),
+        "{err}"
+    );
+
     // A format-2 package (Arno 0.2) passes the CLI's own check; this chain runs protocol
     // version 1, so the simulation refuses it and nothing is signed.
     let v2 = aletheia_arno::compile(&aletheia_arno::SourceFile::new(

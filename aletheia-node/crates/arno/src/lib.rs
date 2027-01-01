@@ -30,6 +30,7 @@ pub mod linear;
 pub mod parser;
 pub mod source;
 pub mod types;
+pub mod vaults;
 
 pub use diagnostics::{Diagnostic, Diagnostics, Severity};
 pub use source::{SourceFile, Span};
@@ -53,6 +54,7 @@ pub fn check_source(file: &SourceFile) -> (Option<hir::Program>, Vec<Diagnostic>
     if let Some(program) = &program {
         linear::check(program, file, &mut diagnostics);
         effects::check(program, &mut diagnostics);
+        vaults::check(program, &mut diagnostics);
     }
     let program = program.filter(|_| !diagnostics.has_errors());
     (program, diagnostics.into_sorted())
@@ -88,7 +90,9 @@ pub fn compile(file: &SourceFile) -> Result<Vec<u8>, Vec<Diagnostic>> {
         }
         return Err(diagnostics.into_sorted());
     };
-    if let Err(error) = aletheia_vm::verify_with(&package, aletheia_vm::package::LATEST_FORMAT) {
+    if let Err(error) = aletheia_vm::verify_with(&package, aletheia_vm::package::LATEST_FORMAT)
+        .and_then(|()| aletheia_vm::vaults_start_empty(&package))
+    {
         diagnostics.error(
             "A9001",
             Span::default(),

@@ -116,6 +116,7 @@ pub(crate) fn package(
     // Any format this VM reads: whether the chain's protocol version accepts the format is the
     // chain's answer, which the simulation before signing reports.
     let verified = aletheia_vm::verify_bytes_with(&bytes, aletheia_vm::package::LATEST_FORMAT)
+        .and_then(|p| aletheia_vm::vaults_start_empty(&p).map(|()| p))
         .map_err(|e| {
             fail(format!(
                 "{} is not a package the chain accepts: {}",

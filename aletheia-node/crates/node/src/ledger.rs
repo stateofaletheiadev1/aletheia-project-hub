@@ -106,6 +106,19 @@ fn refuse_wide_constants(
     Ok(())
 }
 
+/// Admission policy under every protocol version (ADR-084), not a consensus rule: this node
+/// admits no deploy of a package that could set a vault to empty while it holds coins, and
+/// therefore never proposes one. Blocks holding one stay valid, and calls to contracts already
+/// on chain are admitted: they may be the only way to take coins out of their other vaults.
+fn refuse_vault_resets(payload: &aletheia_core::Payload) -> Result<(), AletheiaError> {
+    let aletheia_core::Payload::ContractDeploy(deploy) = payload else {
+        return Ok(());
+    };
+    // A package that does not decode is left to the verifier.
+    aletheia_vm::Package::from_bytes(&deploy.package)
+        .map_or(Ok(()), |package| aletheia_vm::vaults_start_empty(&package))
+}
+
 fn account_key(
     address: &aletheia_core::Address,
     height: Height,
@@ -1366,6 +1379,7 @@ impl<S: KvStore> Ledger<S> {
         if entry.protocol_version < WIDE_CONSTANTS_VERSION {
             refuse_wide_constants(&records, &view, &body.payload)?;
         }
+        refuse_vault_resets(&body.payload)?;
         let next_nonce = records
             .account(&view, &body.sender)?
             .map_or(0, |account| account.next_nonce);
@@ -1991,12 +2005,13 @@ impl<S: KvStore> crate::bootstrap::History for Ledger<S> {
 
 #[cfg(test)]
 mod tests {
-    use super::refuse_wide_constants;
+    use super::{Ledger, refuse_vault_resets, refuse_wide_constants};
     use aletheia_core::monetary::{ContractCall, ContractDeploy};
     use aletheia_core::{ErrorCode, Payload};
     use aletheia_execution::ReceiptStatus;
+    use aletheia_storage::MemoryKvStore;
     use aletheia_test_harness::{Devnet, ONE_AEY, ONE_ALNT};
-    use aletheia_vm::{Constant, Package};
+    use aletheia_vm::{Constant, Instr, Op, Package};
 
     const SOURCE: &str = "contract P { version 0.1;
 uses Auth;
@@ -2048,6 +2063,72 @@ private UInt128 v;
         assert_eq!(executed.receipts[0].status, ReceiptStatus::Success);
         let code_hash = Package::from_bytes(&bytes).unwrap().code_hash();
         aletheia_crypto::address::contract_account(&net.network, &net.address(0), nonce, &code_hash)
+    }
+
+    /// The compiler refuses the source, so the package is compiled without the reset and the
+    /// reset is then written over an instruction, as a hand-built package would hold it.
+    fn vault_package(reset: bool) -> Vec<u8> {
+        let source = "contract V { version 0.1;
+uses Auth, Coins;
+private Vault of AEY safe;
+private UInt64 n;
+        constructor(Signer caller) changes storage { safe = Vault.Empty; }
+        public function F(Signer caller) changes storage { n = 1; }
+}";
+        let file = aletheia_arno::SourceFile::new("v.arno", source);
+        let mut p = Package::from_bytes(&aletheia_arno::compile(&file).unwrap()).unwrap();
+        if reset {
+            let store = p
+                .code
+                .chunks_exact_mut(4)
+                .find(|w| Instr::decode((&**w).try_into().unwrap()).unwrap().op == Op::SStore)
+                .unwrap();
+            store.copy_from_slice(&Instr::abx(Op::VEmpty, 0, 0).encode());
+        }
+        p.to_bytes()
+    }
+
+    #[test]
+    fn no_contract_that_resets_a_vault_is_admitted_but_one_on_chain_still_runs() {
+        let bad = vault_package(true);
+        let refused = refuse_vault_resets(&deploy(bad.clone())).unwrap_err();
+        assert_eq!(refused.code(), ErrorCode::VmVerifyFailed);
+        assert!(!refused.is_fail_stop());
+        assert!(refuse_vault_resets(&deploy(vault_package(false))).is_ok());
+        assert!(refuse_vault_resets(&deploy(vec![1, 2, 3])).is_ok());
+        let mut net = Devnet::new(2, 100 * ONE_AEY, 1_000_000_000 * ONE_ALNT);
+        let dir = std::env::temp_dir().join(format!("aletheia-vaults-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = std::sync::Arc::new(MemoryKvStore::new());
+        let ledger = Ledger::init(&dir, &net.genesis, store).unwrap();
+        let admit = |package: Vec<u8>| {
+            let mut body = net.body(0, 0, deploy(package));
+            body.fee.eu_limit = 20_000_000;
+            body.fee.max_fee = 20_000_000;
+            ledger
+                .admit(&aletheia_core::AceEncode::to_ace_bytes(&net.sign(0, body)))
+                .map(|_| ())
+        };
+        assert!(admit(vault_package(false)).is_ok());
+        let refused = admit(bad.clone()).unwrap_err();
+        assert_eq!(refused.code(), ErrorCode::VmVerifyFailed);
+        assert!(
+            refused.detail().contains("outside the constructor"),
+            "{refused}"
+        );
+        drop(ledger);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Blocks are judged as before: one holding such a deploy is valid, and the contract is
+        // callable afterwards.
+        let at = deployed(&mut net, bad);
+        assert!(refuse_vault_resets(&call(at)).is_ok());
+        let mut body = net.body(0, net.next_nonce(0), call(at));
+        body.fee.eu_limit = 20_000_000;
+        body.fee.max_fee = 20_000_000;
+        let tx = net.sign(0, body);
+        let (_, executed) = net.produce(vec![tx]).unwrap();
+        assert_eq!(executed.receipts[0].status, ReceiptStatus::Success);
     }
 
     #[test]

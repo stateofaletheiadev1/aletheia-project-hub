@@ -117,6 +117,10 @@ fn inspect(path: &Path) -> ExitCode {
             return ExitCode::from(EXIT_ERRORS);
         }
     };
+    // Still described: a contract already on chain may break this rule (ADR-084).
+    if let Err(e) = aletheia_vm::vaults_start_empty(&package) {
+        err(&format!("{}: warning: {}\n", path.display(), e.detail()));
+    }
     let name = |index: u16| package.text(index).unwrap_or("?").to_owned();
     let mut text = format!(
         "contract   {}\narno       {}.{}\ncompiler   {}\ncode hash  {}\nsource     {}\ncode       {} bytes\n",

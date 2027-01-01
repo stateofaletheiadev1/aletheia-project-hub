@@ -1,0 +1,21 @@
+// A2016: in the constructor too, a vault is set up before anything is paid in.
+contract Gift {
+    version 0.1;
+    uses Auth, Coins;
+
+    private Vault of AEY first, second, third;
+
+    constructor(Signer caller, Coins of AEY money) changes storage, receives coins {
+        first = Vault.Empty;
+        for i from 1 to 2 {
+            second = Vault.Empty;
+        }
+        keep(move money);
+        first = Vault.Empty;
+        third = Vault.Empty;
+    }
+
+    private function keep(Coins of AEY money) changes storage, receives coins {
+        first.deposit(move money);
+    }
+}
