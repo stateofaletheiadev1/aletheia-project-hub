@@ -192,7 +192,7 @@ export const PARTS_XII_XV: PartSource[] = [
   },
   {
     numeral: 'XV',
-    title: 'Immigration, Residence and E-Residency',
+    title: 'Immigration, Residence and e-Residency',
     chapters: [
       chapter(
         'Entry and Residence',
@@ -219,11 +219,12 @@ export const PARTS_XII_XV: PartSource[] = [
       ),
       chapter(
         'Digital Status',
-        art('e-residency', 'E-Residency', [
-          'The State may confer e-residency upon applicants who pass identity verification and background checks in accordance with law.',
-          'E-residency confers a digital legal identity, the capacity to establish and administer undertakings registered in Aletheia, and access to the public digital services specified by law.',
-          'E-residency does not confer citizenship, physical residence, a right of entry into the national territory or the right to vote. It is not a step towards citizenship and shall not be counted as residence for naturalisation.',
-          'E-residency may be refused, suspended or withdrawn only under law, by a reasoned decision subject to appeal.',
+        art('e-residency', 'e-Residency', [
+          'e-Residency is membership of the Sovereign Covenant State and is open to the public. It is conferred on applicants who meet the criteria published by law, after a person has reviewed each application.',
+          'Membership confers an account, a membership card and, while the member is active, access to e-Business, through which companies are registered with an external authority chosen by the State and not under Aletheian law.',
+          'e-Residency is not citizenship or nationality, a passport, a visa or a government identity document. It confers no right of entry into the national territory or any other country, no right to reside, work or vote, and no residence for tax purposes. It is not a step towards citizenship and shall not be counted as residence for naturalisation.',
+          'The membership fee and the terms of its refund shall be published before an application is made, and an applicant who is refused shall be refunded in full.',
+          'e-Residency may be refused, suspended or withdrawn only under law, by a reasoned decision subject to appeal.',
         ]),
         art('digital-identity', 'Digital Identity and Fraud Prevention', [
           'The State may issue digital identity credentials to citizens, residents and e-residents in accordance with law.',

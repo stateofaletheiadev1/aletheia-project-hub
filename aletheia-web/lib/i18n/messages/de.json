@@ -485,7 +485,6 @@
   "Article": "Artikel",
   "Article 1 § 1": "Artikel 1 § 1",
   "Article 1: Nature of the Sovereign Covenant State": "Artikel 1: Wesen des Souveränen Bundesstaates",
-  "Article 185: E-Residency": "Artikel 185: E-Residency",
   "Article 188: The Aletheian Defence & Security Service": "Artikel 188: Der Aletheische Verteidigungs- und Sicherheitsdienst",
   "Article 196: Aletheian Cybersecurity Department": "Artikel 196: Aletheische Abteilung für Cybersicherheit",
   "Article 41: Citizenship and its Foundations": "Artikel 41: Staatsbürgerschaft und ihre Grundlagen",
@@ -2125,7 +2124,6 @@
   "Proposed digital access for global entrepreneurs and remote companies": "Vorgeschlagener digitaler Zugang für Unternehmer weltweit und Remote-Unternehmen",
   "Proposed digital access for global founders": "Vorgeschlagener digitaler Zugang für Gründer weltweit",
   "Proposed digital clearance for visits, conferences and business meetings in a future Aletheian territory.": "Vorgeschlagene digitale Freigabe für Besuche, Konferenzen und Geschäftstreffen in einem künftigen aletheischen Gebiet.",
-  "Proposed digital identity and commercial standing; not citizenship.": "Vorgeschlagene digitale Identität und geschäftliche Stellung; keine Staatsbürgerschaft.",
   "Proposed Directorates": "Vorgeschlagene Direktionen",
   "Proposed Entities": "Vorgeschlagene Rechtsformen",
   "Proposed Features:": "Vorgeschlagene Merkmale:",
@@ -2628,7 +2626,6 @@
   "The Coast Guard Directorate is statutorily bound to render immediate maritime humanitarian assistance to any vessel in distress regardless of flag or nationality.": "Die Küstenwachdirektion ist gesetzlich verpflichtet, jedem Schiff in Seenot unabhängig von Flagge oder Nationalität sofortige humanitäre Hilfe auf See zu leisten.",
   "The coat of arms, Star of Truth, national flag, state ensign and heraldic standards of Aletheia.": "Das Wappen, der Stern der Wahrheit, die Nationalflagge, die Staatsflagge und die heraldischen Standards von Aletheia.",
   "The complete draft Constitution of Aletheia: Preamble, 23 Parts, 236 Articles and 10 Schedules, searchable and downloadable. A proposal without legal force.": "Der vollständige Verfassungsentwurf Aletheias: Präambel, 23 Teile, 236 Artikel und 10 Anhänge, durchsuchbar und herunterladbar. Ein Vorschlag ohne Rechtskraft.",
-  "The complete draft Constitution, edition 2026.5: a Preamble, twenty-three Parts and ten Schedules, published for consultation. No legal force.": "Der vollständige Verfassungsentwurf, Ausgabe 2026.5: eine Präambel, dreiundzwanzig Teile und zehn Anhänge, zur Konsultation veröffentlicht. Keine Rechtskraft.",
   "The Complete Series": "Die vollständige Serie",
   "The concentric capital.": "Die konzentrische Hauptstadt.",
   "The concentric hexagonal masterplan of Antioch with the Aletheian Covenant State Seal and the Open Public Ledger.": "Der konzentrische sechseckige Masterplan von Antioch mit dem Staatssiegel des Aletheischen Covenant und dem offenen öffentlichen Register.",
@@ -3173,5 +3170,8 @@
   "The membership fee and the refund terms are published before a person applies. The fee covers the review, the membership card and its delivery. The final amount, including any tax, is shown before payment, and no applicant pays an amount they have not accepted. An applicant who is refused is refunded in full, in the way they paid.": "Die Mitgliedsgebühr und die Erstattungsbedingungen werden veröffentlicht, bevor jemand einen Antrag stellt. Die Gebühr deckt die Prüfung, die Mitgliedskarte und ihre Zustellung. Der Endbetrag einschließlich etwaiger Steuern wird vor der Zahlung angezeigt, und niemand zahlt einen Betrag, dem er nicht zugestimmt hat. Wer abgelehnt wird, erhält den vollen Betrag auf dem Zahlungsweg zurück.",
   "What Membership Is Not": "Was die Mitgliedschaft nicht ist",
   "Who May Apply": "Wer sich bewerben kann",
-  "Would establish e-Residency, membership of the State open to the public: who may apply, review and refunds, the membership card and access to e-Business. It confers no citizenship, residence, travel right or tax residence.": "Würde e-Residency einrichten, die öffentlich zugängliche Mitgliedschaft im Staat: wer sich bewerben kann, Prüfung und Erstattungen, die Mitgliedskarte und der Zugang zu e-Business. Sie verleiht keine Staatsbürgerschaft, keinen Aufenthalt, kein Reiserecht und keinen steuerlichen Wohnsitz."
+  "Would establish e-Residency, membership of the State open to the public: who may apply, review and refunds, the membership card and access to e-Business. It confers no citizenship, residence, travel right or tax residence.": "Würde e-Residency einrichten, die öffentlich zugängliche Mitgliedschaft im Staat: wer sich bewerben kann, Prüfung und Erstattungen, die Mitgliedskarte und der Zugang zu e-Business. Sie verleiht keine Staatsbürgerschaft, keinen Aufenthalt, kein Reiserecht und keinen steuerlichen Wohnsitz.",
+  "The complete draft Constitution, edition 2027.1: a Preamble, twenty-three Parts and ten Schedules, published for consultation. No legal force.": "Der vollständige Verfassungsentwurf, Ausgabe 2027.1: eine Präambel, dreiundzwanzig Teile und zehn Anhänge, zur Konsultation veröffentlicht. Keine Rechtskraft.",
+  "Article 185: e-Residency": "Artikel 185: e-Residency",
+  "Membership of the State, open to the public; not citizenship, residence or tax residence.": "Mitgliedschaft im Staat, öffentlich zugänglich; keine Staatsbürgerschaft, kein Aufenthalt und kein steuerlicher Wohnsitz."
 }

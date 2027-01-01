@@ -13,14 +13,19 @@ import { SCHEDULES } from './text/schedules';
  */
 
 export const EDITION = {
-  code: 'CONST-2026-05',
-  edition: '2026.5',
+  code: 'CONST-2027-01',
+  edition: '2027.1',
   status: 'Draft for consultation',
-  date: '2026-10-21',
+  date: '2027-01-01',
   summary: 'The complete text: a Preamble, twenty-three Parts and ten Schedules.',
 };
 
 export const CHANGELOG: { edition: string; date: string; summary: string }[] = [
+  {
+    edition: '2027.1',
+    date: '2027-01-01',
+    summary: 'The Article on e-Residency now describes it as membership of the State, open to the public: conferred after a person reviews each application, with a membership card and access to e-Business, through which companies are registered with an external authority and not under Aletheian law. It confers no citizenship, right of entry, residence, work or vote, and no tax residence; its fee and refund terms are published in advance, with a full refund on refusal.',
+  },
   {
     edition: '2026.5',
     date: '2026-10-21',
