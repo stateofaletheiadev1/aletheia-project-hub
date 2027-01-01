@@ -69,12 +69,12 @@ export const STATUTES: StatuteMeta[] = [
   {
     slug: 'e-residency-act',
     code: 'ACT-2026-05',
-    title: 'Digital E-Residency & Virtual Jurisdiction Act',
+    title: 'e-Residency Membership Act',
     article: 'Constitution Article 185',
-    date: '2026-02-22',
-    hash: '55902148ea20914801fa8892ca3401ef6291a0123ca78091ecb87201948ba209',
-    summary: 'Would define the rights of digital identity holders, online incorporation and legal standing, and exclude physical residence.',
-    pages: 24,
+    date: '2027-01-01',
+    hash: '605038df3d444657cdfc7f71ab5e5847edd615eb890ec87bc7bec62cd90906e1',
+    summary: 'Would establish e-Residency, membership of the State open to the public: who may apply, review and refunds, the membership card and access to e-Business. It confers no citizenship, residence, travel right or tax residence.',
+    pages: 8,
   },
   {
     slug: 'monetary-act',

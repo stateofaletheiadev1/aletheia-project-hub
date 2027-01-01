@@ -82,17 +82,24 @@ export const STATUTE_DATABASE: Record<string, StatuteDetail> = {
   'e-residency-act': {
     slug: 'e-residency-act',
     code: 'ACT-2026-05',
-    title: 'Digital E-Residency & Virtual Jurisdiction Act',
+    title: 'e-Residency Membership Act',
     article: 'Constitution Article 185',
-    date: '2026-02-22',
-    hash: '0b8b55989f1bad1fd64735d3603d8627212b6528bb88f5952f8e24570c6d9582',
-    preamble: 'An Act establishing the digital identity framework of the Sovereign Covenant State, empowering international entrepreneurs to form companies, execute contracts, and utilize state settlement rails.',
+    date: '2027-01-01',
+    // SHA-256 of the canonical JSON of code, title, article, date, preamble, sections and
+    // signatory, in that order (UTF-8, no spaces). Recompute it whenever the text changes.
+    hash: '605038df3d444657cdfc7f71ab5e5847edd615eb890ec87bc7bec62cd90906e1',
+    preamble: 'An Act establishing e-Residency, membership of the Sovereign Covenant State open to the public: who may apply, how an application is decided, what membership gives and what it does not, and how a member\'s payments and personal data are handled.',
     sections: [
-      { number: 'Section 1', heading: 'Digital Identity Inscription', text: 'E-Residency is a cryptographic digital identity conferring legal capacity to sign contracts and form commercial entities under Aletheian jurisdiction.' },
-      { number: 'Section 2', heading: 'Physical Rights Exclusion', text: 'E-Residency expressly conveys no right to enter, physically reside, work as an employee, or claim citizenship or travel documents of the Sovereign Covenant State.' },
-      { number: 'Section 3', heading: 'Tax Neutrality', text: 'E-residents operating foreign-sourced digital businesses through an Aletheian corporate vehicle are subject to zero personal income tax in Aletheia.' },
+      { number: 'Section 1', heading: 'Nature of e-Residency', text: 'e-Residency is membership of the Sovereign Covenant State. A member holds an account, a membership card and, while active, access to e-Business.' },
+      { number: 'Section 2', heading: 'What Membership Is Not', text: 'Membership is not citizenship or nationality, and not a passport, visa or government identity document. It confers no right to enter, live, work or travel in any country, and does not make anyone resident for tax purposes. It changes no member\'s citizenship, nationality or tax residence.' },
+      { number: 'Section 3', heading: 'Who May Apply', text: 'Membership is open to adults of 18 years and over with at least three years of experience in their field, who show who they are, where they live and what they do.' },
+      { number: 'Section 4', heading: 'Application and Review', text: 'A person applies online through the e-Residency service, and review begins once the published fee is paid. A person reviews every application. Missing information is asked for, and a refusal is always given with its reason.' },
+      { number: 'Section 5', heading: 'Fees and Refunds', text: 'The membership fee and the refund terms are published before a person applies. The fee covers the review, the membership card and its delivery. The final amount, including any tax, is shown before payment, and no applicant pays an amount they have not accepted. An applicant who is refused is refunded in full, in the way they paid.' },
+      { number: 'Section 6', heading: 'The Membership Card', text: 'An approved applicant receives a physical membership card by courier and becomes an active member on activating it. The card signs the member in together with a code sent to their email; the card alone never grants access, and its chip holds no personal information. A member may block a lost card at once.' },
+      { number: 'Section 7', heading: 'Companies Through e-Business', text: 'Active members may order the registration of a company through e-Business and appear in the Business Register, which only active members may consult. Companies are registered with an external authority chosen by the State, not under Aletheian law, and the member is told which authority before paying.' },
+      { number: 'Section 8', heading: 'Personal Data', text: 'Personal data is used only to decide an application, to make and deliver the card, and to provide membership services. Staff see only what their work requires, and every access to hidden details is recorded.' },
     ],
-    signatory: 'Minister of Digital State & Registrar of Companies',
+    signatory: 'Minister of Digital State & Registries',
   },
   'monetary-act': {
     slug: 'monetary-act',

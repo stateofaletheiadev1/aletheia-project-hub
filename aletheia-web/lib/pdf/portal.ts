@@ -30,13 +30,13 @@ function spec(kind: PortalDocumentKind, u: Holder, doc: PortalDocument, company?
     case 'e-residence-certificate':
       return {
         code: `ERES-${u.id.slice(-6)}`,
-        kind: 'Certificate of E-Residency',
-        title: 'Certificate of Digital Residency',
+        kind: 'Certificate of e-Residency',
+        title: 'Certificate of e-Residency Membership',
         meta: [...holder, ['Status', u.status], ['Issued', today()], SPECIMEN],
-        lead: `The General Secretariat of State certifies that ${u.name} has been admitted as an e-resident of the Sovereign Covenant State of Aletheia under the Digital E-Residency & Virtual Jurisdiction Act.`,
+        lead: `The General Secretariat of State certifies that ${u.name} has been admitted as a member of the Sovereign Covenant State of Aletheia under the e-Residency Membership Act.`,
         sections: [
-          { heading: 'Rights conferred', paragraphs: ['Digital legal identity; the capacity to establish and administer enterprises registered in Aletheia; access to the Aletheia Payment Network; remote execution of contracts under Aletheian law.'] },
-          { heading: 'Limitations', paragraphs: ['E-residency confers no right of physical residence, no entitlement to healthcare, and no right to vote. It is not a travel document.'] },
+          { heading: 'What membership gives', paragraphs: ['An account, a membership card and, while active, access to e-Business for company registration and the Business Register.'] },
+          { heading: 'What membership is not', paragraphs: ['Membership is not citizenship or nationality, a passport, visa or government identity document, or tax residence. It confers no right to enter, live, work or travel in any country.'] },
         ],
         attestation: ['General Secretariat of State', 'Verify at stateofaletheia.org using the registry number above'],
       };
