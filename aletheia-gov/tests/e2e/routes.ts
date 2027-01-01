@@ -11,6 +11,8 @@ export const PUBLIC_ROUTES = [
   "/projects/aletheiadb",
   "/projects/government-platform",
   "/projects/aletheia-wallet",
+  "/projects/e-residency",
+  "/projects/e-business",
   "/opportunities",
   "/appointments",
   "/directory",

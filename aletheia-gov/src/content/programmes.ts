@@ -127,6 +127,38 @@ export const programmes: Programme[] = [
     ],
   },
   {
+    slug: "e-residency",
+    name: "e-Residency",
+    status: "operational",
+    evidence: "https://e-residency.stateofaletheia.org/",
+    featured: true,
+    line: "Membership of the Sovereign Covenant State, open to the public: one card to sign in, start a company and be found.",
+    summary: [
+      "e-Residency is membership of the Sovereign Covenant State, and applications are open to the public. An applicant applies and pays online, a person reviews the application, and an approved member receives a membership card by courier and activates it.",
+      "Membership is not citizenship, nationality, a passport, a visa or a government ID, and gives no right to travel, live or work anywhere, and no tax residence. It costs €60 for the first 500 members and €135 after that; an applicant who is not approved is refunded in full.",
+    ],
+    scope: ["Applications and review", "The membership card", "Access to e-Business"],
+    image: null,
+    lead: "The Founding Government",
+    external: { href: "https://e-residency.stateofaletheia.org/apply", label: "Apply for e-Residency" },
+    milestones: [
+      { date: "2027-01-01", title: "Announced open to the public", evidence: { label: "The e-Residency website", href: "https://e-residency.stateofaletheia.org/" } },
+    ],
+  },
+  {
+    slug: "e-business",
+    name: "e-Business",
+    status: "in_development",
+    line: "Company registration and a Business Register for active members of e-Residency.",
+    summary: [
+      "e-Business will register companies for active members of e-Residency and enter them in a Business Register, where members can find each other’s work. Companies are registered with an external authority, not under Aletheian law.",
+    ],
+    scope: ["Company registration", "The Business Register", "Confirmed work records"],
+    image: null,
+    lead: "The Founding Government",
+    external: { href: "https://e-business.stateofaletheia.org/", label: "Go to e-Business" },
+  },
+  {
     slug: "maritime-framework",
     name: "Maritime and ports framework",
     status: "proposed",

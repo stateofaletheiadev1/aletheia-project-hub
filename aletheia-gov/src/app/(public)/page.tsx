@@ -51,6 +51,18 @@ export default async function HomePage() {
         <div className="shell relative flex h-full flex-col justify-end pb-[calc(4.25rem+clamp(2.5rem,7vh,5rem))]">
           <div className="grid-12 items-end">
             <div className="col-span-12 lg:col-span-10">
+              <a
+                href="https://e-residency.stateofaletheia.org/apply"
+                className="late-fade group mb-8 inline-flex max-w-full flex-wrap items-baseline gap-x-3 gap-y-1 border border-gold-300/50 bg-navy-950/40 px-4 py-2.5 text-[0.875rem] text-parchment-100 backdrop-blur-sm transition-colors hover:border-gold-300 md:mb-10"
+                style={css({ "--d": "400ms" })}
+              >
+                <span className="t-meta text-[0.6875rem] text-gold-300">Now open</span>
+                <span>e-Residency, membership of the Sovereign Covenant State, is open to the public.</span>
+                <span className="flex items-center gap-1.5 font-semibold text-gold-300">
+                  <span className="draw-link">Apply</span>
+                  <span aria-hidden className="arrow-nudge">→</span>
+                </span>
+              </a>
               <h1 id="page-title" tabIndex={-1} className="outline-none">
                 <span className="mask-line t-meta text-gold-300" style={css({ "--i": 0 })}>
                   <span>The Government of</span>
