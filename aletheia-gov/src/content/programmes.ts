@@ -1,4 +1,5 @@
 import type { InstitutionalStatus } from "@/lib/status";
+import { keepTogether } from "@/lib/typography";
 
 // Structural content. Progress is derived from published milestones only (brief §10.5): a
 // milestone is listed only when it is complete and anyone can check its evidence (a live
@@ -32,7 +33,7 @@ export type Programme = {
 
 const commit = (hash: string) => ({ label: `Commit ${hash}`, href: `https://github.com/stateofaletheiadev1/aletheia-project-hub/commit/${hash}` });
 
-export const programmes: Programme[] = [
+const PROGRAMMES: Programme[] = [
   {
     slug: "founding-framework",
     name: "Constitutional and institutional framework",
@@ -218,6 +219,20 @@ export const programmes: Programme[] = [
     external: { href: "https://stateofaletheia.org/aey", label: "The Aletheian Guilder on stateofaletheia.org" },
   },
 ];
+
+/** The register as pages show it: readable text keeps e-service names on one line; slugs and links are untouched. */
+export const programmes: Programme[] = PROGRAMMES.map((p) => ({
+  ...p,
+  name: keepTogether(p.name),
+  line: keepTogether(p.line),
+  summary: p.summary.map(keepTogether),
+  scope: p.scope.map(keepTogether),
+  ...(p.imageAlt ? { imageAlt: keepTogether(p.imageAlt) } : {}),
+  ...(p.external ? { external: { ...p.external, label: keepTogether(p.external.label) } } : {}),
+  ...(p.milestones
+    ? { milestones: p.milestones.map((m) => ({ ...m, title: keepTogether(m.title), evidence: { ...m.evidence, label: keepTogether(m.evidence.label) } })) }
+    : {}),
+}));
 
 export const getProgramme = (slug: string) => programmes.find((p) => p.slug === slug);
 export const featuredProgrammes = programmes.filter((p) => p.featured);

@@ -7,6 +7,7 @@ import { PageHead } from "@/components/editorial/PageHead";
 import { StatusSeal } from "@/components/records/StatusSeal";
 import { getProgramme, programmes } from "@/content/programmes";
 import { STATUS_META } from "@/lib/status";
+import { plainText } from "@/lib/typography";
 
 export const dynamicParams = false;
 
@@ -17,7 +18,7 @@ export function generateStaticParams() {
 export async function generateMetadata(props: PageProps<"/projects/[slug]">): Promise<Metadata> {
   const p = getProgramme((await props.params).slug);
   if (!p) return {};
-  return { title: p.name, description: `${p.line} Status: ${STATUS_META[p.status].label}.` };
+  return { title: plainText(p.name), description: plainText(`${p.line} Status: ${STATUS_META[p.status].label}.`) };
 }
 
 export default async function ProgrammePage(props: PageProps<"/projects/[slug]">) {

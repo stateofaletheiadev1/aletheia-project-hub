@@ -63,7 +63,8 @@ const INDEX: Entry[] = [
   ...PAGES,
 ];
 
-const norm = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "");
+// The word joiners that keep e-service names together (lib/typography) are ignored when matching.
+const norm = (s: string) => s.replace(/\u2060/g, "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "");
 
 export function search(query: string, limit = 50): SearchHit[] {
   const terms = norm(query)

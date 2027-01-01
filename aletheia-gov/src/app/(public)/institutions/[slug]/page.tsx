@@ -10,6 +10,7 @@ import { INTEREST_INSTITUTIONS } from "@/features/interest/schema";
 import { getInstitution, institutions } from "@/content/institutions";
 import { programmes } from "@/content/programmes";
 import { STATUS_META } from "@/lib/status";
+import { plainText } from "@/lib/typography";
 
 export const dynamicParams = false;
 
@@ -20,7 +21,7 @@ export function generateStaticParams() {
 export async function generateMetadata(props: PageProps<"/institutions/[slug]">): Promise<Metadata> {
   const inst = getInstitution((await props.params).slug);
   if (!inst) return {};
-  return { title: inst.name, description: `${inst.mandate} Status: ${STATUS_META[inst.status].label}.` };
+  return { title: plainText(inst.name), description: plainText(`${inst.mandate} Status: ${STATUS_META[inst.status].label}.`) };
 }
 
 export default async function InstitutionPage(props: PageProps<"/institutions/[slug]">) {

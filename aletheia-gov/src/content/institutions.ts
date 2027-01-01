@@ -1,4 +1,5 @@
 import type { InstitutionalStatus } from "@/lib/status";
+import { keepTogether } from "@/lib/typography";
 
 // Structural content drawn from the National Blueprint (Edition 2026.3, draft).
 // Every entry is listed in docs/content-review.md and needs human sign-off before launch.
@@ -21,7 +22,7 @@ export type Institution = {
 
 const BLUEPRINT = "National Blueprint, Edition 2026.3 (draft framework)";
 
-export const institutions: Institution[] = [
+const INSTITUTIONS: Institution[] = [
   {
     slug: "founding-government",
     name: "The Founding Government",
@@ -184,6 +185,15 @@ export const institutions: Institution[] = [
     }),
   ),
 ];
+
+/** The institutions as pages show them: readable text keeps e-service names on one line. */
+export const institutions: Institution[] = INSTITUTIONS.map((i) => ({
+  ...i,
+  name: keepTogether(i.name),
+  mandate: keepTogether(i.mandate),
+  summary: i.summary.map(keepTogether),
+  responsibilities: i.responsibilities.map(keepTogether),
+}));
 
 export const getInstitution = (slug: string) => institutions.find((i) => i.slug === slug);
 export const topLevelInstitutions = institutions.filter((i) => !i.parent);

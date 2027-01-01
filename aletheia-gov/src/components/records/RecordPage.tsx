@@ -5,6 +5,7 @@ import { PageHead } from "@/components/editorial/PageHead";
 import { positionName } from "@/content/positions";
 import { formatDateLong } from "@/lib/dates";
 import { getPublished, type Block, type RecordKind } from "@/server/records/public-records";
+import { keepTogether } from "@/lib/typography";
 
 const LABEL: Record<RecordKind, string> = {
   opportunity: "Opportunity",
@@ -19,21 +20,21 @@ const LABEL: Record<RecordKind, string> = {
 function BlockView({ block }: { block: Block }) {
   switch (block.type) {
     case "heading":
-      return <h2>{block.text}</h2>;
+      return <h2>{keepTogether(block.text)}</h2>;
     case "paragraph":
-      return <p>{block.text}</p>;
+      return <p>{keepTogether(block.text)}</p>;
     case "list":
       return (
         <ul>
           {block.items.map((item, i) => (
-            <li key={i}>{item}</li>
+            <li key={i}>{keepTogether(item)}</li>
           ))}
         </ul>
       );
     case "quote":
       return (
         <blockquote className="border-l-2 border-gold-500 pl-5 text-[1.125rem] font-light italic text-ink-700">
-          {block.text}
+          {keepTogether(block.text)}
           {block.source ? <footer className="mt-2 text-[0.875rem] not-italic text-ink-500">{block.source}</footer> : null}
         </blockquote>
       );
@@ -81,7 +82,7 @@ export async function RecordPage({ kind, slug, back }: { kind: RecordKind; slug:
 
   return (
     <>
-      <PageHead mark={{ n: "R", label: LABEL[kind] }} title={record.title} lede={record.summary ?? ""} contour="a">
+      <PageHead mark={{ n: "R", label: LABEL[kind] }} title={keepTogether(record.title)} lede={keepTogether(record.summary ?? "")} contour="a">
         <div className="flex flex-wrap items-center gap-4">
           <span className="t-ref text-gold-300">{record.reference}</span>
         </div>

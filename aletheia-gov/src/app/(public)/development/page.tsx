@@ -6,6 +6,7 @@ import { SectionMark } from "@/components/editorial/SectionMark";
 import { Photo } from "@/components/media/Photo";
 import { StatusSeal } from "@/components/records/StatusSeal";
 import type { InstitutionalStatus } from "@/lib/status";
+import { keepTogether } from "@/lib/typography";
 
 export const metadata: Metadata = {
   title: "Development framework",
@@ -13,7 +14,7 @@ export const metadata: Metadata = {
 };
 
 const AREAS: { name: string; status: InstitutionalStatus; text: string }[] = [
-  { name: "Digital infrastructure", status: "operational", text: "AletheiaChain, AletheiaDB and this platform, in production now, because they need no place. The Aletheia Wallet has been live since 12 November 2026, and e-Residency, membership of the State, is open to the public." },
+  { name: "Digital infrastructure", status: "operational", text: keepTogether("AletheiaChain, AletheiaDB and this platform, in production now, because they need no place. The Aletheia Wallet has been live since 12 November 2026, and e-Residency, membership of the State, is open to the public.") },
   { name: "Institutions and law", status: "in_development", text: "The founding framework and the institutions it creates, drafted and published as versioned documents." },
   { name: "Monetary and fiscal rules", status: "planned", text: "Issuance rules for the Aletheian Guilder and standards for Treasury reporting." },
   { name: "Energy and water", status: "proposed", text: "A framework for clean generation and desalination, prepared as technical and legal drafts." },
