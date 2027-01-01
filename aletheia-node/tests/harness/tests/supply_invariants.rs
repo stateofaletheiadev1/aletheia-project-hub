@@ -142,7 +142,7 @@ fn a_block_that_creates_value_is_refused() {
     let verified: Vec<VerifiedTransaction> = net.verify(&[tx]).unwrap();
     let view = net.view();
     let mut overlay = StateOverlay::new(&view);
-    // The recipient gains 5 Mites and nobody pays them: value from nowhere.
+    // The recipient gains 5 Robyns and nobody pays them: value from nowhere.
     let recipient = net.address(1);
     let mut balance = records
         .balance(&overlay, &recipient, AssetId::ALNT)

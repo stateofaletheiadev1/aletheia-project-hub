@@ -1137,7 +1137,7 @@ Initial ADR register:
                           set by governance
 
   015                     AEY base unit = 10⁻¹⁸ AEY (18 decimals); ALnT
-                          base unit = Mite (10⁻³ ALnT)
+                          base unit = Robyn (10⁻³ ALnT)
 
   016                     P2P transport: TLS 1.3 mutual authentication
                           over TCP (QUIC reserved for v0.2)
@@ -2520,13 +2520,13 @@ capacity is data, not code.
                                                                   protocol-controlled
                                                                   issuance
 
-  **ALnT**    2               **Mite** (1 ALnT = 3                Native network
-  (Aletheia                   1,000 Mites)                        utility / staking
+  **ALnT**    2               **Robyn** (1 ALnT  3                Native network
+  (Aletheia                   = 1,000 Robyns)                     utility / staking
   Talent)                                                         asset
   -------------------------------------------------------------------------------------
 
 ALnT's 3-decimal granularity is preserved exactly as specified.
-Consequence: the smallest ALnT fee is 1 Mite; fee schedules in ALnT must
+Consequence: the smallest ALnT fee is 1 Robyn; fee schedules in ALnT must
 account for this granularity (APS-0042). The ALnT monetary and staking
 policy lives in a separate versioned specification (APS-0019) --- v0.1
 genesis fixes an initial supply and validator bonding requirement
@@ -2698,7 +2698,7 @@ history on-chain.
 
 ## 18.7 ALnT (APS-0019)
 
--   `1 ALnT = 1,000 Mites`; all state and arithmetic in Mites.
+-   `1 ALnT = 1,000 Robyns`; all state and arithmetic in Robyns.
 -   Uses: validator bonding (staking), fee payment, governance weight
     (if adopted by governance policy).
 -   No minting path exists for ALnT in v0.1 beyond genesis allocation,
@@ -7035,7 +7035,7 @@ authorized_capacity = "0"         # capacity is granted by governance after laun
 epoch_issuance_cap = "0"
 
 [assets.ALnT]
-initial_allocations = [ { address = "alt:0108…7f86", mites = "1000000000" } ]
+initial_allocations = [ { address = "alt:0108…7f86", robyns = "1000000000" } ]
 
 [monetary_authority]
 threshold = 3

@@ -201,7 +201,7 @@ Finalized        #${SAMPLE_HEIGHT.toLocaleString("en")}   ${SAMPLE_BLOCK}`;
         <div class="asset-card">
           <span class="code-name">ALnT</span>
           <strong>Aletheia Talent</strong>
-          <span>3 decimals · 1 ALnT = 1,000 base units</span>
+          <span>3 decimals · 1 ALnT = 1,000 Robyns</span>
           <span class="faint">Utility and staking asset; pays fees</span>
         </div>
       </div>

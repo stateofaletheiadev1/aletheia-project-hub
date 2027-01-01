@@ -160,7 +160,7 @@ fn paying_fees_in_aey_uses_the_aey_price() {
 fn spending_the_fee_asset_below_the_fee_fails_the_payload_not_the_block() {
     let mut net = Devnet::new(2, 0, 10_000);
     let b = net.address(1);
-    // Sends everything but 1,000 Mites, then the 2,000-Mite fee cannot be paid from what is left.
+    // Sends everything but 1,000 Robyns, then the 2,000-Robyn fee cannot be paid from what is left.
     let tx = net.transfer(0, 0, b, AssetId::ALNT, 9_000);
     let (_, executed) = net.produce(vec![tx]).unwrap();
     assert_eq!(executed.receipts[0].status, ReceiptStatus::FailedExecution);

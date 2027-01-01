@@ -147,7 +147,7 @@ impl AssetTag for AeyTag {
     const DECIMALS: u8 = 18;
 }
 
-/// ALnT base unit is the Mite: 1 ALnT = 1,000 Mites (ADR-015).
+/// ALnT base unit is the Robyn: 1 ALnT = 1,000 Robyns (ADR-015).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AlntTag;
 

@@ -14,7 +14,7 @@ export interface AmountParts {
   readonly negative: boolean;
 }
 
-/** Display decimals per asset: AEY shows euro cents, ALnT its full Mite precision. */
+/** Display decimals per asset: AEY shows euro cents, ALnT its full Robyn precision. */
 export const ASSETS = {
   AEY: { decimals: 18, displayDecimals: 2 },
   ALnT: { decimals: 3, displayDecimals: 3 },

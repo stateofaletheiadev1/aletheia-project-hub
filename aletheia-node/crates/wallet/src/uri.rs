@@ -15,7 +15,7 @@ pub struct PaymentUri {
     pub memo: Option<String>,
 }
 
-/// Display decimals of an asset (Section 18.3): AEY 18, ALnT 3 (1 ALnT = 1,000 Mites). Other
+/// Display decimals of an asset (Section 18.3): AEY 18, ALnT 3 (1 ALnT = 1,000 Robyns). Other
 /// assets are written in base units.
 pub fn asset_decimals(asset: AssetId) -> u8 {
     match asset {

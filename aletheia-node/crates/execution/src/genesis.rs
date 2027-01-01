@@ -248,7 +248,7 @@ pub struct ChainSection {
 pub struct FeesSection {
     /// Base units of AEY per execution unit.
     pub eu_price_aey: String,
-    /// Mites per execution unit.
+    /// Robyns per execution unit.
     pub eu_price_alnt: String,
 }
 

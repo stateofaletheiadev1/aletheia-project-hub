@@ -35,7 +35,7 @@ use aletheia_execution::{
 use aletheia_state::{JellyfishMerkleTree, StateKey, StateValue, StateView};
 use aletheia_storage::{KvStore, MemoryKvStore};
 
-/// AEY base units per EU and Mites per EU in the harness genesis.
+/// AEY base units per EU and Robyns per EU in the harness genesis.
 pub const EU_PRICE_AEY: u128 = 1_000_000_000;
 pub const EU_PRICE_ALNT: u128 = 1;
 pub const ONE_AEY: u128 = 1_000_000_000_000_000_000;

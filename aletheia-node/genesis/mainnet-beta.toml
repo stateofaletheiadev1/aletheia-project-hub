@@ -11,7 +11,7 @@ slot_duration_ms = 500
 eu_price_aey = "1000000000"
 eu_price_alnt = "1"
 
-# The whole ALnT supply (spec 18.7: no minting after genesis): 1,000,000,000 ALnT in Mites.
+# The whole ALnT supply (spec 18.7: no minting after genesis): 1,000,000,000 ALnT in Robyns.
 [[allocations]]
 address = "alt:56CB50d83DD2F56b4F57599110139C37cC38655a"
 asset = "ALnT"

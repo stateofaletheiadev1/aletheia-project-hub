@@ -13,7 +13,7 @@ export interface AssetSpec {
 
 export const ASSETS: Record<AssetCode, AssetSpec> = {
   AEY: { code: "AEY", id: 1, decimals: 18, name: "Aletheian Guilder", baseUnit: "10⁻¹⁸ AEY" },
-  ALnT: { code: "ALnT", id: 2, decimals: 3, name: "Aletheia Talent", baseUnit: "Mite" },
+  ALnT: { code: "ALnT", id: 2, decimals: 3, name: "Aletheia Talent", baseUnit: "Robyn" },
 };
 
 export const ASSET_CODES: readonly AssetCode[] = ["AEY", "ALnT"];

@@ -390,7 +390,7 @@ fn payment_uris_round_trip_and_check_the_network() {
 #[test]
 fn amounts_use_each_assets_own_decimals() {
     use aletheia_wallet::{asset_decimals, format_amount, parse_amount};
-    // 1 ALnT is 1,000 Mites; reading it with AEY's 18 decimals asked for more than the supply.
+    // 1 ALnT is 1,000 Robyns; reading it with AEY's 18 decimals asked for more than the supply.
     assert_eq!(asset_decimals(AssetId::ALNT), 3);
     assert_eq!(asset_decimals(AssetId::AEY), 18);
     assert_eq!(
