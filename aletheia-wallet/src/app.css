@@ -66,6 +66,9 @@ html {
 
 body {
   margin: 0;
+  /* Chrome gives the pages of an extension a body font and size of its own. */
+  font-family: inherit;
+  font-size: inherit;
   min-height: 100dvh;
   background: var(--surface-page);
   overflow-x: hidden;

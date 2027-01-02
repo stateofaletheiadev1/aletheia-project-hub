@@ -171,5 +171,11 @@ test("other websites and altered requests get nothing", async ({ context, extens
   await empty.setViewportSize({ width: 400, height: 780 });
   await empty.goto(`chrome-extension://${extensionId}/index.html`);
   await expect(empty.getByRole("heading", { level: 1 })).toHaveText("Your wallet, beside every page");
+  // Chrome would put its own font and a smaller size on the body of an extension page.
+  const type = await empty.evaluate(() => {
+    const { fontFamily, fontSize } = getComputedStyle(document.body);
+    return { fontFamily, fontSize, loaded: document.fonts.check("16px Manrope") };
+  });
+  expect(type).toMatchObject({ fontFamily: expect.stringMatching(/^"?Manrope/), fontSize: "16px", loaded: true });
   await shot(empty, "extension-welcome");
 });
