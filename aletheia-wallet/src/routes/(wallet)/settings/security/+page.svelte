@@ -9,9 +9,13 @@
   import RecoveryCertificate from "$lib/components/data/RecoveryCertificate.svelte";
   import Dialog from "$lib/components/overlays/Dialog.svelte";
   import { session } from "$lib/state/session.svelte";
+  import { config } from "$lib/config";
   import { prefs } from "$lib/state/prefs.svelte";
   import { WalletWorkerError } from "$lib/wallet/worker/client";
+  import type { Keystore } from "$lib/wallet/keystore/keystore";
   import { goto } from "$app/navigation";
+  import { onMount } from "svelte";
+  import { askExtension, findExtension, type Extension } from "$lib/connect/extension";
 
   let autoLock = $state(String(prefs.autoLockMinutes));
   $effect(() => {
@@ -94,12 +98,25 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  // The Chrome extension (ADR-0008): found only on the website, and only when it is installed.
+  let extension = $state<Extension | null>(null);
+  let added = $state<"asked" | "failed" | null>(null);
+  onMount(() => {
+    if (!config.extension) void findExtension().then((found) => (extension = found));
+  });
+  async function addToExtension() {
+    const text = session.exportKeystore();
+    if (!text || !extension) return;
+    const sent = await askExtension(extension, { type: "add", keystore: JSON.parse(text) as Keystore });
+    added = sent ? "asked" : "failed";
+  }
+
   let forgetOpen = $state(false);
   let forgetAck = $state(false);
   async function forget() {
     await session.forget();
     forgetOpen = false;
-    await goto("/");
+    await goto(config.start);
   }
 </script>
 
@@ -200,6 +217,30 @@
       <Button variant="quiet" icon="download" onclick={backup}>Download encrypted keystore</Button>
     </div>
   </section>
+
+  {#if extension}
+    <section>
+      <h2>Chrome extension</h2>
+      <div class="rows">
+        <p class="text">
+          The extension keeps this wallet beside every page. It receives a sealed copy, which opens only with your
+          password.
+        </p>
+        {#if added === "asked"}
+          <InlineStatus tone="pending" title="Continue in the extension"
+            >Its window asks for your password.</InlineStatus
+          >
+        {:else if added === "failed"}
+          <InlineStatus tone="rejected" title="Not added"
+            >The extension did not take the wallet. Try again.</InlineStatus
+          >
+        {/if}
+        <Button variant="quiet" icon="plus" onclick={addToExtension}
+          >{extension.wallet ? "Update the copy in the extension" : "Add to the Chrome extension"}</Button
+        >
+      </div>
+    </section>
+  {/if}
 
   <section>
     <h2>Devices</h2>

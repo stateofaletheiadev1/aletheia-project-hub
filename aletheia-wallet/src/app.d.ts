@@ -11,6 +11,9 @@ declare global {
     explorerUrl: string;
     siteUrl: string;
     mainnetSigning: boolean;
+    signInSites: string;
+    extension: boolean;
+    extensionIds: string;
     buildHash: string;
   };
 

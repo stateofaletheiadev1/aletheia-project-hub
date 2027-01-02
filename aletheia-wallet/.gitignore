@@ -18,3 +18,8 @@ playwright-report/
 .svelte-kit-devnet/
 
 .vercel
+
+# The Chrome extension as built
+build-extension*/
+.svelte-kit-extension/
+aletheia-wallet-extension-*.zip

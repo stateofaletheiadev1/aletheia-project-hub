@@ -19,6 +19,7 @@ import {
   type KeystoreV2,
 } from "../keystore/keystore";
 import { signTransferWithKey, SigningError } from "../signing/sign";
+import { signInWithKey, validSignInRequest, type SignInAnswer, type SignInRequest } from "../signing/sign-in";
 import type { CreatedWallet, WalletErrorKind } from "./protocol";
 
 export class VaultError extends Error {
@@ -266,18 +267,35 @@ export function addAccount(session: Session, name: string): { account: AccountRe
   return { account, keystore: updated };
 }
 
-export function sign(session: Session, bodyHex: string, index: number, network: NetworkBinding) {
+/** The key of one of this wallet's accounts. The caller wipes it. */
+function accountKey(session: Session, index: number, network: NetworkBinding): Uint8Array {
   const { seed, network: own } = requireUnlocked(session);
   if (own.chainId !== network.chainId || own.kind !== network.kind)
     throw new VaultError("wrong-network", "the wallet was unlocked for another network");
   if (!session.accounts.some((a) => a.index === index)) throw new VaultError("refused", "no such account");
-  const key = accountSeed(seed, index);
+  return accountSeed(seed, index);
+}
+
+export function sign(session: Session, bodyHex: string, index: number, network: NetworkBinding) {
+  const key = accountKey(session, index, network);
   try {
     const result = signTransferWithKey(fromHex(bodyHex), key, network);
     return { signedHex: toHex(result.signed), txId: result.txId, digest: result.digest, publicKey: result.publicKey };
   } catch (error) {
     if (error instanceof SigningError) throw new VaultError("refused", error.message);
     throw error;
+  } finally {
+    key.fill(0);
+  }
+}
+
+/** Answers a website that asks who this is (ADR-0007). The text is written here, never taken from the page. */
+export function signIn(session: Session, request: SignInRequest, index: number, network: NetworkBinding): SignInAnswer {
+  if (!validSignInRequest(request)) throw new VaultError("refused", "the sign-in request is not valid");
+  const key = accountKey(session, index, network);
+  try {
+    const { publicKey, signature } = signInWithKey(request, key, network);
+    return { publicKey, signature };
   } finally {
     key.fill(0);
   }

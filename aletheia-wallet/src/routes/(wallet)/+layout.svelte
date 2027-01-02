@@ -6,6 +6,7 @@
   import AppShell from "$lib/layouts/AppShell.svelte";
   import RuledSkeleton from "$lib/components/feedback/RuledSkeleton.svelte";
   import { session } from "$lib/state/session.svelte";
+  import { config } from "$lib/config";
   import { network } from "$lib/state/network.svelte";
   import { ledger } from "$lib/state/ledger.svelte";
 
@@ -21,7 +22,7 @@
   });
 
   $effect(() => {
-    if (session.phase === "empty") void goto("/", { replaceState: true });
+    if (session.phase === "empty") void goto(config.start, { replaceState: true });
     else if (session.phase === "locked") void goto("/unlock", { replaceState: true });
   });
 

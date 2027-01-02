@@ -1,6 +1,6 @@
 {
   "name": "@aletheia/aletheiachain",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "TypeScript client for AletheiaChain: identifiers, ACE encoding, transactions, signing, JSON-RPC and WebSocket, and state-proof verification.",
   "license": "Apache-2.0",
   "private": true,

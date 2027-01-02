@@ -10,3 +10,6 @@ Aletheia_*_Prompt_*.md
 tests/.devnet
 tests/*.log
 .env
+build-extension*
+.svelte-kit-extension
+aletheia-wallet-extension-*.zip

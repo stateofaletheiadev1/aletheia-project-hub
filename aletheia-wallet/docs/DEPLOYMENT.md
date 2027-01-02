@@ -1,4 +1,18 @@
-# Deployment (Vercel)
+# Deployment
+
+The live wallet runs as a Node server on our own machines: `../aletheia-node/deploy/own-servers/README.md`.
+
+## Chrome extension
+
+1. `npm run test:extension`, then `npm run build:extension -- --store`. This writes
+   `build-extension/` and `aletheia-wallet-extension-<version>.zip`.
+2. To try it: Chrome → `chrome://extensions` → Developer mode → Load unpacked → `build-extension/`.
+3. To publish: upload the zip in the Chrome Web Store developer dashboard. Raise `version` in
+   `package.json` for every upload.
+4. After the first upload the store shows the extension's id. Put it in `PUBLIC_EXTENSION_IDS` and build and
+   deploy the website again; until then the website does not find the store's version.
+
+## Vercel (earlier)
 
 1. Create a Vercel project with root `aletheia-wallet/`, framework SvelteKit, Node 22.
 2. Production environment variables: see `.env.example` (all public). Leave `PUBLIC_MAINNET_SIGNING`

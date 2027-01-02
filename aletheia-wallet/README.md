@@ -32,9 +32,10 @@ PUBLIC_STABLECHAIN_GENESIS_BLOCK=<block 0 id of that devnet> npm run dev
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
 | `npm run check`                      | svelte-check, TypeScript strict, zero warnings                                                                |
 | `npm run lint`                       | ESLint (trust boundary, no floats for amounts) + Prettier                                                     |
-| `npm test` / `npm run test:coverage` | 77 unit tests; ≥ 95 % lines on protocol and custody code                                                      |
+| `npm test` / `npm run test:coverage` | unit tests; ≥ 95 % lines on protocol and custody code                                                         |
 | `npm run test:integration`           | the Rust node accepts, executes and finalizes what this code signs (needs the devnet)                         |
 | `npm run test:e2e`                   | Chrome: create → certificate → verify → seal → funded → send → finalized → lock → unlock, axe on every screen |
+| `npm run test:extension`             | Chrome with the extension loaded: sign in, hand the wallet over, sign in again; other sites get nothing       |
 | `npm run build`                      | production build + bundle budgets + "no wallet crypto on public pages"                                        |
 | `npm run contrast`                   | WCAG 2.2 AA for every colour pair of both themes                                                              |
 
@@ -52,5 +53,6 @@ src/lib/wallet/        custody: BIP-39, SLIP-0010, keystore, signing — and the
 src/lib/design/        tokens, motion, icons, contour fields, guilloché
 src/lib/components/    the component library (gallery at /dev/components in development)
 src/routes/            (public) · (auth) · (wallet)
+extension/             the Chrome extension: manifest and service worker (ADR-0008)
 docs/                  design system, motion, content, security, threat model, deployment, ADRs, DDRs
 ```

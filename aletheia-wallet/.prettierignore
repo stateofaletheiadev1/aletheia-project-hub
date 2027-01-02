@@ -9,3 +9,5 @@ package-lock.json
 docs/internal
 Aletheia_*_Prompt_*.md
 tests/vectors/
+build-extension*
+.svelte-kit-extension

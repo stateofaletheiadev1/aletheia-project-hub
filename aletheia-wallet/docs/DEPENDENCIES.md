@@ -13,5 +13,6 @@ Runtime (shipped to the browser), all pinned exactly:
 | @zxcvbn-ts/core, language-common | password strength score                                               | lazy-loaded on the create/import/security screens |
 
 Fonts: @fontsource-variable/manrope (dev dependency; files copied to `static/fonts`). Everything else is
-build and test tooling (SvelteKit, Vite, TypeScript, Vitest, Playwright, axe, ESLint, Prettier).
+build and test tooling (SvelteKit, Vite, TypeScript, Vitest, Playwright, axe, ESLint, Prettier; esbuild,
+`@sveltejs/adapter-static` and `@types/chrome` for the extension).
 No UI kit, icon set, animation runtime or Ethereum library.

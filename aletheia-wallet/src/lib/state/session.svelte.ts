@@ -10,6 +10,7 @@ import type { AccountRecord, Keystore } from "$lib/wallet/keystore/keystore";
 import { parseKeystore } from "$lib/wallet/keystore/keystore";
 import { WalletWorker, WalletWorkerError } from "$lib/wallet/worker/client";
 import type { CreatedWallet } from "$lib/wallet/worker/protocol";
+import type { SignInAnswer, SignInRequest } from "$lib/wallet/signing/sign-in";
 import { config } from "$lib/config";
 import type { CanonicalAddress } from "$lib/types/brand";
 import { parseAddress } from "$lib/stablechain/addresses/identifiers";
@@ -162,6 +163,11 @@ class Session {
       if (this.#keystore?.version === 2) this.accounts = [...this.#keystore.accounts];
       await goto("/unlock");
     }
+  }
+
+  /** Signs in to a website with one account. The wallet must have been unlocked just before. */
+  signIn(request: SignInRequest, index: number): Promise<SignInAnswer> {
+    return this.worker.request({ op: "signIn", request, index, network: this.network });
   }
 
   async addAccount(name: string): Promise<AccountRecord> {

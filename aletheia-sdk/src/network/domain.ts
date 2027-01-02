@@ -12,6 +12,8 @@ export const DOMAIN_TAGS = {
   txSignature: "ALETHEIA/TXSIG/v1",
   txWitness: "ALETHEIA/TXWIT/v1",
   address: "ALETHEIA/ADDR/v1",
+  /** Signing in to a website (wallet ADR-0007). The ledger knows no such message. */
+  signIn: "ALETHEIA/SIGNIN/v1",
 } as const;
 export type DomainTag = (typeof DOMAIN_TAGS)[keyof typeof DOMAIN_TAGS];
 

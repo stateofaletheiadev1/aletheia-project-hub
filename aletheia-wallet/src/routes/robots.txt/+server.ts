@@ -6,6 +6,8 @@ const PRIVATE = [
   "/create",
   "/import",
   "/unlock",
+  "/connect",
+  "/extension",
   "/recovery",
   "/dashboard",
   "/send",

@@ -10,6 +10,8 @@ export default ts.config(
       ".svelte-kit/",
       ".svelte-kit-devnet/",
       "build/",
+      "build-extension*/",
+      ".svelte-kit-extension/",
       ".vercel/",
       "coverage/",
       "test-results/",
@@ -23,7 +25,9 @@ export default ts.config(
   ...ts.configs.recommended,
   ...svelte.configs.recommended,
   {
-    languageOptions: { globals: { ...globals.browser, ...globals.node } },
+    languageOptions: {
+      globals: { ...globals.browser, ...globals.node, chrome: "readonly", __WALLET_CONFIG__: "readonly" },
+    },
     rules: {
       "@typescript-eslint/no-explicit-any": "error",
       "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", varsIgnorePattern: "^_" }],

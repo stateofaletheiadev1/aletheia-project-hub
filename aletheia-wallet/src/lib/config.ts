@@ -16,6 +16,10 @@ export const config = {
   mainnetSigning: raw.mainnetSigning,
   network: kind,
   chainId: raw.chainId,
+  /** True in the Chrome extension (ADR-0008). */
+  extension: raw.extension,
+  /** Where somebody without a wallet begins. The extension has no public pages to land on. */
+  start: raw.extension ? "/extension" : "/",
 } as const;
 
 export const expectedNetwork: ExpectedNetwork = {

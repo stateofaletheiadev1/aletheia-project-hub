@@ -12,6 +12,7 @@
   import Button from "$lib/components/inputs/Button.svelte";
   import InlineStatus from "$lib/components/feedback/InlineStatus.svelte";
   import { session } from "$lib/state/session.svelte";
+  import { config } from "$lib/config";
 
   let password = $state("");
   let error = $state<string | null>(null);
@@ -34,7 +35,7 @@
   onMount(() => {
     const stop = $effect.root(() => {
       $effect(() => {
-        if (session.phase === "empty") void goto("/");
+        if (session.phase === "empty") void goto(config.start);
         if (session.phase === "unlocked") setTimeout(() => void goto("/dashboard"), seal === "broken" ? 650 : 0);
       });
     });

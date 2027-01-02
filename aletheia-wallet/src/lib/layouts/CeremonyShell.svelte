@@ -19,7 +19,7 @@
 <div class="ceremony">
   <ContourField field="ceremony" />
   <header class="top">
-    <Wordmark href="/" />
+    <Wordmark href={config.start} />
     <div class="end">
       {#if isTestNetwork(config.network)}<span class="eyebrow test">Test network · {networkLabel(config.network)}</span
         >{/if}

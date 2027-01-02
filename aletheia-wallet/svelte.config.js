@@ -1,4 +1,5 @@
 import nodeAdapter from "@sveltejs/adapter-node";
+import staticAdapter from "@sveltejs/adapter-static";
 import adapter from "@sveltejs/adapter-vercel";
 import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 
@@ -20,13 +21,30 @@ const localWindows = process.platform === "win32" && !process.env.VERCEL;
 
 // WALLET_TARGET=node builds the plain Node server that runs on our own machine (deploy/).
 const ownServer = process.env.WALLET_TARGET === "node";
+// WALLET_TARGET=extension builds the same pages for the Chrome extension (scripts/build-extension.mjs):
+// one document that every route starts from, and no folder whose name begins with "_", which Chrome refuses.
+const extension = process.env.WALLET_TARGET === "extension";
+
+function target() {
+  if (extension)
+    return {
+      adapter: staticAdapter({
+        pages: process.env.EXTENSION_OUT ?? "build-extension",
+        fallback: "index.html",
+        strict: false,
+      }),
+      appDir: "app",
+    };
+  if (ownServer) return { adapter: nodeAdapter({ out: process.env.SITE_OUT ?? "build" }) };
+  return localWindows ? {} : { adapter: adapter({ runtime: "nodejs22.x" }) };
+}
 
 /** @type {import('@sveltejs/kit').Config} */
 export default {
   preprocess: vitePreprocess(),
   compilerOptions: { runes: true },
   kit: {
-    ...(ownServer ? { adapter: nodeAdapter() } : localWindows ? {} : { adapter: adapter({ runtime: "nodejs22.x" }) }),
+    ...target(),
     // The theme bootstrap in app.html is hashed by Kit; everything else is a file from 'self'.
     csp: {
       mode: "auto",
@@ -48,7 +66,7 @@ export default {
         "upgrade-insecure-requests": !dev,
       },
     },
-    prerender: { handleHttpError: "fail" },
+    prerender: extension ? { entries: [], handleUnseenRoutes: "ignore" } : { handleHttpError: "fail" },
     // A second dev server (the devnet one used by tests) must not share generated files with the
     // main one: the CSP and config Kit writes there differ per network.
     outDir: process.env.KIT_OUT_DIR ?? ".svelte-kit",

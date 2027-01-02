@@ -1,41 +1,13 @@
-import { execSync } from "node:child_process";
 import { sveltekit } from "@sveltejs/kit/vite";
 import { defineConfig } from "vitest/config";
-
-function buildHash(): string {
-  const fromVercel = process.env.VERCEL_GIT_COMMIT_SHA;
-  if (fromVercel) return fromVercel.slice(0, 12);
-  try {
-    return execSync("git rev-parse --short=12 HEAD", { stdio: ["ignore", "pipe", "ignore"] })
-      .toString()
-      .trim();
-  } catch {
-    return "unversioned";
-  }
-}
-
-/** Public configuration, fixed at build time. Nothing here is secret (wallet prompt 12.2). */
-const config = {
-  rpcUrl: process.env.PUBLIC_STABLECHAIN_RPC_URL ?? "https://rpc.stateofaletheia.org/rpc/v1",
-  restUrl: process.env.PUBLIC_STABLECHAIN_REST_URL ?? "https://rpc.stateofaletheia.org/api/v1",
-  wsUrl: process.env.PUBLIC_STABLECHAIN_WS_URL ?? "wss://rpc.stateofaletheia.org/ws/v1",
-  chainId: Number(process.env.PUBLIC_STABLECHAIN_CHAIN_ID ?? "7770"),
-  network: process.env.PUBLIC_STABLECHAIN_NETWORK ?? "mainnet",
-  genesisBlock:
-    process.env.PUBLIC_STABLECHAIN_GENESIS_BLOCK ??
-    "alt:B6632Dab9d99b5cf35de9d3A04aa5BdC290376eF927D20CA73DA7fd3c85897897",
-  explorerUrl: process.env.PUBLIC_EXPLORER_URL ?? "https://aletheiascan.mainnet.stateofaletheia.org",
-  siteUrl: process.env.PUBLIC_SITE_URL ?? "https://wallet.mainnet.stateofaletheia.org",
-  mainnetSigning: process.env.PUBLIC_MAINNET_SIGNING === "enabled",
-  buildHash: buildHash(),
-};
+import { walletConfig } from "./wallet.config.js";
 
 export default defineConfig({
   plugins: [sveltekit()],
   // The devnet dev server (KIT_OUT_DIR set) keeps its own dependency cache; sharing one with the
   // main dev server makes each re-optimise the other's copy of Svelte mid-session.
   cacheDir: process.env.KIT_OUT_DIR ? "node_modules/.vite-devnet" : "node_modules/.vite",
-  define: { __WALLET_CONFIG__: JSON.stringify(config) },
+  define: { __WALLET_CONFIG__: JSON.stringify(walletConfig) },
   worker: { format: "es" },
   build: { target: "es2022", sourcemap: false },
   server: {

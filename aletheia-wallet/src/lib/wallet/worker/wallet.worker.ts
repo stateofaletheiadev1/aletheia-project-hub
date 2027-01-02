@@ -26,6 +26,8 @@ async function handle({ request }: RequestEnvelope): Promise<unknown> {
       return vault.addAccount(session, request.name);
     case "sign":
       return vault.sign(session, request.bodyHex, request.index, request.network);
+    case "signIn":
+      return vault.signIn(session, request.request, request.index, request.network);
     case "revealWords":
       return vault.revealWords(request.keystore, request.password);
     case "changePassword":
