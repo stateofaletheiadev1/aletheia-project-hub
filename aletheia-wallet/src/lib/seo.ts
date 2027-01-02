@@ -26,6 +26,12 @@ export const PUBLIC_PAGES: readonly Seo[] = [
       "How Aletheia Wallet protects your keys: generated and sealed in your browser, verified against the network before every signature.",
   },
   {
+    path: "/privacy",
+    title: "Privacy · Aletheia Wallet",
+    description:
+      "What Aletheia Wallet keeps in your browser, what the network's servers receive, and what nobody receives. For the website and the Chrome extension.",
+  },
+  {
     path: "/help",
     title: "Help · Aletheia Wallet",
     description:

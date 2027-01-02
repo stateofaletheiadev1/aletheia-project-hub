@@ -9,6 +9,7 @@
     <nav aria-label="Footer">
       <a href="/about">About</a>
       <a href="/security">Security</a>
+      <a href="/privacy">Privacy</a>
       <a href="/help">Help</a>
       <a href="/network">Network</a>
       <a href={explorer.home()} target="_blank" rel="noopener noreferrer">Explorer ↗</a>

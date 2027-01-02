@@ -2,7 +2,7 @@
 // No secret ever passes through here: wallet routes render client-side only.
 import type { Handle } from "@sveltejs/kit";
 
-const PUBLIC = new Set(["/", "/about", "/security", "/help", "/network", "/sitemap.xml", "/robots.txt"]);
+const PUBLIC = new Set(["/", "/about", "/security", "/privacy", "/help", "/network", "/sitemap.xml", "/robots.txt"]);
 
 export const handle: Handle = async ({ event, resolve }) => {
   const response = await resolve(event);

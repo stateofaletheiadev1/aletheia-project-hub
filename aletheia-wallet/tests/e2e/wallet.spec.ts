@@ -41,7 +41,7 @@ test("landing is accessible and reads the live network", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Aletheia Wallet" })).toBeVisible();
   await expect(page.getByRole("img", { name: /Latest finalized block/ })).toBeVisible();
   await axe(page, "landing");
-  for (const path of ["/about", "/security", "/help", "/network"]) {
+  for (const path of ["/about", "/security", "/privacy", "/help", "/network"]) {
     await page.goto(path);
     await axe(page, path);
   }

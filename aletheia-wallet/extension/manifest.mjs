@@ -21,7 +21,7 @@ export function manifest({ version, config, store }) {
     description: "The official AletheiaChain wallet: hold AEY and ALnT, and sign in to Aletheia's services.",
     ...(store ? {} : { key: KEY }),
     minimum_chrome_version: "116",
-    icons: { 32: "favicon-32.png", 48: "favicon-48.png", 192: "icon-192.png" },
+    icons: { 32: "favicon-32.png", 48: "favicon-48.png", 128: "icon-128.png" },
     action: { default_title: "Aletheia Wallet", default_icon: { 32: "favicon-32.png", 48: "favicon-48.png" } },
     side_panel: { default_path: "index.html" },
     background: { service_worker: "background.js", type: "module" },
