@@ -36,7 +36,10 @@
     const stop = $effect.root(() => {
       $effect(() => {
         if (session.phase === "empty") void goto(config.start);
-        if (session.phase === "unlocked") setTimeout(() => void goto("/dashboard"), seal === "broken" ? 650 : 0);
+        // Not while the seal is still working: it would go once now and again after it breaks, and the second
+        // time would take away whatever had been opened in between.
+        if (session.phase === "unlocked" && seal !== "working")
+          setTimeout(() => void goto("/dashboard"), seal === "broken" ? 650 : 0);
       });
     });
     countdown(session.throttleWait());

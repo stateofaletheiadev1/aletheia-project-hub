@@ -14,6 +14,8 @@ function buildHash() {
   }
 }
 
+/** The extension's number in the Chrome Web Store. */
+const STORE_EXTENSION = "mpdfcdcenlondlchjkjmmhjaafadfiof";
 /** The extension's number while it is loaded from a folder; it follows from `key` in extension/manifest.mjs. */
 const UNPACKED_EXTENSION = "pdbkkohieimjlpnagbknajklcaoaphic";
 
@@ -34,6 +36,6 @@ export const walletConfig = {
   /** True in the Chrome extension (ADR-0008). */
   extension: process.env.WALLET_TARGET === "extension",
   /** The numbers of our extension that this website may talk to, separated by commas. */
-  extensionIds: process.env.PUBLIC_EXTENSION_IDS ?? UNPACKED_EXTENSION,
+  extensionIds: process.env.PUBLIC_EXTENSION_IDS ?? `${STORE_EXTENSION},${UNPACKED_EXTENSION}`,
   buildHash: buildHash(),
 };

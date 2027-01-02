@@ -65,7 +65,14 @@ describe("the Chrome extension", () => {
     );
     vi.stubGlobal("chrome", { runtime: { sendMessage } });
     const found = (await findExtension())!;
-    expect(found).toMatchObject({ id: walletConfig.extensionIds, wallet: true });
+    // The store's copy comes before one loaded from a folder; either is found alone.
+    const [store, unpacked] = walletConfig.extensionIds.split(",");
+    expect(found).toMatchObject({ id: store, wallet: true });
+    sendMessage.mockImplementation((id, _message, reply) =>
+      reply(id === unpacked ? { ok: true, version: "0.1.0", wallet: true } : undefined),
+    );
+    expect(await findExtension()).toMatchObject({ id: unpacked });
+    sendMessage.mockImplementation((_id, _message, reply) => reply({ ok: true, version: "0.1.0", wallet: true }));
     expect(await askExtension(found, { type: "sign-in", query: "x" })).toBe(true);
     sendMessage.mockImplementation((_id, _message, reply) => reply(undefined));
     expect(await findExtension()).toBeNull();
