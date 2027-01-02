@@ -1,3 +1,4 @@
+import nodeAdapter from "@sveltejs/adapter-node";
 import adapter from "@sveltejs/adapter-vercel";
 import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 
@@ -17,12 +18,15 @@ const dev = process.env.NODE_ENV === "development";
 // what the budget and bundle checks read.
 const localWindows = process.platform === "win32" && !process.env.VERCEL;
 
+// WALLET_TARGET=node builds the plain Node server that runs on our own machine (deploy/).
+const ownServer = process.env.WALLET_TARGET === "node";
+
 /** @type {import('@sveltejs/kit').Config} */
 export default {
   preprocess: vitePreprocess(),
   compilerOptions: { runes: true },
   kit: {
-    ...(localWindows ? {} : { adapter: adapter({ runtime: "nodejs22.x" }) }),
+    ...(ownServer ? { adapter: nodeAdapter() } : localWindows ? {} : { adapter: adapter({ runtime: "nodejs22.x" }) }),
     // The theme bootstrap in app.html is hashed by Kit; everything else is a file from 'self'.
     csp: {
       mode: "auto",

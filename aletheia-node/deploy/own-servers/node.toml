@@ -1,0 +1,14 @@
+[node]
+data_dir = "/var/lib/aletheia"
+genesis = "/etc/aletheia/genesis.toml"
+listen = "127.0.0.1:7771"
+node_keystore = "/etc/aletheia/node-key.json"
+node_key_password_file = "/run/credentials/aletheiad.service/node-key-password"
+
+[rpc]
+listen = "127.0.0.1:7781"
+# The load balancer limits each visitor.
+requests_per_second = 2000
+
+[signer]
+socket = "/run/aletheia-signer/signer.sock"

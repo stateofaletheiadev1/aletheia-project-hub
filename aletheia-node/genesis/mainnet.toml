@@ -1,0 +1,50 @@
+# AletheiaChain Mainnet genesis (spec Section 43). Network kind mainnet, chain id 7770. Started new in
+# January 2027: the first chain (mainnet-beta.toml) and its keys were lost with its server.
+[chain]
+chain_id = 7770
+network = "mainnet"
+protocol_version = 1
+genesis_time_ms = 1798866646000
+slot_duration_ms = 500
+
+[fees]
+eu_price_aey = "1000000000"
+eu_price_alnt = "1"
+
+# The whole ALnT supply (spec 18.7: no minting after genesis): 1,000,000,000 ALnT in Robyns.
+[[allocations]]
+address = "alt:0192c8a2F755F3f2f326B31a51134aF52b9966Be"
+asset = "ALnT"
+units = "1000000000000"
+
+[[validators]]
+consensus_key = "82673ec85274f32d95b9cc145f542da51f4b850aaf16a0e7adc9bae35882bb58ae477b5048816e4479d7e285af875e1d"
+proof_of_possession = "8e87d04cc3eb81221d3045473eb4e2fe5e4f035cc0d8b8b2cd16ffc6785969d276ee38376b7f03d404de57e1b829d2ad0b07faefc5c4837c46cece7dc3ddecf983df4318036f3a154d6fe08adce54738f0a7d95d62326813367052e346806df2"
+node_key = "7b1b8becf839029990fe8334ef5be5d410f30db384aa382ec2acd7c66232e819"
+
+[monetary]
+authority_keys = ["4e15ff4355acaa1a7fdec5dcedea2eb98af67152bee32f2907925e92d03e181c"]
+authority_threshold = 1
+redemption_agents = ["c73667fff216186f6f00600e0ce40ad9292ab4d39b53b58c42db23ac0b41aa10"]
+attestors = ["835891110a8db5968512eb5415752815f627f80204b8f098345663fabff5b6a5"]
+attestor_threshold = 1
+attestor_threshold_large_deviation = 1
+max_deviation_bps = 500
+# 24 hours of 500 ms slots.
+max_attestation_age_slots = 172800
+reserve_feed_id = 1
+# AEY is fully reserved: no mint beyond attested reserves.
+enforce_reserve_ratio = true
+min_reserve_ratio_bps = 10000
+# 10,000,000 AEY authorised; at most 1,000,000 AEY issued per epoch.
+aey_authorized_capacity = "10000000000000000000000000"
+aey_epoch_issuance_cap = "1000000000000000000000000"
+
+[governance]
+council = ["alt:95c63Af727638506CDF83A0a4D10192F437980BC"]
+threshold = 1
+# One-hour governance epochs; a day to vote, three days to execute.
+epoch_slots = 7200
+voting_epochs = 24
+execution_window_epochs = 72
+max_aey_capacity_increase = "10000000000000000000000000"

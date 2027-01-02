@@ -24,12 +24,16 @@
   const active = (href: string) => (href === "/" ? page.url.pathname === "/" : page.url.pathname.startsWith(href));
   const live = $derived(connected && (stats?.online ?? false));
   const feed = $derived(`${page.url.origin}/api/stream`);
-  // The badge follows the node: AletheiaChain Mainnet Beta on a mainnet chain, a testnet otherwise.
+  // The badge follows the node: AletheiaChain Mainnet on a mainnet chain, a testnet otherwise,
+  // and only the chain's name until a node has said which it is.
+  const known = $derived(!!stats?.chainId);
   const mainnet = $derived(stats?.network === "mainnet");
-  const badge = $derived(mainnet ? "MAINNET BETA" : "TESTNET");
+  const badge = $derived(!known ? "ALETHEIACHAIN" : mainnet ? "MAINNET" : "TESTNET");
   const badgeTitle = $derived(
-    mainnet
-      ? `AletheiaChain Mainnet Beta · chain ${stats?.chainId ?? ""}`
+    !known
+      ? "Waiting for the node"
+      : mainnet
+      ? `AletheiaChain Mainnet · chain ${stats?.chainId ?? ""}`
       : `AletheiaChain testnet: balances carry no real value. Node network: ${stats?.network ?? "devnet"}`,
   );
 </script>
@@ -95,7 +99,7 @@
           <div><dt class="label">Network</dt><dd>{stats?.network ?? "—"}</dd></div>
           <div><dt class="label">Chain ID</dt><dd class="num">{stats?.chainId ?? "—"} <CopyButton value={String(stats?.chainId ?? "")} /></dd></div>
           <div><dt class="label">Protocol</dt><dd>Version {stats?.protocolVersion ?? "—"}</dd></div>
-          <div><dt class="label">Native assets</dt><dd>AEY (Aletheian Guilder) · ALnT (Aletheia Talent)</dd></div>
+          <div><dt class="label">Native assets</dt><dd>AEY (Aletheian Guilder) · ALnT (Robyns)</dd></div>
           <div><dt class="label">Live feed</dt><dd class="mono">{feed} <CopyButton value={feed} /></dd></div>
         </dl>
         <p class="hint">Addresses start with <span class="mono">alt:</span>. Aletheia never uses the <span class="mono">0x</span> prefix.</p>

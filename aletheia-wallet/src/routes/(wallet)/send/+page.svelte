@@ -450,7 +450,7 @@
         label="Asset"
         bind:value={asset}
         options={[
-          { value: "ALnT", label: "ALnT · Aletheia Talent" },
+          { value: "ALnT", label: "ALnT · Robyns" },
           { value: "AEY", label: "AEY · Aletheian Guilder" },
         ]}
       />

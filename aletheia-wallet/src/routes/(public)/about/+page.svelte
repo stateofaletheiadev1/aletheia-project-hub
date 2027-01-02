@@ -44,7 +44,7 @@
       places. Its issuance is governed by the Reserve Bank of Aletheia.
     </p>
     <p>
-      <strong>ALnT, Aletheia Talent</strong>, is the network's utility asset, with three decimal places. It pays for
+      <strong>ALnT</strong>, counted in Robyns (1 ALnT = 1,000 Robyns), is the network's utility asset. It pays for
       execution and secures the validators.
     </p>
   </section>

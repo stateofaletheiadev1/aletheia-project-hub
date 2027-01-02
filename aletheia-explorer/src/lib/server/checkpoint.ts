@@ -1,6 +1,6 @@
 // The transaction count from genesis up to a finalized height, kept on disk. Finalized blocks
 // never change, so the count stays true forever and a restart only counts the blocks after it.
-// Before this, every restart re-read the whole chain (4.2 million blocks on Mainnet Beta,
+// Before this, every restart re-read the whole chain (4.2 million blocks on Mainnet,
 // hours of load on a 1 vCPU host shared with the node, 2026-11-27).
 //
 // The file lives in systemd's StateDirectory (STATE_DIRECTORY, /var/lib/aletheia-explorer).

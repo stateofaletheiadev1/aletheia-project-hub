@@ -1,5 +1,5 @@
 // Recent transactions from the node's event index (node ADR-067), newest first, at any distance
-// from the tip. Walking blocks backwards finds nothing on a quiet chain: Mainnet Beta goes days
+// from the tip. Walking blocks backwards finds nothing on a quiet chain: Mainnet goes days
 // between transactions, so an explorer restart showed an empty list although every transaction
 // was on the chain (2026-11-27).
 //

@@ -25,7 +25,7 @@
   });
   const fingerprint = $derived(data.ledgers.map((l) => `${l.asset}:${l.issuedTotal}:${l.burnedTotal}:${l.circulating}:${l.locked}`).join("|"));
 
-  const NAMES: Record<string, string> = { AEY: "Aletheian Guilder", ALnT: "Aletheia Talent" };
+  const NAMES: Record<string, string> = { AEY: "Aletheian Guilder", ALnT: "Robyns" };
   const ROLES: Record<string, string> = {
     AEY: "Legal tender of the Sovereign Covenant State of Aletheia, in banknotes and on AletheiaChain.",
     ALnT: "The network's utility and staking asset; it pays transaction fees.",

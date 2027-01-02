@@ -2,7 +2,7 @@
 //
 // With a current node (ADR-064 there) activity is read from `getAccountHistory`, newest first and
 // paged, and kept live by the `account` WebSocket subscription; finality of submitted transfers
-// arrives through `transactionStatus`. Against a node without those (Mainnet Beta before its
+// arrives through `transactionStatus`. Against a node without those (Mainnet before its
 // upgrade) the wallet falls back to what it did before: transfers it submitted, tracked by
 // polling, plus transfers found by scanning the blocks in which a balance changed (ADR-0004).
 

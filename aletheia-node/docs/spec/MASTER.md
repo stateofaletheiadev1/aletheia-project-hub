@@ -2521,8 +2521,8 @@ capacity is data, not code.
                                                                   issuance
 
   **ALnT**    2               **Robyn** (1 ALnT  3                Native network
-  (Aletheia                   = 1,000 Robyns)                     utility / staking
-  Talent)                                                         asset
+  (Robyns)                    = 1,000 Robyns)                     utility / staking
+                                                                  asset
   -------------------------------------------------------------------------------------
 
 ALnT's 3-decimal granularity is preserved exactly as specified.

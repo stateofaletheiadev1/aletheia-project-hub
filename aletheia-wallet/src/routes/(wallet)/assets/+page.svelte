@@ -26,7 +26,7 @@
 
   const ABOUT: Record<AssetCode, string> = {
     AEY: "The Aletheian Guilder, the settlement unit of AletheiaChain, denominated against the euro. Issuance is governed by the Reserve Bank of Aletheia.",
-    ALnT: "Aletheia Talent, the network's utility asset: it pays execution fees and secures the validator set. Its supply was fixed at genesis.",
+    ALnT: "The network's utility asset, counted in Robyns: it pays execution fees and secures the validator set. Its supply was fixed at genesis.",
   };
 </script>
 

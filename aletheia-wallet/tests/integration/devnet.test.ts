@@ -72,7 +72,7 @@ describe("devnet: network gate", () => {
       verifyNetwork(client, {
         chainId: 7771,
         kind: "devnet",
-        genesisBlock: "alt:B7d6ec0526856a85C12a0B95edC508D378b8dfF222e7caC6cE8C7D026278a4819",
+        genesisBlock: "alt:B6632Dab9d99b5cf35de9d3A04aa5BdC290376eF927D20CA73DA7fd3c85897897",
         protocolVersions: [1],
       }),
     ).rejects.toMatchObject({ info: { kind: "WrongNetwork" } });

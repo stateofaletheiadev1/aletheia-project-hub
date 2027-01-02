@@ -160,7 +160,7 @@ describe("transfer body", () => {
 
 describe("network kinds and assets", () => {
   it("names and parses", () => {
-    expect(networkLabel("mainnet")).toBe("Mainnet Beta");
+    expect(networkLabel("mainnet")).toBe("Mainnet");
     expect(parseNetworkKind("devnet")).toBe("devnet");
     expect(parseNetworkKind("testnet")).toBeNull();
     expect(isTestNetwork("mainnet")).toBe(false);

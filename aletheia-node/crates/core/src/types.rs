@@ -98,7 +98,7 @@ pub struct AssetId(u32);
 impl AssetId {
     /// The Aletheian Guilder (Section 18.3).
     pub const AEY: AssetId = AssetId(1);
-    /// Aletheia Talent, the network utility and staking asset (Section 18.3).
+    /// ALnT, counted in Robyns: the network utility and staking asset (Section 18.3).
     pub const ALNT: AssetId = AssetId(2);
 
     pub const fn new(value: u32) -> AssetId {

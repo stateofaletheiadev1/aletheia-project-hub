@@ -20,7 +20,7 @@
     const fresh = live.txs.filter((t) => (t.sender === address || t.recipient === address) && !seen.has(t.txId));
     return data.complete ? [...fresh, ...data.history] : live.txs.length > 0 ? live.txs.filter((t) => t.sender === address || t.recipient === address) : data.history;
   });
-  const names: Record<string, string> = { AEY: "Aletheian Guilder", ALnT: "Aletheia Talent" };
+  const names: Record<string, string> = { AEY: "Aletheian Guilder", ALnT: "Robyns" };
 </script>
 
 <svelte:head><title>{data.contract ? "Contract" : "Address"} {address.slice(0, 12)}… · Aletheia Explorer</title></svelte:head>

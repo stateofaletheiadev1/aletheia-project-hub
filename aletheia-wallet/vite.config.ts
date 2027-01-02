@@ -23,7 +23,7 @@ const config = {
   network: process.env.PUBLIC_STABLECHAIN_NETWORK ?? "mainnet",
   genesisBlock:
     process.env.PUBLIC_STABLECHAIN_GENESIS_BLOCK ??
-    "alt:B7d6ec0526856a85C12a0B95edC508D378b8dfF222e7caC6cE8C7D026278a4819",
+    "alt:B6632Dab9d99b5cf35de9d3A04aa5BdC290376eF927D20CA73DA7fd3c85897897",
   explorerUrl: process.env.PUBLIC_EXPLORER_URL ?? "https://aletheiascan.mainnet.stateofaletheia.org",
   siteUrl: process.env.PUBLIC_SITE_URL ?? "https://wallet.mainnet.stateofaletheia.org",
   mainnetSigning: process.env.PUBLIC_MAINNET_SIGNING === "enabled",
