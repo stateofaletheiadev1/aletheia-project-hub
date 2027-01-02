@@ -1,4 +1,5 @@
 import "server-only";
+import { revalidatePath } from "next/cache";
 import { env } from "@/lib/config/env";
 import { database } from "@/server/aletheiadb/client";
 import { parseKeys, verify } from "@/server/publication/signature";
@@ -7,6 +8,12 @@ import { audit } from "./audit";
 
 // Publication from the operations workbench (aletheia-ops ADR 0003): the routes in
 // app/api/publications call these, and only these touch the database.
+
+/** Every page that may list the record is made again on its next visit, the sitemap too. */
+function refreshPublicPages(): void {
+  revalidatePath("/", "layout");
+  revalidatePath("/sitemap.xml");
+}
 
 export type Answer = { status: number; body: unknown };
 
@@ -27,6 +34,8 @@ export async function receivePublication(raw: string, authorization: string | nu
   try {
     const payload = validate(parsed);
     const { receipt, replayed } = await publish(db, payload, key, raw, verdict.keyId, env().APP_BASE_URL, new Date());
+    // Also for a repeated request: the first may have stopped before this point.
+    refreshPublicPages();
     if (!replayed) {
       await audit({ actorId: null, action: "publication.receive", target: { type: "record", id: receipt.reference }, outcome: "success", details: { keyId: verdict.keyId, contentHash: receipt.contentHash } });
     }
@@ -60,6 +69,7 @@ export async function receiveWithdrawal(raw: string, authorization: string | nul
   try {
     const w = validateWithdrawal(JSON.parse(raw));
     const { receipt, replayed } = await withdraw(db, w, key, raw, verdict.keyId, env().APP_BASE_URL, new Date());
+    refreshPublicPages();
     if (!replayed) await audit({ actorId: null, action: "publication.withdraw", target: { type: "record", id: receipt.reference }, outcome: "success", details: { keyId: verdict.keyId } });
     return { status: replayed ? 200 : 201, body: receipt };
   } catch (e) {

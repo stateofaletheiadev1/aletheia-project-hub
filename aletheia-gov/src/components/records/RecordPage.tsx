@@ -4,7 +4,7 @@ import { Folio, MarginMeta } from "@/components/editorial/Folio";
 import { PageHead } from "@/components/editorial/PageHead";
 import { positionName } from "@/content/positions";
 import { formatDateLong } from "@/lib/dates";
-import { getPublished, type Block, type RecordKind } from "@/server/records/public-records";
+import { getPublished, remakeBy, type Block, type RecordKind } from "@/server/records/public-records";
 import { keepTogether } from "@/lib/typography";
 
 const LABEL: Record<RecordKind, string> = {
@@ -41,10 +41,12 @@ function BlockView({ block }: { block: Block }) {
   }
 }
 
+const closesAt = (closingDate: string) => Date.parse(`${closingDate}T23:59:59Z`);
+
 /** Applications are open until the end of the closing date (UTC). */
 export function applicationsOpen(closingDate: string | undefined, now = new Date()): boolean {
   if (!closingDate) return true;
-  return now.getTime() < Date.parse(`${closingDate}T23:59:59Z`);
+  return now.getTime() < closesAt(closingDate);
 }
 
 function ApplyBlock({ reference, closingDate }: { reference: string; closingDate?: string }) {
@@ -79,6 +81,8 @@ export async function RecordPage({ kind, slug, back }: { kind: RecordKind; slug:
     );
   }
   if (!record) notFound();
+  // The page says "closed" from the closing date on, so it is not kept past it.
+  if (record.closingDate) await remakeBy(closesAt(record.closingDate));
 
   return (
     <>

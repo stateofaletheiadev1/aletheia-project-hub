@@ -4,8 +4,8 @@ import { programmes } from "@/content/programmes";
 import { site } from "@/lib/site";
 import { listPublished, type RecordKind } from "@/server/records/public-records";
 
-// Records are published from AletheiaDB, so the sitemap is refreshed hourly.
-export const revalidate = 3600;
+// Records are published from AletheiaDB, so the sitemap is refreshed with them, and daily.
+export const revalidate = 86400;
 
 const STATIC = [
   "", "/government", "/institutions", "/founding-programme", "/projects", "/opportunities", "/appointments",

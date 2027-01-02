@@ -1,4 +1,5 @@
 import "server-only";
+import { unstable_cache } from "next/cache";
 import { z } from "zod";
 import { POSITION_SLUGS, type PositionType } from "@/content/positions";
 import { database } from "@/server/aletheiadb/client";
@@ -84,6 +85,22 @@ export type Listing = {
   total?: number;
 };
 
+/**
+ * Pages are kept for a day. Reading a value cached for less lowers the page's own lifetime to
+ * that, so a page that must change sooner is made again in time.
+ */
+async function remakeWithin(seconds: number): Promise<void> {
+  const revalidate = Math.max(60, Math.ceil(seconds));
+  await unstable_cache(async () => true, ["page-lifetime"], { revalidate })();
+}
+/** For a page whose text changes at a set moment (ms since 1970). A moment in the past changes nothing. */
+export async function remakeBy(moment: number): Promise<void> {
+  const seconds = (moment - Date.now()) / 1000;
+  if (seconds > 0) await remakeWithin(seconds);
+}
+/** A page that says "unavailable" is tried again after a minute. */
+const RETRY_SECONDS = 60;
+
 const PUBLIC_ONLY = { "publication.state": "published", visibility: "public" } as const;
 
 function toPublic(doc: unknown): PublicRecord | null {
@@ -123,6 +140,7 @@ export async function listPublished(kind: RecordKind, opts: { limit?: number; wi
     return { kind, source: "aletheiadb", items: page.documents.map(toPublic).filter((r): r is PublicRecord => r !== null), total };
   } catch (e) {
     console.error(`public record unavailable (${kind}):`, (e as Error).message);
+    await remakeWithin(RETRY_SECONDS);
     return { kind, source: "unavailable", items: [] };
   }
 }
@@ -137,6 +155,7 @@ export async function getPublished(kind: RecordKind, slug: string): Promise<Publ
     return doc ? toPublic(doc) : null;
   } catch (e) {
     console.error(`public record unavailable (${kind}/${slug}):`, (e as Error).message);
+    await remakeWithin(RETRY_SECONDS);
     return "unavailable";
   }
 }

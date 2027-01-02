@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import { RecordPage } from "@/components/records/RecordPage";
 import { getPublished } from "@/server/records/public-records";
 
-// Rendered on first request, then refreshed at most every 60 s from AletheiaDB.
-export const revalidate = 60;
+// Rendered on first request, then refreshed daily and when a record is published or withdrawn.
+export const revalidate = 86400;
 export function generateStaticParams() {
   return [];
 }
